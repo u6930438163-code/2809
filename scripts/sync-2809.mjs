@@ -1,3 +1,4 @@
+import {existsSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 
@@ -20,12 +21,20 @@ function git(...args) {
       {env:opts,stdio:'pipe',encoding:'utf8',timeout:45000}).trim();
   } catch { throw Error('Git: '+args[0]+' — sprawdź dostęp, sieć i konflikty'); }
 }
-function cycle(){
-  if(git('branch','--show-current')!=='main' || git('remote','get-url','origin')!==remote ||
-     git('remote','get-url','--push','origin')!==remote || git('rev-parse','--show-prefix'))
+function checkWorkspace(){
+  const allowed = [remote, remote.slice(0,-4)];
+  for (const marker of ['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','sequencer']) {
+    if (existsSync(git('rev-parse','--git-path',marker))) throw Error('Trwa operacja Git: '+marker);
+  }
+  if(git('branch','--show-current')!=='main' || !allowed.includes(git('remote','get-url','origin')) ||
+     !allowed.includes(git('remote','get-url','--push','origin')) || git('rev-parse','--show-prefix'))
     throw Error('Wymagany katalog główny 2809, main i origin HTTPS');
   if(git('status','--porcelain','--untracked-files=normal')) throw Error('Lokalne zmiany oczekują na commit');
+}
+function cycle(){
+  checkWorkspace();
   git('fetch','--no-tags',remote,'refs/heads/main:'+ref);
+  checkWorkspace();
   const local=git('rev-parse','HEAD'), upstream=git('rev-parse',ref);
   if(local===upstream) return console.log('2809 OK',local);
   const base=git('merge-base',local,upstream);

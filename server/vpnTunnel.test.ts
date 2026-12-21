@@ -2,6 +2,7 @@ import { webcrypto } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  detectHostInterfaces,
   fromBase64,
   isNonVpnConnectionAttempt,
   isTrustedOrigin,
@@ -126,4 +127,8 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
     assert.equal(isTrustedOrigin('http://localhost:3000', 'localhost:3000'), true);
     assert.equal(isTrustedOrigin('https://evil-attacker.example', 'localhost:3000'), false);
   });
+});
+
+it('keeps telemetry available when the OS denies interface enumeration', () => {
+  assert.deepEqual(detectHostInterfaces(() => { throw new Error('EPERM'); }), []);
 });

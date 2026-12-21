@@ -37,8 +37,14 @@ interface ActiveTunnelSession {
   lastPacketAt: string | null;
 }
 
-export function detectHostInterfaces(): HostNetworkInterfaceInfo[] {
-  const ifaces = os.networkInterfaces();
+export function detectHostInterfaces(readInterfaces = os.networkInterfaces): HostNetworkInterfaceInfo[] {
+  let ifaces: ReturnType<typeof os.networkInterfaces>;
+  try {
+    ifaces = readInterfaces();
+  } catch {
+    // Restricted hosts may deny interface enumeration. Telemetry is optional.
+    return [];
+  }
   const list: HostNetworkInterfaceInfo[] = [];
   for (const [name, entries] of Object.entries(ifaces)) {
     if (!entries) continue;
