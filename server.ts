@@ -555,7 +555,10 @@ async function startServer() {
   }
 
   server.listen(PORT, HOST, () => {
-    if (process.env.GITHUB_AUTO_SYNC === 'true') {
+    const autoSyncEnabled =
+      process.env.GITHUB_AUTO_SYNC === 'true' ||
+      (process.env.GITHUB_AUTO_SYNC !== 'false' && Boolean(process.env.GITHUB_TOKEN));
+    if (autoSyncEnabled) {
       const sync = new Worker(new URL('./scripts/sync-2809.mjs', import.meta.url), { execArgv: [] });
       sync.on('error', error => console.error('GitHub sync:', error.message));
       server.once('close', () => void sync.terminate());

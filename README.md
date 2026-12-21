@@ -12,7 +12,7 @@ W VS Code otwórz .vscode/mcp.json i uruchom github-2809. Podaj w polu hasła to
 
 ## Automatyczna synchronizacja
 
-Na jednym zaufanym hoście z Node 22+, Git 2.38+ i pełnym klonem main ustaw origin na https://github.com/u6930438163-code/2809.git. Ustaw w środowisku procesu GITHUB_TOKEN (osobny fine-grained PAT tylko do Contents read/write dla 2809) oraz GITHUB_AUTO_SYNC=true. Uruchom npm run dev lub npm start po zbudowaniu aplikacji. Bez katalogu .git synchronizacja nie zadziała. Nie umieszczaj tokenu w kodzie ani w VITE_*.
+Na jednym zaufanym hoście z Node 22+, Git 2.38+ i pełnym klonem main ustaw origin na https://github.com/u6930438163-code/2809.git. Ustaw w środowisku procesu GITHUB_TOKEN (osobny fine-grained PAT tylko do Contents read/write dla 2809) i uruchom npm run dev lub npm start po zbudowaniu aplikacji. Obecność tokenu automatycznie włącza synchronizację w serwerze; ustaw GITHUB_AUTO_SYNC=false, aby ją wyłączyć. Bez katalogu .git synchronizacja nie zadziała. Nie umieszczaj tokenu w kodzie ani w VITE_*.
 
 Alternatywnie uruchom osobno `node scripts/sync-2809.mjs` z GITHUB_TOKEN lub dodaj --once dla jednego cyklu. Nie uruchamiaj dwóch synchronizatorów w tym samym katalogu. Log 2809 OK zawiera SHA.
 

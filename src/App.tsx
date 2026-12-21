@@ -104,40 +104,60 @@ function InnerApp() {
 
   useEffect(() => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
     let disposed = false;
+    let retryTimer: number | null = null;
+    let retryDelayMs = 250;
+    let ws: WebSocket | null = null;
 
-    ws.onmessage = (evt) => {
+    const connect = () => {
       if (disposed) return;
-      try {
-        const frame = JSON.parse(evt.data);
-        if (frame.type === 'telemetry') {
-          if (frame.tunnel) {
-            setTunnel((prev) => {
-              const localId = vpnRef.current.getTunnelId();
-              if (!localId) {
-                return { ...frame.tunnel, status: 'disconnected', tunnelId: 'disconnected' };
-              }
-              if (frame.tunnel.tunnelId === localId) {
-                return frame.tunnel;
-              }
-              return prev;
-            });
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+      ws.onopen = () => {
+        retryDelayMs = 250;
+      };
+      ws.onmessage = (evt) => {
+        if (disposed) return;
+        try {
+          const frame = JSON.parse(evt.data);
+          if (frame.type === 'telemetry') {
+            if (frame.tunnel) {
+              setTunnel((prev) => {
+                const localId = vpnRef.current.getTunnelId();
+                if (!localId) {
+                  return { ...frame.tunnel, status: 'disconnected', tunnelId: 'disconnected' };
+                }
+                if (frame.tunnel.tunnelId === localId) {
+                  return frame.tunnel;
+                }
+                return prev;
+              });
+            }
+            if (frame.shipTelemetry) setShipTelemetry(frame.shipTelemetry);
+            if (frame.computerTelemetry) setComputerTelemetry(frame.computerTelemetry);
+            if (Array.isArray(frame.auditLog)) setAuditLog(frame.auditLog);
           }
-          if (frame.shipTelemetry) setShipTelemetry(frame.shipTelemetry);
-          if (frame.computerTelemetry) setComputerTelemetry(frame.computerTelemetry);
-          if (Array.isArray(frame.auditLog)) setAuditLog(frame.auditLog);
+        } catch {
+          // ignore malformed telemetry frame
         }
-      } catch {
-        // ignore malformed telemetry frame
-      }
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        retryTimer = window.setTimeout(connect, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 10_000);
+      };
     };
+
+    connect();
     return () => {
       disposed = true;
-      if (ws.readyState === WebSocket.OPEN) {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      if (ws?.readyState === WebSocket.OPEN) {
         ws.close();
-      } else if (ws.readyState === WebSocket.CONNECTING) {
-        ws.addEventListener('open', () => ws.close(), { once: true });
+      } else if (ws?.readyState === WebSocket.CONNECTING) {
+        ws.addEventListener('open', () => ws?.close(), { once: true });
       }
     };
   }, []);
