@@ -2,10 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ChatView } from './components/ChatView';
-import { OnboardComputerView } from './components/OnboardComputerView';
-import { ShipTelemetryView } from './components/ShipTelemetryView';
-import { SphericalEngineView } from './components/SphericalEngineView';
-import { VpnTunnelView } from './components/VpnTunnelView';
 import type {
   AutonomyMode,
   ChatTarget,
@@ -19,6 +15,10 @@ import type {
 } from './types';
 import { ClientVpnTunnel } from './vpnClient';
 
+const SphericalEngineView = React.lazy(() => import('./components/SphericalEngineView').then(m => ({ default: m.SphericalEngineView })));
+const OnboardComputerView = React.lazy(() => import('./components/OnboardComputerView').then(m => ({ default: m.OnboardComputerView })));
+const ShipTelemetryView = React.lazy(() => import('./components/ShipTelemetryView').then(m => ({ default: m.ShipTelemetryView })));
+const VpnTunnelView = React.lazy(() => import('./components/VpnTunnelView').then(m => ({ default: m.VpnTunnelView })));
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
   { id: 'chat', label: 'Mostek i Czat' },
   { id: 'ship', label: 'Statek 2809' },
@@ -435,61 +435,63 @@ function InnerApp() {
           </div>
         )}
 
-        {booting && !tunnel ? (
-          <div className="border border-slate-800 bg-[#0d1118] p-8 text-sm text-slate-300 font-mono m-4">
-            Zestawianie tunelu VPN End-to-End i uzbrajanie Tarczy Antysferycznej 2809…
-          </div>
-        ) : view === 'chat' ? (
-          <ChatView
-            messages={messages}
-            tunnel={tunnel}
-            shipTelemetry={shipTelemetry}
-            computerTelemetry={computerTelemetry}
-            sending={busy}
-            isFullscreen={chatFullscreen}
-            onToggleFullscreen={toggleChatFullscreen}
-            onSendMessage={handleSendMessage}
-            onClearTarget={handleClearTarget}
-            onConnectVpn={connectVpn}
-            onTriggerAutonomousPulse={handleTriggerAutonomousPulse}
-            onAutonomyControl={handleAutonomyControl}
-          />
-        ) : view === 'ship' ? (
-          <ShipTelemetryView
-            shipTelemetry={shipTelemetry}
-            tunnel={tunnel}
-            busy={busy}
-            onExecuteShipCommand={(cmd) => handleRunCommandOnTarget('ship_2809', cmd)}
-          />
-        ) : view === 'sphere' ? (
-          <SphericalEngineView
-            snapshot={computerTelemetry?.sphericalEngine}
-            shipTelemetry={shipTelemetry}
-            tunnel={tunnel}
-            busy={busy}
-            onEvaluateSphere={handleEvaluateSphere}
-            onExecuteTerminalCommand={handleExecuteTerminalCommand}
-          />
-        ) : view === 'computer' ? (
-          <OnboardComputerView
-            computerTelemetry={computerTelemetry}
-            tunnel={tunnel}
-            busy={busy}
-            onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
-          />
-        ) : (
-          <VpnTunnelView
-            tunnel={tunnel}
-            defenseState={computerTelemetry?.defenseState}
-            auditLog={auditLog}
-            busy={busy}
-            onPingTunnel={handlePingTunnel}
-            onTestNonVpnBlocked={() => vpnRef.current.testNonVpnBlocked()}
-            onToggleTunnel={toggleTunnel}
-            onDefenseControl={handleDefenseControl}
-            onTestHttpHoneypot={(trapPath) => vpnRef.current.testHoneypotTrap(trapPath)}
-          />
-        )}
+        <React.Suspense fallback={<div role="status">Ładowanie widoku…</div>}>
+          {booting && !tunnel ? (
+            <div className="border border-slate-800 bg-[#0d1118] p-8 text-sm text-slate-300 font-mono m-4">
+              Zestawianie tunelu VPN End-to-End i uzbrajanie Tarczy Antysferycznej 2809…
+            </div>
+          ) : view === 'chat' ? (
+            <ChatView
+              messages={messages}
+              tunnel={tunnel}
+              shipTelemetry={shipTelemetry}
+              computerTelemetry={computerTelemetry}
+              sending={busy}
+              isFullscreen={chatFullscreen}
+              onToggleFullscreen={toggleChatFullscreen}
+              onSendMessage={handleSendMessage}
+              onClearTarget={handleClearTarget}
+              onConnectVpn={connectVpn}
+              onTriggerAutonomousPulse={handleTriggerAutonomousPulse}
+              onAutonomyControl={handleAutonomyControl}
+            />
+          ) : view === 'ship' ? (
+            <ShipTelemetryView
+              shipTelemetry={shipTelemetry}
+              tunnel={tunnel}
+              busy={busy}
+              onExecuteShipCommand={(cmd) => handleRunCommandOnTarget('ship_2809', cmd)}
+            />
+          ) : view === 'sphere' ? (
+            <SphericalEngineView
+              snapshot={computerTelemetry?.sphericalEngine}
+              shipTelemetry={shipTelemetry}
+              tunnel={tunnel}
+              busy={busy}
+              onEvaluateSphere={handleEvaluateSphere}
+              onExecuteTerminalCommand={handleExecuteTerminalCommand}
+            />
+          ) : view === 'computer' ? (
+            <OnboardComputerView
+              computerTelemetry={computerTelemetry}
+              tunnel={tunnel}
+              busy={busy}
+              onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
+            />
+          ) : (
+            <VpnTunnelView
+              tunnel={tunnel}
+              defenseState={computerTelemetry?.defenseState}
+              auditLog={auditLog}
+              busy={busy}
+              onPingTunnel={handlePingTunnel}
+              onTestNonVpnBlocked={() => vpnRef.current.testNonVpnBlocked()}
+              onToggleTunnel={toggleTunnel}
+              onDefenseControl={handleDefenseControl}
+              onTestHttpHoneypot={(trapPath) => vpnRef.current.testHoneypotTrap(trapPath)}
+            />
+          )}
+        </React.Suspense>
       </main>
     </div>
   );
