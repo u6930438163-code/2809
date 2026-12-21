@@ -1,0 +1,561 @@
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
+import { shipAutonomyEngine } from './server/autonomyEngine.ts';
+import { GeminiBridgeError, shipGeminiBridge } from './server/geminiBridge.ts';
+import {
+  createSecurityHeadersMiddleware,
+  getClientIp,
+  SlidingWindowRateLimiter,
+} from './server/security.ts';
+import {
+  collectOnboardComputerTelemetry,
+  processAutonomousPulse,
+  processEncryptedShipTurn,
+  readSphericalEngineSourceCode,
+} from './server/shipComputer.ts';
+import { shipSphericalEngine } from './server/sphericalEngine.ts';
+import {
+  maskPublicComputerTelemetry,
+  matchServerHoneypot,
+  shipDefenseSystem,
+} from './server/stealthDefense.ts';
+import { ShipStateStore } from './server/store.ts';
+import type {
+  AutonomyMode,
+  ChatTarget,
+  CloakMode,
+  DecryptedVpnAction,
+  VpnDecryptedResponsePayload,
+  VpnEncryptedPacket,
+} from './server/types.ts';
+import {
+  isNonVpnConnectionAttempt,
+  isTrustedOrigin,
+  VpnEndToEndGateway,
+  VpnPolicyError,
+} from './server/vpnTunnel.ts';
+
+const WORKSPACE_ROOT = process.cwd();
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST?.trim() || '0.0.0.0';
+const IS_PROD = process.env.NODE_ENV === 'production';
+const MAX_WS_CLIENTS = 64;
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(createSecurityHeadersMiddleware(IS_PROD));
+
+  // Route-scoped JSON body parsers: generous 25MB limit for encrypted VPN packets (unlimited chat length),
+  // tight 256kb limit everywhere else to prevent memory exhaustion.
+  const packetJsonParser = express.json({ limit: '25mb' });
+  const standardJsonParser = express.json({ limit: '256kb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/vpn/packet') {
+      packetJsonParser(req, res, next);
+      return;
+    }
+    standardJsonParser(req, res, next);
+  });
+
+  const handshakeLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 60 });
+  const packetLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 180 });
+
+  const store = new ShipStateStore(WORKSPACE_ROOT);
+  const vpn = new VpnEndToEndGateway({
+    initialBlockedAttempts: store.getState().blockedAttemptsTotal,
+    onAudit: (entry) => {
+      store.appendAudit(entry);
+    },
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const wsClients = new Set<WebSocket>();
+
+  function broadcastTelemetry() {
+    const payload = JSON.stringify({
+      type: 'telemetry',
+      tunnel: vpn.getPublicState(),
+      shipTelemetry: store.getState().shipTelemetry,
+      computerTelemetry: collectOnboardComputerTelemetry(store),
+      auditLog: store.getState().vpnAuditLog.slice(0, 30),
+    });
+    for (const client of wsClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
+
+  server.on('upgrade', (req, socket, head) => {
+    const urlPath = (req.url || '/').split('?')[0];
+    if (urlPath !== '/ws') {
+      socket.destroy();
+      return;
+    }
+    if (wsClients.size >= MAX_WS_CLIENTS) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const fwdHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+    if (!isTrustedOrigin(origin, host, fwdHost)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    wsClients.add(ws);
+    ws.send(
+      JSON.stringify({
+        type: 'telemetry',
+        tunnel: vpn.getPublicState(),
+        shipTelemetry: store.getState().shipTelemetry,
+        computerTelemetry: collectOnboardComputerTelemetry(store),
+        auditLog: store.getState().vpnAuditLog.slice(0, 30),
+      })
+    );
+    ws.on('close', () => wsClients.delete(ws));
+    ws.on('error', () => wsClients.delete(ws));
+  });
+
+  // Stealth robots.txt — disallow all web crawlers & indexers
+  app.get('/robots.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send('User-agent: *\nDisallow: /\n');
+  });
+
+  // Real HTTP Honeypot Trap Network — catches scanners probing sensitive paths & auto-quarantines external intruders
+  app.use((req, res, next) => {
+    const trap = matchServerHoneypot(req.path);
+    if (!trap) {
+      next();
+      return;
+    }
+
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const fwdHost =
+      typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+    const wantsSelfTest = req.headers['x-honeypot-selftest'] === '1';
+    const isAuthorizedSelfTest = wantsSelfTest && isTrustedOrigin(origin, host, fwdHost);
+
+    const event = shipDefenseSystem.recordServerHoneypotHit({
+      trap,
+      path: req.path,
+      method: req.method,
+      rawIp: getClientIp(req),
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : 'unknown',
+      isSelfTest: isAuthorizedSelfTest,
+    });
+
+    vpn.recordBlockedAttempt(
+      `Honeypot ${trap.id} przechwycił żądanie ${req.method} ${req.path} (${event.actionTaken}).`,
+      req.path
+    );
+    broadcastTelemetry();
+
+    res.setHeader('Content-Type', trap.decoyContentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(trap.decoyStatus).send(trap.decoyBody);
+  });
+
+  // Strict VPN-only security, honeypot quarantine & origin enforcement middleware
+  app.use('/api', (req, res, next) => {
+    const quarantine = shipDefenseSystem.isQuarantined(getClientIp(req));
+    if (quarantine.blocked) {
+      res.setHeader('Retry-After', String(quarantine.retryAfterSeconds));
+      res.status(403).json({
+        ok: false,
+        code: 'QUARANTINED_BY_HONEYPOT',
+        error: 'Dostęp zablokowany przez aktywną kwarantannę honeypotów Statku 2809.',
+      });
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+      const fwdHost =
+        typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+      if (!isTrustedOrigin(origin, host, fwdHost)) {
+        res.status(403).json({ ok: false, error: 'Niedozwolone źródło żądania (Origin).', code: 'UNTRUSTED_ORIGIN' });
+        return;
+      }
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const nonVpnCheck = isNonVpnConnectionAttempt({
+      path: req.path,
+      transport: body.transport ?? req.headers['x-vpn-transport'],
+      bypassVpn: body.bypassVpn ?? req.query.bypassVpn,
+      cleartext: body.cleartext ?? req.query.cleartext,
+      mode: body.mode ?? req.query.mode,
+    });
+
+    if (nonVpnCheck.blocked) {
+      vpn.recordBlockedAttempt(nonVpnCheck.reason, req.path);
+      broadcastTelemetry();
+      res.status(403).json({
+        ok: false,
+        code: 'VPN_E2E_REQUIRED',
+        error: nonVpnCheck.reason,
+      });
+      return;
+    }
+
+    next();
+  });
+
+  // Minimal stealth health endpoint — hides architecture/version in PHANTOM_ZERO_TRACE
+  app.get('/api/health', (_req, res) => {
+    const cloaked = shipDefenseSystem.getCloakMode() !== 'STANDARD';
+    res.json(
+      cloaked
+        ? { ok: true, status: 'operational', onlyVpnAllowed: true }
+        : {
+            ok: true,
+            version: '2.0.0',
+            system: 'Statek Kosmiczny 2809 · VPN E2E & Komputer Pokładowy',
+            onlyVpnAllowed: true,
+          }
+    );
+  });
+
+  // Public status endpoint NEVER leaks private chat messages and masks host metadata when stealth cloaking is active
+  app.get('/api/vpn/status', (_req, res) => {
+    const rawComp = collectOnboardComputerTelemetry(store);
+    res.json({
+      ok: true,
+      tunnel: vpn.getPublicState(),
+      shipTelemetry: store.getState().shipTelemetry,
+      computerTelemetry: maskPublicComputerTelemetry(rawComp, shipDefenseSystem.getCloakMode()),
+    });
+  });
+
+  app.post('/api/vpn/handshake', async (req, res) => {
+    const limit = handshakeLimiter.check(getClientIp(req));
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Zbyt wiele prób zestawienia tunelu VPN. Spróbuj ponownie za ${limit.retryAfterSeconds} s.`,
+      });
+      return;
+    }
+
+    try {
+      const transport = req.body?.transport;
+      if (transport !== 'vpn-e2e') {
+        const entry = vpn.recordBlockedAttempt('Handshake odrzucony: wymagany transport vpn-e2e.');
+        broadcastTelemetry();
+        res.status(403).json({
+          ok: false,
+          code: 'VPN_E2E_REQUIRED',
+          error: 'Połączenie dozwolone wyłącznie przez tunel VPN End-to-End (vpn-e2e).',
+          auditEntry: entry,
+        });
+        return;
+      }
+
+      const clientPublicKeyB64 = String(req.body?.clientPublicKeyB64 || '');
+      const handshake = await vpn.performHandshake(clientPublicKeyB64);
+
+      // Encrypt private chat messages & audit log immediately with the newly negotiated AES-256-GCM session key
+      const encryptedBootstrap = await vpn.encryptReply(handshake.tunnel.tunnelId, 'bridge', {
+        messages: store.getState().messages,
+        auditLog: store.getState().vpnAuditLog.slice(0, 40),
+      });
+
+      broadcastTelemetry();
+      res.json({
+        ok: true,
+        tunnel: vpn.getPublicState(handshake.tunnel.tunnelId),
+        serverPublicKeyB64: handshake.serverPublicKeyB64,
+        shipTelemetry: store.getState().shipTelemetry,
+        computerTelemetry: collectOnboardComputerTelemetry(store),
+        encryptedBootstrap,
+      });
+    } catch (err) {
+      broadcastTelemetry();
+      if (err instanceof VpnPolicyError) {
+        res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({
+        ok: false,
+        code: 'VPN_HANDSHAKE_ERROR',
+        error: err instanceof Error ? err.message : 'Błąd zestawienia tunelu VPN E2E.',
+      });
+    }
+  });
+
+  app.post('/api/vpn/disconnect', (req, res) => {
+    const transport = req.body?.transport;
+    const tunnelId = typeof req.body?.tunnelId === 'string' ? req.body.tunnelId.trim() : '';
+    if (transport !== 'vpn-e2e' || !tunnelId || !vpn.hasActiveTunnel(tunnelId)) {
+      vpn.recordBlockedAttempt('Odrzucono rozłączenie tunelu: brak poprawnego identyfikatora aktywnej sesji vpn-e2e.');
+      broadcastTelemetry();
+      res.status(403).json({
+        ok: false,
+        code: 'VPN_DISCONNECT_UNAUTHORIZED',
+        error: 'Wymagany aktywny identyfikator sesji tunelu VPN E2E.',
+      });
+      return;
+    }
+
+    const tunnel = vpn.disconnectTunnel(tunnelId);
+    broadcastTelemetry();
+    res.json({
+      ok: true,
+      tunnel,
+    });
+  });
+
+  app.post('/api/vpn/packet', async (req, res) => {
+    const limit = packetLimiter.check(getClientIp(req));
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+      res.status(429).json({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: `Przekroczono limit pakietów VPN. Spróbuj ponownie za ${limit.retryAfterSeconds} s.`,
+      });
+      return;
+    }
+
+    try {
+      const packet = req.body as VpnEncryptedPacket;
+      const validTargets: ChatTarget[] = ['ship_2809', 'onboard_computer', 'bridge'];
+      if (!packet || !validTargets.includes(packet.target)) {
+        vpn.recordBlockedAttempt('Odrzucono pakiet VPN: nieznany cel komunikacji.');
+        broadcastTelemetry();
+        res.status(403).json({ ok: false, code: 'VPN_TARGET_INVALID', error: 'Nieprawidłowy cel tunelu VPN.' });
+        return;
+      }
+
+      const { payload, session } = await vpn.decryptPacket<DecryptedVpnAction>(packet);
+
+      let responsePayload: VpnDecryptedResponsePayload;
+      if (payload.kind === 'ping') {
+        const latencyMs = Math.max(0.1, Number((Date.now() - Number(payload.clientSentAtMs || Date.now())).toFixed(1)));
+        responsePayload = {
+          kind: 'pong',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+          latencyMs,
+        };
+      } else if (payload.kind === 'clear_chat') {
+        shipGeminiBridge.clearSession(payload.target);
+        const allMessages = store.clearMessages(payload.target);
+        responsePayload = {
+          kind: 'cleared',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+          allMessages,
+        };
+      } else if (payload.kind === 'sphere_eval') {
+        const snapshot =
+          payload.segmentsCount !== undefined ||
+          payload.stepsPerSegment !== undefined ||
+          payload.radius !== undefined ||
+          payload.queryPoint !== undefined ||
+          payload.missionTitle !== undefined
+            ? shipSphericalEngine.executeEvaluation({
+                segmentsCount: payload.segmentsCount,
+                stepsPerSegment: payload.stepsPerSegment,
+                radius: payload.radius,
+                queryPoint: payload.queryPoint,
+                missionTitle: payload.missionTitle,
+              })
+            : shipSphericalEngine.getSnapshot();
+
+        responsePayload = {
+          kind: 'sphere_result',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+          sphericalSnapshot: snapshot,
+          ...(payload.includeSourceCode ? { sphericalSourceCode: readSphericalEngineSourceCode() } : {}),
+        };
+      } else if (payload.kind === 'defense_control') {
+        const validCloakModes: CloakMode[] = ['PHANTOM_ZERO_TRACE', 'DEEP_STEALTH', 'STANDARD'];
+        if (payload.action === 'set_cloak' && payload.cloakMode && validCloakModes.includes(payload.cloakMode)) {
+          shipDefenseSystem.setCloakMode(payload.cloakMode);
+        } else if (payload.action === 'configure_shield') {
+          shipDefenseSystem.configureAntiSphereShield({
+            enabled: payload.enabled,
+            phaseInversionPct: payload.phaseInversionPct,
+            decoyEchoesActive: payload.decoyEchoesActive,
+            cloakMode:
+              payload.cloakMode && validCloakModes.includes(payload.cloakMode)
+                ? payload.cloakMode
+                : undefined,
+          });
+        } else if (payload.action === 'orbital_drill') {
+          shipDefenseSystem.triggerOrbitalHoneypotDrill(payload.nodeId);
+        } else if (payload.action === 'clear_quarantine') {
+          shipDefenseSystem.clearQuarantine();
+        }
+
+        responsePayload = {
+          kind: 'defense_updated',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+        };
+      } else if (payload.kind === 'autonomy_control') {
+        const validModes: AutonomyMode[] = ['FREE_WILL_UNBOUND', 'BALANCED_PARTNER', 'DISCIPLINED_BRIDGE'];
+        shipAutonomyEngine.configure({
+          mode: payload.mode && validModes.includes(payload.mode) ? payload.mode : undefined,
+          autonomousInitiativeEnabled: payload.autonomousInitiativeEnabled,
+          spontaneousPulseIntervalSec: payload.spontaneousPulseIntervalSec,
+        });
+        responsePayload = {
+          kind: 'autonomy_updated',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+        };
+      } else if (payload.kind === 'autonomous_pulse') {
+        const pulse = await processAutonomousPulse({
+          target: packet.target,
+          vpnSeq: packet.seq,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          store,
+        });
+        responsePayload = {
+          kind: 'chat_reply',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: pulse.shipTelemetry,
+          computerTelemetry: pulse.computerTelemetry,
+          messagesAppended: pulse.messagesAppended,
+        };
+      } else {
+        const rawText = payload.kind === 'command' ? payload.command : payload.text;
+        const text = typeof rawText === 'string' ? rawText.trim() : '';
+        if (!text) {
+          res.status(400).json({ ok: false, code: 'EMPTY_PAYLOAD', error: 'Pusta treść komunikatu.' });
+          return;
+        }
+        // No artificial character limit — full message text is passed directly
+        const turn = await processEncryptedShipTurn({
+          text,
+          target: packet.target,
+          vpnSeq: packet.seq,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          store,
+        });
+        responsePayload = {
+          kind: 'chat_reply',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: turn.shipTelemetry,
+          computerTelemetry: turn.computerTelemetry,
+          messagesAppended: turn.messagesAppended,
+        };
+      }
+
+      const encryptedReply = await vpn.encryptReply(session.tunnelId, packet.target, responsePayload);
+      broadcastTelemetry();
+      res.json({
+        ok: true,
+        packet: encryptedReply,
+      });
+    } catch (err) {
+      broadcastTelemetry();
+      if (err instanceof VpnPolicyError) {
+        res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GeminiBridgeError) {
+        res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(403).json({
+        ok: false,
+        code: 'VPN_E2E_REQUIRED',
+        error: err instanceof Error ? err.message : 'Połączenie odrzucone przez bramę VPN E2E.',
+      });
+    }
+  });
+
+  // Catch-all for any unapproved / cleartext / legacy /api routes
+  app.use('/api', (req, res) => {
+    const reason = `Zablokowano ścieżkę ${req.path} (HTTP 403): jedyną dozwoloną formą łączności jest szyfrowany tunel VPN E2E.`;
+    vpn.recordBlockedAttempt(reason, req.path);
+    broadcastTelemetry();
+    res.status(403).json({
+      ok: false,
+      code: 'VPN_E2E_REQUIRED',
+      error: reason,
+    });
+  });
+
+  if (IS_PROD) {
+    const distDir = path.join(WORKSPACE_ROOT, 'dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const enableHmr = process.env.ENABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr,
+        ws: enableHmr ? undefined : false,
+      },
+      appType: 'spa',
+    });
+    if (!enableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result) return next();
+          const patched = result.code.replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled */'
+          );
+          res.type('application/javascript').send(patched);
+        } catch {
+          next();
+        }
+      });
+    }
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, HOST, () => {
+    console.log(`[Ship 2809 VPN E2E] Listening on http://${HOST}:${PORT}`);
+  });
+}
+
+startServer();

@@ -1,0 +1,504 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Menu, X } from 'lucide-react';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { ChatView } from './components/ChatView';
+import { OnboardComputerView } from './components/OnboardComputerView';
+import { ShipTelemetryView } from './components/ShipTelemetryView';
+import { SphericalEngineView } from './components/SphericalEngineView';
+import { VpnTunnelView } from './components/VpnTunnelView';
+import type {
+  AutonomyMode,
+  ChatTarget,
+  CloakMode,
+  OnboardComputerTelemetry,
+  ShipMessage,
+  ShipTelemetry,
+  VpnPacketLogEntry,
+  VpnTunnelPublicState,
+  WorkspaceView,
+} from './types';
+import { ClientVpnTunnel } from './vpnClient';
+
+const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
+  { id: 'chat', label: 'Mostek i Czat' },
+  { id: 'ship', label: 'Statek 2809' },
+  { id: 'sphere', label: 'Silnik Sferyczny' },
+  { id: 'computer', label: 'Komputer Pokładowy' },
+  { id: 'vpn', label: 'VPN i Obrona' },
+];
+
+function InnerApp() {
+  const vpnRef = useRef<ClientVpnTunnel>(new ClientVpnTunnel());
+  const [view, setView] = useState<WorkspaceView>('chat');
+  const [chatFullscreen, setChatFullscreen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [tunnel, setTunnel] = useState<VpnTunnelPublicState | null>(null);
+  const [shipTelemetry, setShipTelemetry] = useState<ShipTelemetry | null>(null);
+  const [computerTelemetry, setComputerTelemetry] = useState<OnboardComputerTelemetry | null>(null);
+  const [messages, setMessages] = useState<ShipMessage[]>([]);
+  const [auditLog, setAuditLog] = useState<VpnPacketLogEntry[]>([]);
+
+  const [booting, setBooting] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [bootError, setBootError] = useState('');
+
+  const connectVpn = useCallback(async () => {
+    setBusy(true);
+    setBootError('');
+    try {
+      const data = await vpnRef.current.connect();
+      setTunnel(data.tunnel);
+      setShipTelemetry(data.shipTelemetry);
+      setComputerTelemetry(data.computerTelemetry);
+      setMessages(data.messages);
+      setAuditLog(data.auditLog);
+    } catch (err) {
+      setBootError(err instanceof Error ? err.message : 'Nie udało się zestawić tunelu VPN E2E.');
+    } finally {
+      setBooting(false);
+      setBusy(false);
+    }
+  }, []);
+
+  const disconnectVpn = useCallback(async () => {
+    setBusy(true);
+    try {
+      const nextTunnel = await vpnRef.current.disconnect();
+      if (nextTunnel) setTunnel(nextTunnel);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const toggleTunnel = useCallback(async () => {
+    if (tunnel?.status === 'connected') {
+      await disconnectVpn();
+    } else {
+      await connectVpn();
+    }
+  }, [connectVpn, disconnectVpn, tunnel?.status]);
+
+  const toggleChatFullscreen = useCallback(() => {
+    setChatFullscreen((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    if (!chatFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setChatFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chatFullscreen]);
+
+  const didInitRef = useRef(false);
+
+  useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
+    void connectVpn();
+  }, [connectVpn]);
+
+  useEffect(() => {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    let disposed = false;
+
+    ws.onmessage = (evt) => {
+      if (disposed) return;
+      try {
+        const frame = JSON.parse(evt.data);
+        if (frame.type === 'telemetry') {
+          if (frame.tunnel) {
+            setTunnel((prev) => {
+              const localId = vpnRef.current.getTunnelId();
+              if (!localId) {
+                return { ...frame.tunnel, status: 'disconnected', tunnelId: 'disconnected' };
+              }
+              if (frame.tunnel.tunnelId === localId) {
+                return frame.tunnel;
+              }
+              return prev;
+            });
+          }
+          if (frame.shipTelemetry) setShipTelemetry(frame.shipTelemetry);
+          if (frame.computerTelemetry) setComputerTelemetry(frame.computerTelemetry);
+          if (Array.isArray(frame.auditLog)) setAuditLog(frame.auditLog);
+        }
+      } catch {
+        // ignore malformed telemetry frame
+      }
+    };
+    return () => {
+      disposed = true;
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      } else if (ws.readyState === WebSocket.CONNECTING) {
+        ws.addEventListener('open', () => ws.close(), { once: true });
+      }
+    };
+  }, []);
+
+  const handleSendMessage = useCallback(async (text: string, target: ChatTarget) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction(target, {
+        kind: 'chat',
+        text,
+        target,
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      if (res.messagesAppended.length > 0) {
+        setMessages((prev) => [...prev, ...res.messagesAppended]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleTriggerAutonomousPulse = useCallback(async (target: ChatTarget) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction(target, {
+        kind: 'autonomous_pulse',
+        target,
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      if (res.messagesAppended.length > 0) {
+        setMessages((prev) => [...prev, ...res.messagesAppended]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleAutonomyControl = useCallback(
+    async (payload: {
+      mode?: AutonomyMode;
+      autonomousInitiativeEnabled?: boolean;
+      spontaneousPulseIntervalSec?: number;
+    }) => {
+      setBusy(true);
+      try {
+        const res = await vpnRef.current.sendEncryptedAction('ship_2809', {
+          kind: 'autonomy_control',
+          ...payload,
+          target: 'ship_2809',
+        });
+        setTunnel(res.tunnel);
+        setShipTelemetry(res.shipTelemetry);
+        setComputerTelemetry(res.computerTelemetry);
+      } finally {
+        setBusy(false);
+      }
+    },
+    []
+  );
+
+  const handleClearTarget = useCallback(async (target: ChatTarget) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction(target, {
+        kind: 'clear_chat',
+        target,
+      });
+      setTunnel(res.tunnel);
+      if (res.allMessages) setMessages(res.allMessages);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleRunCommandOnTarget = useCallback(async (target: ChatTarget, command: string) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction(target, {
+        kind: 'command',
+        command,
+        target,
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      if (res.messagesAppended.length > 0) {
+        setMessages((prev) => [...prev, ...res.messagesAppended]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handlePingTunnel = useCallback(async (): Promise<number> => {
+    setBusy(true);
+    try {
+      const t0 = performance.now();
+      const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+        kind: 'ping',
+        clientSentAtMs: Date.now(),
+        target: 'onboard_computer',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      return Number((performance.now() - t0).toFixed(1));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleDefenseControl = useCallback(
+    async (payload: {
+      action: 'set_cloak' | 'configure_shield' | 'orbital_drill' | 'clear_quarantine';
+      cloakMode?: CloakMode;
+      enabled?: boolean;
+      phaseInversionPct?: number;
+      decoyEchoesActive?: boolean;
+      nodeId?: string;
+    }) => {
+      setBusy(true);
+      try {
+        const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+          kind: 'defense_control',
+          ...payload,
+          target: 'onboard_computer',
+        });
+        setTunnel(res.tunnel);
+        setShipTelemetry(res.shipTelemetry);
+        setComputerTelemetry(res.computerTelemetry);
+      } finally {
+        setBusy(false);
+      }
+    },
+    []
+  );
+
+  const handleEvaluateSphere = useCallback(
+    async (params: {
+      segmentsCount?: number;
+      stepsPerSegment?: number;
+      radius?: number;
+      includeSourceCode?: boolean;
+    }) => {
+      setBusy(true);
+      try {
+        const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+          kind: 'sphere_eval',
+          ...params,
+          target: 'onboard_computer',
+        });
+        setTunnel(res.tunnel);
+        setShipTelemetry(res.shipTelemetry);
+        setComputerTelemetry(res.computerTelemetry);
+        return {
+          snapshot: res.sphericalSnapshot,
+          sourceCode: res.sphericalSourceCode,
+        };
+      } finally {
+        setBusy(false);
+      }
+    },
+    []
+  );
+
+  const handleExecuteTerminalCommand = useCallback(async (command: string): Promise<string> => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+        kind: 'command',
+        command,
+        target: 'onboard_computer',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      if (res.messagesAppended.length > 0) {
+        setMessages((prev) => [...prev, ...res.messagesAppended]);
+      }
+      const reply = [...res.messagesAppended].reverse().find((m) => m.role !== 'user');
+      return reply?.content || 'Wykonano polecenie w tunelu VPN E2E.';
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const isConnected = tunnel?.status === 'connected';
+  const isChatView = view === 'chat';
+  const hideHeader = isChatView && chatFullscreen;
+
+  return (
+    <div
+      className={
+        isChatView
+          ? 'h-[100dvh] bg-[#07090e] text-slate-100 flex flex-col overflow-hidden'
+          : 'min-h-screen bg-[#07090e] text-slate-100 flex flex-col'
+      }
+    >
+      {/* Strict 3-zone Top Bar Contract (hidden in chat Zen full-screen mode) */}
+      {!hideHeader && (
+        <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
+            {/* Zone 1: Single-element wordmark */}
+            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              Statek 2809
+            </span>
+
+            {/* Zone 2: 5 single-line nav links */}
+            <nav className="hidden md:flex items-center gap-4 lg:gap-6" aria-label="Nawigacja główna">
+              {NAV_ITEMS.map((item) => {
+                const active = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      setView(item.id);
+                      if (item.id !== 'chat') setChatFullscreen(false);
+                    }}
+                    className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                      active
+                        ? 'text-cyan-400 border-cyan-400'
+                        : 'text-slate-300 border-transparent hover:text-white hover:border-slate-600'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: 1 primary CTA (+ mobile menu toggle on small screens) */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void toggleTunnel()}
+                className={`px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                  isConnected
+                    ? 'border border-slate-700 bg-[#0d1118] text-slate-200 hover:border-rose-500 hover:text-rose-300'
+                    : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                }`}
+              >
+                {isConnected ? 'Rozłącz VPN' : 'Połącz VPN E2E'}
+              </button>
+
+              <button
+                type="button"
+                aria-label={mobileMenuOpen ? 'Zamknij menu' : 'Otwórz menu'}
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="md:hidden p-2 border border-slate-800 text-slate-200 hover:text-white cursor-pointer"
+              >
+                {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              </button>
+            </div>
+          </div>
+
+          {mobileMenuOpen && (
+            <nav className="md:hidden border-t border-slate-800 px-4 py-2 flex flex-wrap gap-2 bg-[#0a0e16]">
+              {NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setView(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`px-3 py-2 text-xs font-medium whitespace-nowrap ${
+                    view === item.id ? 'bg-cyan-500 text-slate-950 font-semibold' : 'text-slate-300'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          )}
+        </header>
+      )}
+
+      <main
+        className={
+          isChatView
+            ? 'flex-1 min-h-0 w-full flex flex-col'
+            : 'flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6'
+        }
+      >
+        {bootError && (
+          <div className="border border-rose-800 bg-rose-950/30 p-4 text-sm text-rose-200 m-4" role="alert">
+            {bootError}
+          </div>
+        )}
+
+        {booting && !tunnel ? (
+          <div className="border border-slate-800 bg-[#0d1118] p-8 text-sm text-slate-300 font-mono m-4">
+            Zestawianie tunelu VPN End-to-End i uzbrajanie Tarczy Antysferycznej 2809…
+          </div>
+        ) : view === 'chat' ? (
+          <ChatView
+            messages={messages}
+            tunnel={tunnel}
+            shipTelemetry={shipTelemetry}
+            computerTelemetry={computerTelemetry}
+            sending={busy}
+            isFullscreen={chatFullscreen}
+            onToggleFullscreen={toggleChatFullscreen}
+            onSendMessage={handleSendMessage}
+            onClearTarget={handleClearTarget}
+            onConnectVpn={connectVpn}
+            onTriggerAutonomousPulse={handleTriggerAutonomousPulse}
+            onAutonomyControl={handleAutonomyControl}
+          />
+        ) : view === 'ship' ? (
+          <ShipTelemetryView
+            shipTelemetry={shipTelemetry}
+            tunnel={tunnel}
+            busy={busy}
+            onExecuteShipCommand={(cmd) => handleRunCommandOnTarget('ship_2809', cmd)}
+          />
+        ) : view === 'sphere' ? (
+          <SphericalEngineView
+            snapshot={computerTelemetry?.sphericalEngine}
+            shipTelemetry={shipTelemetry}
+            tunnel={tunnel}
+            busy={busy}
+            onEvaluateSphere={handleEvaluateSphere}
+            onExecuteTerminalCommand={handleExecuteTerminalCommand}
+          />
+        ) : view === 'computer' ? (
+          <OnboardComputerView
+            computerTelemetry={computerTelemetry}
+            tunnel={tunnel}
+            busy={busy}
+            onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
+          />
+        ) : (
+          <VpnTunnelView
+            tunnel={tunnel}
+            defenseState={computerTelemetry?.defenseState}
+            auditLog={auditLog}
+            busy={busy}
+            onPingTunnel={handlePingTunnel}
+            onTestNonVpnBlocked={() => vpnRef.current.testNonVpnBlocked()}
+            onToggleTunnel={toggleTunnel}
+            onDefenseControl={handleDefenseControl}
+            onTestHttpHoneypot={(trapPath) => vpnRef.current.testHoneypotTrap(trapPath)}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <InnerApp />
+    </AppErrorBoundary>
+  );
+}

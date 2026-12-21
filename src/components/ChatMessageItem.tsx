@@ -1,0 +1,117 @@
+import React, { useMemo } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { formatTime, type ShipMessage } from '../types';
+import {
+  parseInteractiveMessage,
+  sanitizeMarkdownUrl,
+} from '../utils/interactiveBlockParser';
+import { InteractiveWidgetRenderer } from './InteractiveWidgets';
+
+interface ChatMessageItemProps {
+  msg: ShipMessage;
+  onTriggerPrompt: (prompt: string) => void;
+  disabled: boolean;
+}
+
+const MARKDOWN_COMPONENTS = {
+  a: ({ href, children, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+    const safeHref = sanitizeMarkdownUrl(href || '');
+    if (!safeHref) {
+      return <span className="text-slate-400 underline">{children}</span>;
+    }
+    return (
+      <a
+        {...rest}
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer nofollow"
+        className="text-cyan-300 underline hover:text-cyan-200"
+      >
+        {children}
+      </a>
+    );
+  },
+};
+
+export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
+  ({ msg, onTriggerPrompt, disabled }) => {
+    const isUser = msg.role === 'user';
+    const isAutonomous = !isUser && Boolean(msg.autonomous || msg.engine?.includes('wolna wola'));
+
+    const segments = useMemo(() => {
+      if (isUser) return null;
+      return parseInteractiveMessage(msg.content);
+    }, [isUser, msg.content]);
+
+    const hasWidgets = Boolean(segments?.some((s) => s.kind === 'widget'));
+
+    return (
+      <article
+        className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} [content-visibility:auto] [contain-intrinsic-size:auto_120px]`}
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-1 font-mono tabular-nums">
+          <span className={isUser ? 'text-cyan-300 font-medium' : 'text-sky-300 font-semibold'}>
+            {isUser ? 'Ty' : '2809'}
+          </span>
+          {isAutonomous && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-400">wolna wola</span>
+            </>
+          )}
+          <span aria-hidden="true">·</span>
+          <span>{formatTime(msg.ts)}</span>
+          <span aria-hidden="true">·</span>
+          <span>seq #{msg.vpnSeq}</span>
+        </div>
+
+        <div
+          className={`${
+            hasWidgets ? 'w-full' : 'max-w-full sm:max-w-[90%]'
+          } border px-3.5 sm:px-4 py-3 text-sm leading-relaxed break-words overflow-x-auto ${
+            isUser
+              ? 'border-cyan-800/70 bg-cyan-950/35 text-slate-100'
+              : isAutonomous
+                ? 'border-emerald-800/75 bg-[#081214] text-slate-100'
+                : 'border-slate-800 bg-[#090d14] text-slate-200'
+          }`}
+        >
+          {isUser ? (
+            <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+          ) : (
+            <div className="space-y-2 max-w-none [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1.5 [&_li]:my-0.5 [&_h1]:font-display [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-white [&_h1]:mt-3 [&_h2]:font-display [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-white [&_h2]:mt-2.5 [&_h3]:font-display [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-cyan-200 [&_h3]:mt-2 [&_code]:text-cyan-300 [&_code]:font-mono [&_pre]:bg-[#05070b] [&_pre]:p-3 [&_pre]:border [&_pre]:border-slate-800 [&_pre]:overflow-x-auto [&_strong]:text-white [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-slate-800 [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:bg-[#07090e] [&_td]:border [&_td]:border-slate-800 [&_td]:px-2.5 [&_td]:py-1.5">
+              {segments?.map((seg, idx) =>
+                seg.kind === 'widget' ? (
+                  <InteractiveWidgetRenderer
+                    key={`${msg.id}-w-${idx}`}
+                    widget={seg.widget}
+                    onTriggerPrompt={onTriggerPrompt}
+                    disabled={disabled}
+                  />
+                ) : (
+                  <ReactMarkdown
+                    key={`${msg.id}-m-${idx}`}
+                    remarkPlugins={[remarkGfm]}
+                    urlTransform={sanitizeMarkdownUrl}
+                    components={MARKDOWN_COMPONENTS}
+                  >
+                    {seg.content}
+                  </ReactMarkdown>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      </article>
+    );
+  },
+  (prev, next) =>
+    prev.msg.id === next.msg.id &&
+    prev.msg.content === next.msg.content &&
+    prev.msg.autonomous === next.msg.autonomous &&
+    prev.disabled === next.disabled &&
+    prev.onTriggerPrompt === next.onTriggerPrompt
+);
+
+ChatMessageItem.displayName = 'ChatMessageItem';

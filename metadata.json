@@ -1,0 +1,8 @@
+{
+  "name": "2809",
+  "description": "System linux ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
