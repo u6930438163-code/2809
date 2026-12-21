@@ -7,7 +7,7 @@ import type {
   VpnEncryptedResponsePacket,
   VpnPacketLogEntry,
   VpnTunnelPublicState,
-} from './types.ts';
+} from './domain-types.ts';
 
 const subtle = webcrypto.subtle;
 const VPN_HKDF_SALT = new TextEncoder().encode('ship-2809-vpn-e2e-salt-v1');

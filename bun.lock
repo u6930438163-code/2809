@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "shadow-si-v2",
+      "name": "system-2809",
       "dependencies": {
         "@google/genai": "^3.12.0",
         "@tailwindcss/vite": "^4.3.5",

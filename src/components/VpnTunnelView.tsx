@@ -6,7 +6,7 @@ import {
   type DefenseOverviewState,
   type VpnPacketLogEntry,
   type VpnTunnelPublicState,
-} from '../types';
+} from '../app-types';
 
 interface VpnTunnelViewProps {
   tunnel: VpnTunnelPublicState | null;

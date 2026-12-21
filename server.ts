@@ -4,8 +4,8 @@ import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { shipAutonomyEngine } from './server/autonomyEngine.ts';
-import { GeminiBridgeError, shipGeminiBridge } from './server/geminiBridge.ts';
+import { shipAutonomyEngine } from './server/autonomy-engine.ts';
+import { GeminiBridgeError, shipGeminiBridge } from './server/gemini-bridge.ts';
 import {
   createSecurityHeadersMiddleware,
   getClientIp,
@@ -16,14 +16,14 @@ import {
   processAutonomousPulse,
   processEncryptedShipTurn,
   readSphericalEngineSourceCode,
-} from './server/shipComputer.ts';
-import { shipSphericalEngine } from './server/sphericalEngine.ts';
+} from './server/ship-computer.ts';
+import { shipSphericalEngine } from './server/spherical-engine.ts';
 import {
   maskPublicComputerTelemetry,
   matchServerHoneypot,
   shipDefenseSystem,
-} from './server/stealthDefense.ts';
-import { ShipStateStore } from './server/store.ts';
+} from './server/stealth-defense.ts';
+import { ShipStateStore } from './server/ship-state-store.ts';
 import type {
   AutonomyMode,
   ChatTarget,
@@ -31,13 +31,13 @@ import type {
   DecryptedVpnAction,
   VpnDecryptedResponsePayload,
   VpnEncryptedPacket,
-} from './server/types.ts';
+} from './server/domain-types.ts';
 import {
   isNonVpnConnectionAttempt,
   isTrustedOrigin,
   VpnEndToEndGateway,
   VpnPolicyError,
-} from './server/vpnTunnel.ts';
+} from './server/vpn-tunnel.ts';
 
 const WORKSPACE_ROOT = process.cwd();
 const PORT = Number(process.env.PORT || 3000);
@@ -230,7 +230,7 @@ async function startServer() {
         : {
             ok: true,
             version: '2.0.0',
-            system: 'Statek Kosmiczny 2809 · VPN E2E & Komputer Pokładowy',
+            system: 'SYSTEM 2809 · VPN E2E & Komputer Pokładowy',
             onlyVpnAllowed: true,
           }
     );
@@ -564,7 +564,7 @@ async function startServer() {
       server.once('close', () => void sync.terminate());
       sync.unref();
     }
-    console.log(`[Ship 2809 VPN E2E] Listening on http://${HOST}:${PORT}`);
+    console.log(`[SYSTEM 2809 · VPN E2E] Listening on http://${HOST}:${PORT}`);
   });
 }
 

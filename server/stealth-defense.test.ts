@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './shipComputer.ts';
+import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './ship-computer.ts';
 import {
   computeAntiSphereMetrics,
   maskPublicComputerTelemetry,
   matchServerHoneypot,
   ShipDefenseSystem,
-} from './stealthDefense.ts';
-import { ShipStateStore } from './store.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+} from './stealth-defense.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 test('matchServerHoneypot detects sensitive probe paths and ignores legitimate app routes', () => {
   assert.equal(matchServerHoneypot('/.env')?.id, 'HP-WEB-ENV');

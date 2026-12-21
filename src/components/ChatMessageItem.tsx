@@ -1,11 +1,11 @@
 import React, { useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { formatTime, type ShipMessage } from '../types';
+import { formatTime, type ShipMessage } from '../app-types';
 import {
   parseInteractiveMessage,
   sanitizeMarkdownUrl,
-} from '../utils/interactiveBlockParser';
+} from '../utils/interactive-block-parser';
 import { InteractiveWidgetRenderer } from './InteractiveWidgets';
 
 interface ChatMessageItemProps {

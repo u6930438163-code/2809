@@ -5,7 +5,7 @@ import type {
   ShipTelemetry,
   Subagent2809MissionSnapshot,
   VpnTunnelPublicState,
-} from '../types';
+} from '../app-types';
 
 interface SphericalEngineViewProps {
   snapshot: Subagent2809MissionSnapshot | undefined;

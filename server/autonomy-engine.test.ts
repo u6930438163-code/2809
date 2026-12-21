@@ -8,19 +8,19 @@ import {
   buildAutonomousPulsePrompt,
   buildFreeWillSystemDirective,
   shipAutonomyEngine,
-} from './autonomyEngine.ts';
+} from './autonomy-engine.ts';
 import {
   GEMINI_CHAT_MODEL,
   buildStarshipSystemInstruction,
   type GeminiClientLike,
   type GeminiInteractionCreateParams,
-} from './geminiBridge.ts';
+} from './gemini-bridge.ts';
 import {
   processAutonomousPulse,
   processEncryptedShipTurn,
-} from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import type { VpnTunnelPublicState } from './types.ts';
+} from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import type { VpnTunnelPublicState } from './domain-types.ts';
 
 function makeTempStore(): { store: ShipStateStore; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-autonomy-'));

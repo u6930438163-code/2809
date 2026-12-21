@@ -8,7 +8,7 @@ import {
   type VllmComputeMode,
   type VllmQuantization,
   type VpnTunnelPublicState,
-} from '../types';
+} from '../app-types';
 
 interface OnboardComputerViewProps {
   computerTelemetry: OnboardComputerTelemetry | null;
@@ -43,7 +43,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
           <div className="relative aspect-square bg-[#07090e]">
             {!imgFailed ? (
               <img
-                src="/src/assets/images/onboard_core_node_1797808113519.jpg"
+                src="/src/assets/images/onboard-computer-node.jpg"
                 alt="Moduł obliczeniowy Komputera Pokładowego 2809"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}

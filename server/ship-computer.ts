@@ -3,12 +3,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shipAutonomyEngine } from './autonomyEngine.ts';
-import { evaluateLocalCommunicationTurn, normalizePolishText } from './communicationAlgorithm.ts';
-import { GEMINI_CHAT_MODEL, shipGeminiBridge, type GeminiClientLike } from './geminiBridge.ts';
-import { shipSphericalEngine } from './sphericalEngine.ts';
-import { shipDefenseSystem } from './stealthDefense.ts';
-import type { ShipStateStore } from './store.ts';
+import { shipAutonomyEngine } from './autonomy-engine.ts';
+import { evaluateLocalCommunicationTurn, normalizePolishText } from './communication-algorithm.ts';
+import { GEMINI_CHAT_MODEL, shipGeminiBridge, type GeminiClientLike } from './gemini-bridge.ts';
+import { shipSphericalEngine } from './spherical-engine.ts';
+import { shipDefenseSystem } from './stealth-defense.ts';
+import type { ShipStateStore } from './ship-state-store.ts';
 import type {
   ChatTarget,
   OnboardComputerTelemetry,
@@ -18,20 +18,20 @@ import type {
   VllmComputeMode,
   VllmQuantization,
   VpnTunnelPublicState,
-} from './types.ts';
-import { shipVllmEngine } from './vllmEngine.ts';
-import { detectHostInterfaces } from './vpnTunnel.ts';
+} from './domain-types.ts';
+import { shipVllmEngine } from './vllm-engine.ts';
+import { detectHostInterfaces } from './vpn-tunnel.ts';
 
 let cachedSphericalSource: string | null = null;
 
 export function readSphericalEngineSourceCode(): string {
   if (cachedSphericalSource) return cachedSphericalSource;
   try {
-    const filePath = path.join(process.cwd(), 'server', 'sphericalEngine.ts');
+    const filePath = path.join(process.cwd(), 'server', 'spherical-engine.ts');
     cachedSphericalSource = fs.readFileSync(filePath, 'utf8');
     return cachedSphericalSource;
   } catch {
-    return '// Źródło server/sphericalEngine.ts jest aktywne w pamięci operacyjnej Statku 2809.';
+    return '// Źródło server/spherical-engine.ts jest aktywne w pamięci operacyjnej Statku 2809.';
   }
 }
 
@@ -509,7 +509,7 @@ function tryHandleDeterministicCommand(params: {
       replyTarget: 'computer',
       shipTelemetry,
       content: [
-        '**Pełny kod źródłowy Sferycznego Silnika 1-Krokowego Statku 2809 (`server/sphericalEngine.ts`):**',
+        '**Pełny kod źródłowy Sferycznego Silnika 1-Krokowego Statku 2809 (`server/spherical-engine.ts`):**',
         `\`\`\`ts\n${src}\n\`\`\``,
       ].join('\n\n'),
     };

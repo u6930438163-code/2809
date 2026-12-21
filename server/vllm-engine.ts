@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { shipSphericalEngine } from './sphericalEngine.ts';
+import { shipSphericalEngine } from './spherical-engine.ts';
 import type {
   ChatTarget,
   OnboardComputerTelemetry,
@@ -9,7 +9,7 @@ import type {
   VllmComputeMode,
   VllmEngineTelemetry,
   VllmQuantization,
-} from './types.ts';
+} from './domain-types.ts';
 
 export interface VllmModelProfile {
   id: string;
@@ -398,7 +398,7 @@ function buildSphericalSegmentAlgorithmResponse(): { shipReply: string; computer
       `1. **Projekcja na sferę S² z niezmiennikiem tożsamości (\`||P|| = R\`)** — \`projectToSphere\` i \`segmentToSpherePoints\` rozbijają odcinki wzdłuż łuków wielkich kół (SLERP z zabezpieczeniem antypodów).`,
       `2. **Algebry Kwaternionów / Rotory Clifforda S³ (\`foldSegmentsToSingleStep\`)** — łączność obrotu zwija łańcuch nawet **${b.segmentsCount.toLocaleString('pl-PL')} odcinków** (${b.totalDiscretizedPoints.toLocaleString('pl-PL')} punktów) w **jeden operator tożsamości** \`${b.operator.stateHash}\`, dzięki czemu ewaluacja dowolnego punktu (\`evaluateOneStepIdentity\`) trwa dokładnie **1 krok O(1)** (**${b.sphericalOneStepQueryMs} ms** vs **${b.classicMultiStepMs} ms** w pętli klasycznej, czyli **${b.speedupFactor}× szybciej**, błąd \`${b.equivalenceError}\`).`,
       `3. **9-pasmowe Harmoniki Sferyczne SH L<=2 („Sfera widzi każdą stronę naraz”)** — 9 współczynników opisuje naraz wszystkie 4π steradianów (dziób, rufa, burty, zenit, nadir), zero martwych stref (**${snap.blindSpots}**).`,
-      `4. **Pełny kod + interaktywny Terminal 2809 i Canvas 360°** — w górnym menu otwórz nową zakładkę **Silnik Sferyczny**, gdzie masz cały wklejony, gotowy do skopiowania i pobrania kod źródłowy \`server/sphericalEngine.ts\`, żywy renderer 360° oraz terminal VPN E2E (np. \`sphere fold 25000\`, \`sphere code\`).`,
+      `4. **Pełny kod + interaktywny Terminal 2809 i Canvas 360°** — w górnym menu otwórz nową zakładkę **Silnik Sferyczny**, gdzie masz cały wklejony, gotowy do skopiowania i pobrania kod źródłowy \`server/spherical-engine.ts\`, żywy renderer 360° oraz terminal VPN E2E (np. \`sphere fold 25000\`, \`sphere code\`).`,
     ].join('\n'),
     '```ts\n' +
       `// Rdzeń 1-Krokowej Tożsamości Sferycznej Statku 2809 (O(N) -> O(1))\n` +

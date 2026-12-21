@@ -5,7 +5,7 @@ import {
   parseInteractiveMessage,
   sanitizeMarkdownUrl,
   validateInteractiveWidget,
-} from './interactiveBlockParser';
+} from './interactive-block-parser';
 
 test('parseInteractiveMessage splits markdown and validated 2809-ui widgets across all 8 types', () => {
   const payload = [

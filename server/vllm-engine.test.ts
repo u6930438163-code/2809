@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { evaluateLocalCommunicationTurn } from './communicationAlgorithm.ts';
-import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import { QUANTIZATION_SPECS, shipVllmEngine, VLLM_AVAILABLE_MODELS } from './vllmEngine.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+import { evaluateLocalCommunicationTurn } from './communication-algorithm.ts';
+import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { QUANTIZATION_SPECS, shipVllmEngine, VLLM_AVAILABLE_MODELS } from './vllm-engine.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 describe('vLLM GPU+CPU Uncensored Engine & Quantization', () => {
   it('initializes with CosmoLlama 3.3 8B Uncensored, AWQ-4bit best quantization and GPU+CPU hybrid compute', () => {

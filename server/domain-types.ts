@@ -1,4 +1,4 @@
-import type { Subagent2809MissionSnapshot, Vec3 } from './sphericalEngine.ts';
+import type { Subagent2809MissionSnapshot, Vec3 } from './spherical-engine.ts';
 
 export type ChatTarget = 'ship_2809' | 'onboard_computer' | 'bridge';
 

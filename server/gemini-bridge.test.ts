@@ -9,10 +9,10 @@ import {
   ShipGeminiBridge,
   type GeminiClientLike,
   type GeminiInteractionCreateParams,
-} from './geminiBridge.ts';
-import { processEncryptedShipTurn } from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+} from './gemini-bridge.ts';
+import { processEncryptedShipTurn } from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 describe('Gemini 3.5 Flash Lite + vLLM Hybrid Chat Bridge', () => {
   it('uses exact model gemini-3.5-flash-lite, thinking_level=minimal, and chains previous_interaction_id across turns', async () => {

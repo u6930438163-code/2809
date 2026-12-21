@@ -7,10 +7,10 @@ import {
   formatOperatorVocative,
   normalizePolishText,
   stemPolishToken,
-} from './communicationAlgorithm.ts';
-import { processEncryptedShipTurn } from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+} from './communication-algorithm.ts';
+import { processEncryptedShipTurn } from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 describe('Local Adaptive Communication Algorithm (Zero API)', () => {
   it('normalizes and stems Polish inflection accurately and handles vocative forms', () => {

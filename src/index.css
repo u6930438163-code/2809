@@ -4,12 +4,22 @@
   :root {
     color-scheme: dark;
     font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    --system-2809-bg: #07090e;
   }
 
   body {
-    background-color: #07090e;
+    background-color: var(--system-2809-bg);
     color: #e2e8f0;
     margin: 0;
+  }
+
+  #root {
+    min-height: 100vh;
+  }
+
+  ::selection {
+    background: rgb(34 211 238 / 25%);
+    color: #ecfeff;
   }
 
   h1, h2, .font-display {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Menu, Orbit, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ChatView } from './components/ChatView';
 import type {
@@ -12,8 +12,8 @@ import type {
   VpnPacketLogEntry,
   VpnTunnelPublicState,
   WorkspaceView,
-} from './types';
-import { ClientVpnTunnel } from './vpnClient';
+} from './app-types';
+import { ClientVpnTunnel } from './vpn-client';
 
 const SphericalEngineView = React.lazy(() => import('./components/SphericalEngineView').then(m => ({ default: m.SphericalEngineView })));
 const OnboardComputerView = React.lazy(() => import('./components/OnboardComputerView').then(m => ({ default: m.OnboardComputerView })));
@@ -364,10 +364,24 @@ function InnerApp() {
       {!hideHeader && (
         <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
-            {/* Zone 1: Single-element wordmark */}
-            <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              Statek 2809
-            </span>
+            {/* Zone 1: SYSTEM 2809 wordmark */}
+            <div
+              className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+              role="img"
+              aria-label="SYSTEM 2809"
+            >
+              <span className="grid place-items-center w-9 h-9 border border-cyan-500/50 bg-cyan-500/10 text-cyan-300">
+                <Orbit className="w-5 h-5" aria-hidden="true" />
+              </span>
+              <span className="flex flex-col leading-none">
+                <span className="font-mono text-[9px] font-semibold tracking-[0.24em] text-cyan-400">
+                  SYSTEM
+                </span>
+                <span className="font-display text-lg font-bold tracking-[0.08em] text-white">
+                  2809
+                </span>
+              </span>
+            </div>
 
             {/* Zone 2: 5 single-line nav links */}
             <nav className="hidden md:flex items-center gap-4 lg:gap-6" aria-label="Nawigacja główna">

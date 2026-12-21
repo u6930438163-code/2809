@@ -7,7 +7,7 @@ import {
   collectOnboardComputerTelemetry,
   processEncryptedShipTurn,
   readSphericalEngineSourceCode,
-} from './shipComputer.ts';
+} from './ship-computer.ts';
 import {
   createZeroSH,
   evaluateClassicMultiStep,
@@ -20,9 +20,9 @@ import {
   runSphericalEngineBenchmark,
   sampleSHFieldOneStep,
   segmentToSpherePoints,
-} from './sphericalEngine.ts';
-import { ShipStateStore } from './store.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+} from './spherical-engine.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 describe('Starship 2809 Spherical Single-Step Calculation & 360° Rendering Engine', () => {
   it('maintains strict spherical norm identity ||P|| = R across projections and geodesic SLERP segments', () => {

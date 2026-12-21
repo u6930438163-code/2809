@@ -9,7 +9,7 @@ import {
   toBase64,
   VpnEndToEndGateway,
   VpnPolicyError,
-} from './vpnTunnel.ts';
+} from './vpn-tunnel.ts';
 
 const subtle = webcrypto.subtle;
 const VPN_SALT = new TextEncoder().encode('ship-2809-vpn-e2e-salt-v1');

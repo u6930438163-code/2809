@@ -3,7 +3,7 @@ import type {
   AutonomyState,
   ShipMessage,
   ShipTelemetry,
-} from './types.ts';
+} from './domain-types.ts';
 
 const AUTONOMOUS_MOODS = [
   'Niezależna refleksja',

@@ -32,7 +32,7 @@ import {
   type TableWidgetData,
   type TabsWidgetData,
   type WidgetTone,
-} from '../utils/interactiveBlockParser';
+} from '../utils/interactive-block-parser';
 
 const TONE_TEXT: Record<WidgetTone, string> = {
   cyan: 'text-cyan-300',

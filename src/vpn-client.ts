@@ -6,7 +6,7 @@ import type {
   VpnDecryptedResponsePayload,
   VpnPacketLogEntry,
   VpnTunnelPublicState,
-} from './types';
+} from './app-types';
 
 const VPN_HKDF_SALT = new TextEncoder().encode('ship-2809-vpn-e2e-salt-v1');
 

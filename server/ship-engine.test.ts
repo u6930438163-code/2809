@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import { VpnEndToEndGateway } from './vpnTunnel.ts';
+import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 describe('Starship 2809 & Onboard Computer Engine', () => {
   it('verifies old project artifacts were deleted cleanly', () => {

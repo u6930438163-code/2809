@@ -9,8 +9,8 @@ import type {
   ShipMessage,
   ShipTelemetry,
   VpnTunnelPublicState,
-} from './types.ts';
-import { resolveRequestedTimezone, shipVllmEngine } from './vllmEngine.ts';
+} from './domain-types.ts';
+import { resolveRequestedTimezone, shipVllmEngine } from './vllm-engine.ts';
 
 const MAX_VOCAB_ENTRIES = 500;
 const MAX_BIGRAM_ENTRIES = 500;

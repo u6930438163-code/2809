@@ -5,7 +5,7 @@ import {
   type PropulsionMode,
   type ShipTelemetry,
   type VpnTunnelPublicState,
-} from '../types';
+} from '../app-types';
 
 interface ShipTelemetryViewProps {
   shipTelemetry: ShipTelemetry | null;
@@ -45,7 +45,7 @@ export const ShipTelemetryView: React.FC<ShipTelemetryViewProps> = ({
           <div className="relative flex-1 min-h-[260px] bg-[#07090e]">
             {!imgFailed ? (
               <img
-                src="/src/assets/images/ship_2809_schematic_1797808107921.jpg"
+                src="/src/assets/images/ship-schematic.jpg"
                 alt="Wizualizacja orbitalna Statku Kosmicznego 2809"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}

@@ -6,7 +6,7 @@ import type {
   HoneypotEvent,
   HoneypotNode,
   OnboardComputerTelemetry,
-} from './types.ts';
+} from './domain-types.ts';
 
 export interface HoneypotTrapDefinition {
   id: string;

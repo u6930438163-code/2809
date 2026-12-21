@@ -7,9 +7,9 @@ import {
   isSafeHttpUrl,
   SlidingWindowRateLimiter,
 } from './security.ts';
-import { processEncryptedShipTurn } from './shipComputer.ts';
-import { ShipStateStore } from './store.ts';
-import { isTrustedOrigin, VpnEndToEndGateway } from './vpnTunnel.ts';
+import { processEncryptedShipTurn } from './ship-computer.ts';
+import { ShipStateStore } from './ship-state-store.ts';
+import { isTrustedOrigin, VpnEndToEndGateway } from './vpn-tunnel.ts';
 
 test('isTrustedOrigin rejects foreign .run.app and non-http origins, allows matching host', () => {
   assert.equal(isTrustedOrigin('https://attacker-evil.run.app', 'my-app.run.app', undefined), false);

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createInitialAlgorithmState } from './communicationAlgorithm.ts';
+import { createInitialAlgorithmState } from './communication-algorithm.ts';
 import type {
   ChatTarget,
   LocalAlgorithmState,
@@ -9,7 +9,7 @@ import type {
   ShipPersistedState,
   ShipTelemetry,
   VpnPacketLogEntry,
-} from './types.ts';
+} from './domain-types.ts';
 
 const MAX_MESSAGES = 200;
 const MAX_AUDIT_LOG = 100;

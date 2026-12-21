@@ -17,7 +17,7 @@ import {
   type ShipMessage,
   type ShipTelemetry,
   type VpnTunnelPublicState,
-} from '../types';
+} from '../app-types';
 import { ChatComposer } from './ChatComposer';
 import { ChatMessageItem } from './ChatMessageItem';
 import { AI_INTERACTIVE_LIBRARY_CATALOG } from './InteractiveWidgets';
@@ -184,7 +184,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-baseline gap-2.5 min-w-0">
             <h1 className="font-display text-base sm:text-lg font-bold text-cyan-300 tracking-tight whitespace-nowrap shrink-0">
-              2809
+              SYSTEM 2809
             </h1>
             <span className="hidden md:inline text-xs font-mono text-slate-400 truncate">
               {computerTelemetry?.geminiEngine?.chatEngineMode === 'LOCAL_VLLM_ONLY'

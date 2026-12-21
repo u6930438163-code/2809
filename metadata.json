@@ -1,6 +1,6 @@
 {
-  "name": "2809",
-  "description": "System linux ",
+  "name": "SYSTEM 2809",
+  "description": "Centrum dowodzenia Statku Kosmicznego 2809",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

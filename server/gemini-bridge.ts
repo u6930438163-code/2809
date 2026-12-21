@@ -3,7 +3,7 @@ import {
   buildAutonomousPulsePrompt,
   buildFreeWillSystemDirective,
   shipAutonomyEngine,
-} from './autonomyEngine.ts';
+} from './autonomy-engine.ts';
 import type {
   AutonomyState,
   ChatEngineMode,
@@ -15,7 +15,7 @@ import type {
   ShipTelemetry,
   VllmEngineTelemetry,
   VpnTunnelPublicState,
-} from './types.ts';
+} from './domain-types.ts';
 
 export const GEMINI_CHAT_MODEL = 'gemini-3.5-flash-lite' as const;
 
