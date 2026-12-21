@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
@@ -554,6 +555,12 @@ async function startServer() {
   }
 
   server.listen(PORT, HOST, () => {
+    if (process.env.GITHUB_AUTO_SYNC === 'true') {
+      const sync = new Worker(new URL('./scripts/sync-2809.mjs', import.meta.url), { execArgv: [] });
+      sync.on('error', error => console.error('GitHub sync:', error.message));
+      server.once('close', () => void sync.terminate());
+      sync.unref();
+    }
     console.log(`[Ship 2809 VPN E2E] Listening on http://${HOST}:${PORT}`);
   });
 }

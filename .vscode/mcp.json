@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "github-2809": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer ${input:github2809}",
+        "X-MCP-Toolsets": "all"
+      }
+    }
+  },
+  "inputs": [
+    { "type": "promptString", "id": "github2809", "description": "GitHub PAT · u6930438163-code/2809", "password": true }
+  ]
+}

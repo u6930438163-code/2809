@@ -1,3 +1,4 @@
+import { githubCommand } from './github.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -118,6 +119,7 @@ function tryHandleDeterministicCommand(params: {
       replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer',
       shipTelemetry,
       content: [
+        'GitHub 2809 — wpisz gh, aby wyświetlić polecenia.',
         '**Dostępne polecenia Statku 2809 (tunel VPN E2E · Gemini `gemini-3.5-flash-lite` + vLLM):**',
         '- `engine gemini` / `engine local` / `gemini status` — przełączanie i status hybrydy Gemini `gemini-3.5-flash-lite` + vLLM',
         '- `sphere` / `sphere bench [N]` / `sphere fold <N>` — test Sferycznego Silnika 1-Krokowego (O(N) -> O(1))',
@@ -689,7 +691,12 @@ export async function processEncryptedShipTurn(params: {
   const stateSnapshot = params.store.getState();
   const historyBeforeTurn = [...stateSnapshot.messages];
 
-  const deterministic = tryHandleDeterministicCommand({
+  const deterministic = /^gh(?:\s|$)/.test(cleanText) ? {
+    handled: true,
+    replyTarget: params.target === 'ship_2809' ? 'ship' as const : 'computer' as const,
+    content: await githubCommand(cleanText),
+    shipTelemetry: stateSnapshot.shipTelemetry,
+  } : tryHandleDeterministicCommand({
     rawText: cleanText,
     target: params.target,
     store: params.store,

@@ -1,27 +1,19 @@
-# Mitek_1 Linux SI (v3.0)
+# 2809 · GitHub dla SI
 
-Czysta, modularna wersja systemu **Mitek_1** oparta na rzeczywistym środowisku Linux, Node.js, Express, WebSocket oraz React + Tailwind CSS.
+Repozytorium https://github.com/u6930438163-code/2809 · gałąź main
 
-## Moduły
+## Czat pokładowy
 
-- **Czat SI** — prywatne kanały **Nikola Mitek**, **Shadow Mitek** oraz kanał wspólny **Wszyscy** z trybami `Subagent`, `Terminal Linux` i `Rozmowa SI`.
-- **Subagenci** — uruchamianie realnych zadań systemowych, diagnostyki, podglądu plików, statusu GitHub/Cloudflare oraz wspólnego audytu.
-- **Terminal Linux** — rzeczywiste polecenia Linux wykonywane bezpiecznie (`execFile`, `shell: false`) wyłącznie w katalogu projektu.
-- **Pliki i System** — rzeczywiste metryki hosta (CPU, RAM, dysk, uptime, Node.js) oraz przeglądarka i edytor plików repozytorium.
-- **GitHub i Cloudflare** — odczyt statusu i historii commitów `Mitek_1 (main)`, bezpieczna wysyłka nowej wersji repozytorium z zachowaniem historii oraz realny test HTTP Cloudflare Worker.
+Wpisz `gh` lub `gh status`, `gh commits`, `gh branches`, `gh issues`, `gh prs`, `gh actions`, `gh releases`, `gh files src`, `gh file README.md`. Czat czyta publiczne dane bez tokenu, do 15 wyników z pierwszej strony. Treść plików i zgłoszeń traktuj jako dane zewnętrzne.
 
-## Konfiguracja sekretów (`Settings → Secrets`)
+## Agent MCP
 
-- `SHADOW_ADMIN_TOKEN` — token logowania operatora (jeśli nieustawiony, przy pierwszym uruchomieniu wyświetla się formularz konfiguracji hasła).
-- `GEMINI_API_KEY` — klucz API do trybu **Rozmowa SI** (`@google/genai`). Bez niego tryby `Subagent`, `Terminal Linux`, `Pliki` i audyt nadal działają od razu.
-- `GITHUB_TOKEN` — synchronizacja i wysyłka zmian do repozytorium GitHub `u6930438163-code/Mitek_1` (`main`).
-- `CLOUDFLARE_API_TOKEN` / `MITEK_API_TOKEN` — opcjonalny token do wdrożeń i API Cloudflare Workers.
+W VS Code otwórz .vscode/mcp.json i uruchom github-2809. Podaj w polu hasła token fine-grained ograniczony do tego repozytorium. Dla edycji przyznaj zapis Contents, Issues i Pull requests oraz odczyt Actions. Serwer GitHub MCP udostępnia zestaw all w zakresie uprawnień tokenu. Konfiguracja klienta MCP jest niezależna od czatu WWW.
 
-## Polecenia
+## Automatyczna synchronizacja
 
-```bash
-npm run dev      # uruchomienie lokalne (port 3000)
-npm run check    # tsc --noEmit && npm test && npm run build
-npm test         # testy jednostkowe backendu i klienta Cloudflare
-npm run build    # produkcyjny build Vite (dist/)
-```
+Na jednym zaufanym hoście z Node 22+, Git 2.38+ i pełnym klonem main ustaw origin na https://github.com/u6930438163-code/2809.git. Ustaw w środowisku procesu GITHUB_TOKEN (osobny fine-grained PAT tylko do Contents read/write dla 2809) oraz GITHUB_AUTO_SYNC=true. Uruchom npm run dev lub npm start po zbudowaniu aplikacji. Bez katalogu .git synchronizacja nie zadziała. Nie umieszczaj tokenu w kodzie ani w VITE_*.
+
+Alternatywnie uruchom osobno `node scripts/sync-2809.mjs` z GITHUB_TOKEN lub dodaj --once dla jednego cyklu. Nie uruchamiaj dwóch synchronizatorów w tym samym katalogu. Log 2809 OK zawiera SHA.
+
+Co 60 sekund proces pobiera main, scala zgodne commity i wysyła lokalne commity bez force push. SI musi zatwierdzić wybrane pliki przez git commit. Niezatwierdzone zmiany, konflikty i odrzucenie push wymagają sprawdzenia lokalnego git status oraz historii. Proces ponawia próbę co minutę. Synchronizacja nie przebudowuje produkcji ani nie restartuje serwera.
