@@ -15,3 +15,4 @@ coverage/
 data/
 .playwright-cli/
 .aistudio/
+public/assets/aistudio/
