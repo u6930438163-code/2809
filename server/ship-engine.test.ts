@@ -14,7 +14,7 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
     assert.equal(fs.existsSync(path.join(root, 'linux_shadow_si_vm')), false);
     assert.equal(fs.existsSync(path.join(root, 'cloudflareClient.ts')), false);
     assert.equal(fs.existsSync(path.join(root, 'server', 'siLambda')), false);
-    assert.equal(fs.existsSync(path.join(root, 'worker')), false);
+    assert.equal(fs.existsSync(path.join(root, 'worker', 'index.ts')), true);
   });
 
   it('persists Ship 2809 state with 0600 permissions and handles Ship + Computer + Bridge commands', async () => {

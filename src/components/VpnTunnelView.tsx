@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
-import { EyeOff, Radar, Shield, ShieldCheck } from 'lucide-react';
+import { Cloud, EyeOff, Radar, RefreshCw, Shield, ShieldCheck } from 'lucide-react';
 import {
   formatTime,
   type CloakMode,
+  type CloudflareComponentStatus,
+  type CloudflareLiveReport,
   type DefenseOverviewState,
   type VpnPacketLogEntry,
   type VpnTunnelPublicState,
-} from '../app-types';
+} from '../types';
 
 interface VpnTunnelViewProps {
   tunnel: VpnTunnelPublicState | null;
   defenseState?: DefenseOverviewState;
+  cloudflareState?: CloudflareLiveReport;
   auditLog: VpnPacketLogEntry[];
   busy: boolean;
   onPingTunnel: () => Promise<number>;
@@ -24,6 +27,11 @@ interface VpnTunnelViewProps {
     decoyEchoesActive?: boolean;
     nodeId?: string;
   }) => Promise<void>;
+  onCloudflareControl?: (payload: {
+    action: 'probe' | 'mcp_call';
+    toolName?: string;
+    args?: Record<string, unknown>;
+  }) => Promise<{ ok: boolean; status: number; data: unknown; error?: string } | undefined>;
   onTestHttpHoneypot: (
     path: '/.env' | '/api/debug/keys' | '/wp-login.php'
   ) => Promise<{ status: number; path: string; preview: string }>;
@@ -35,22 +43,45 @@ const CLOAK_MODES: Array<{ id: CloakMode; label: string; desc: string }> = [
   { id: 'STANDARD', label: 'STANDARD', desc: 'Podstawowa osłona VPN E2E' },
 ];
 
+const CF_STATUS_META: Record<CloudflareComponentStatus, { label: string; tone: string }> = {
+  CONNECTED: { label: 'POŁĄCZONO', tone: 'text-emerald-400' },
+  CONFIGURED_READY: { label: 'GOTOWE (DO DEPLOYU)', tone: 'text-cyan-300' },
+  UNCONFIGURED: { label: 'BRAK KONFIGURACJI', tone: 'text-amber-300' },
+  UNAVAILABLE_PAID_OR_UNPROVISIONED: { label: 'NIEDOSTĘPNE (BILLING)', tone: 'text-rose-300' },
+  AUTH_ERROR: { label: 'BŁĄD AUTORYZACJI', tone: 'text-rose-400' },
+  UNREACHABLE: { label: 'NIEOSIĄGALNY', tone: 'text-rose-400' },
+};
+
 export const VpnTunnelView: React.FC<VpnTunnelViewProps> = ({
   tunnel,
   defenseState,
+  cloudflareState,
   auditLog,
   busy,
   onPingTunnel,
   onTestNonVpnBlocked,
   onToggleTunnel,
   onDefenseControl,
+  onCloudflareControl,
   onTestHttpHoneypot,
 }) => {
   const [pingResult, setPingResult] = useState<string>('');
   const [blockTestResult, setBlockTestResult] = useState<string>('');
   const [honeypotTestResult, setHoneypotTestResult] = useState<string>('');
+  const [cfProbeMessage, setCfProbeMessage] = useState<string>('');
   const isConnected = tunnel?.status === 'connected';
   const shield = defenseState?.antiSphereShield;
+
+  const handleCfProbe = async () => {
+    if (!onCloudflareControl) return;
+    setCfProbeMessage('Wykonywanie rzeczywistego testu Cloudflare v4 API, Workera i MCP Streamable HTTP…');
+    try {
+      await onCloudflareControl({ action: 'probe' });
+      setCfProbeMessage(`Zweryfikowano rzeczywisty stan Cloudflare & MCP o ${new Date().toLocaleTimeString('pl-PL')}.`);
+    } catch (err) {
+      setCfProbeMessage(err instanceof Error ? err.message : 'Błąd weryfikacji Cloudflare.');
+    }
+  };
 
   const handlePing = async () => {
     try {
@@ -460,6 +491,222 @@ export const VpnTunnelView: React.FC<VpnTunnelViewProps> = ({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Section 5: Cloudflare Edge & MCP Streamable HTTP (Real Status — zero simulation) */}
+      <div className="border border-slate-800 bg-[#0d1118] p-4 sm:p-5 space-y-5 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="space-y-1 min-w-0 max-w-full">
+            <div className="flex items-start gap-2 min-w-0">
+              <Cloud className="w-5 h-5 text-cyan-400 shrink-0 mt-1" />
+              <h2 className="font-display text-lg sm:text-xl font-semibold text-slate-100 break-words">
+                Cloudflare Edge & MCP Streamable HTTP (Rzeczywisty Status)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400 break-words">
+              Konto: <span className="font-mono text-cyan-300 break-all">{cloudflareState?.accountId || '8b4fc8cc0b4ff64c37b130683d86face'}</span> · Worker: <span className="font-mono text-slate-200 break-all">{cloudflareState?.workerName || 'ship-2809-edge'}</span> · Każdy status pochodzi z rzeczywistego sprawdzenia API, wiązań i endpointu MCP.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={!isConnected || busy || !onCloudflareControl}
+            onClick={() => void handleCfProbe()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Zweryfikuj połączenia Cloudflare i MCP</span>
+          </button>
+        </div>
+
+        {cfProbeMessage && (
+          <div className="border border-cyan-900 bg-cyan-950/25 px-3.5 py-2 text-xs font-mono text-cyan-200">
+            {cfProbeMessage}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
+          <div className="border border-slate-800 bg-[#07090e] p-3.5 space-y-1">
+            <div className="text-slate-400">Token Cloudflare API</div>
+            <div className={`text-sm font-semibold ${cloudflareState?.tokenVerified ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {cloudflareState?.tokenVerified ? '● ZWERYFIKOWANO' : '○ BRAK / NIEZWERYFIKOWANO'}
+            </div>
+            <div className="text-slate-500 truncate">
+              {cloudflareState?.apiReachable ? 'api.cloudflare.com dostępny' : 'Wymaga CLOUDFLARE_API_TOKEN'}
+            </div>
+          </div>
+
+          <div className="border border-slate-800 bg-[#07090e] p-3.5 space-y-1">
+            <div className="text-slate-400">Adres Workera</div>
+            <div className="text-sm text-slate-100 truncate">
+              {cloudflareState?.workerUrl || 'Nie wdrożono (brak URL)'}
+            </div>
+            <div className="text-slate-500 truncate">
+              KV: {cloudflareState?.envSummary.kvNamespaceId || 'brak'} · D1: {cloudflareState?.envSummary.d1DatabaseId || 'brak'}
+            </div>
+          </div>
+
+          <div className="border border-slate-800 bg-[#07090e] p-3.5 space-y-1">
+            <div className="text-slate-400">Endpoint MCP (/mcp)</div>
+            <div className={`text-sm font-semibold ${cloudflareState?.mcpHandshakeOk ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {cloudflareState?.mcpHandshakeOk ? `● AKTYWNY (${cloudflareState.mcpToolsCount} narzędzi)` : '○ NIEDOSTĘPNY'}
+            </div>
+            <div className="text-slate-500 truncate">
+              {cloudflareState?.mcpEndpoint || 'Ustaw MCP_SERVER_URL lub CLOUDFLARE_WORKER_URL'}
+            </div>
+          </div>
+
+          {(() => {
+            const ghComp = cloudflareState?.components.find((c) => c.id === 'github_sync');
+            const ghTone = ghComp?.status === 'CONNECTED'
+              ? 'text-emerald-400'
+              : ghComp?.status === 'AUTH_ERROR' || ghComp?.status === 'UNREACHABLE'
+                ? 'text-rose-400'
+                : 'text-amber-300';
+            const ghLabel = ghComp?.status === 'CONNECTED'
+              ? '● POŁĄCZONO'
+              : ghComp?.status === 'AUTH_ERROR'
+                ? '▲ BŁĄD TOKENU'
+                : cloudflareState?.envSummary.secretsPresence.GITHUB_TOKEN
+                  ? '○ GOTOWY (KLIKNIJ ZWERYFIKUJ)'
+                  : '○ BRAK GITHUB_TOKEN';
+            return (
+              <div className="border border-slate-800 bg-[#07090e] p-3.5 space-y-1">
+                <div className="text-slate-400">GitHub & Tokeny API</div>
+                <div className={`text-sm font-semibold truncate ${ghTone}`}>
+                  {ghLabel}
+                </div>
+                <div className="text-slate-500 truncate">
+                  {cloudflareState?.envSummary.githubRepository || 'u6930438163-code/2809'} ({cloudflareState?.envSummary.githubBranch || 'main'}) · API #{cloudflareState?.envSummary.ephemeralAppTokenFingerprints.backendAuthToken || '—'}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {cloudflareState?.localVmRuntime && (
+          <div className="border border-cyan-900/70 bg-[#07090e] p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-block w-2 h-2 rounded-full ${
+                    cloudflareState.localVmRuntime.active ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="font-display font-semibold text-slate-100">
+                  Lokalne Wdrożenie Cloudflare Edge na tej VM (gVisor-safe Runtime)
+                </span>
+              </div>
+              <span className="font-mono text-emerald-400">
+                {cloudflareState.localVmRuntime.active
+                  ? `● AKTYWNE (${cloudflareState.localVmRuntime.url})`
+                  : '○ WYŁĄCZONE'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+              <div className="border border-slate-800 bg-[#0d1118] p-2.5 space-y-1">
+                <div className="text-slate-400">Lokalny Worker &amp; Bundle</div>
+                <div className="text-slate-100 truncate">
+                  {cloudflareState.localVmRuntime.url || 'brak'}
+                </div>
+                <div className="text-slate-500">
+                  Bundle:{' '}
+                  {cloudflareState.localVmRuntime.workerBundleBuilt
+                    ? `${(cloudflareState.localVmRuntime.workerBundleBytes / 1024).toFixed(1)} KiB`
+                    : 'niezbudowany'}{' '}
+                  · Assets: {cloudflareState.localVmRuntime.assetsBuilt ? 'OK' : 'brak'}
+                </div>
+              </div>
+
+              <div className="border border-slate-800 bg-[#0d1118] p-2.5 space-y-1">
+                <div className="text-slate-400">SQLite D1 + Workers KV</div>
+                <div className="text-emerald-300">
+                  D1: {cloudflareState.localVmRuntime.d1Stats.system_events} zdarzeń ·{' '}
+                  {cloudflareState.localVmRuntime.d1Stats.mcp_audit_log} audytów MCP
+                </div>
+                <div className="text-slate-500 truncate">
+                  KV: {cloudflareState.localVmRuntime.kvKeysCount} kluczy · Pamięć:{' '}
+                  {cloudflareState.localVmRuntime.d1Stats.ship_memory}
+                </div>
+              </div>
+
+              <div className="border border-slate-800 bg-[#0d1118] p-2.5 space-y-1">
+                <div className="text-slate-400">Lokalny MCP (/mcp)</div>
+                <div
+                  className={
+                    cloudflareState.localVmRuntime.mcpHandshakeOk
+                      ? 'text-emerald-400 font-semibold'
+                      : 'text-cyan-300'
+                  }
+                >
+                  {cloudflareState.localVmRuntime.mcpHandshakeOk
+                    ? `● AKTYWNY (${cloudflareState.localVmRuntime.mcpToolsCount} narzędzi)`
+                    : '○ GOTOWY (KLIKNIJ ZWERYFIKUJ)'}
+                </div>
+                <div className="text-slate-500 truncate">
+                  {cloudflareState.localVmRuntime.mcpEndpoint || '—'}
+                </div>
+              </div>
+
+              <div className="border border-slate-800 bg-[#0d1118] p-2.5 space-y-1">
+                <div className="text-slate-400">Durable Object &amp; Cron</div>
+                <div className="text-cyan-300">ShipAgentCoordinatorDO + WS</div>
+                <div className="text-slate-500 truncate">
+                  Cron heartbeat: {formatTime(cloudflareState.localVmRuntime.cronLastHeartbeat)}
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[11px] font-mono text-slate-400">
+              {cloudflareState.localVmRuntime.workerdGvisorNote} Zdalny zakup płatnych usług (R2 / Workers Paid Queues) i publikacja na *.workers.dev wymagają podania{' '}
+              <span className="text-amber-300">CLOUDFLARE_API_TOKEN</span> oraz akceptacji billingu w panelu{' '}
+              <span className="text-cyan-300">dash.cloudflare.com</span>.
+            </p>
+          </div>
+        )}
+
+        <div className="overflow-x-auto border border-slate-800">
+          <table className="w-full text-left text-xs font-mono">
+            <thead className="bg-[#07090e] text-slate-400 border-b border-slate-800">
+              <tr>
+                <th className="px-3 py-2 font-medium">Komponent Cloudflare</th>
+                <th className="px-3 py-2 font-medium">Rzeczywisty status</th>
+                <th className="px-3 py-2 font-medium">Odpowiedź i diagnoza</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {(cloudflareState?.components || []).map((comp) => {
+                const meta = CF_STATUS_META[comp.status] || { label: comp.status, tone: 'text-slate-300' };
+                return (
+                  <tr key={comp.id}>
+                    <td className="px-3 py-2 text-slate-200 whitespace-nowrap">{comp.name}</td>
+                    <td className={`px-3 py-2 font-semibold whitespace-nowrap ${meta.tone}`}>{meta.label}</td>
+                    <td className="px-3 py-2 text-slate-300 font-sans">
+                      {comp.detail}
+                      {comp.billingNote && (
+                        <span className="block text-[11px] font-mono text-rose-300/90 mt-0.5">
+                          {comp.billingNote}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {(cloudflareState?.missingSecrets.length ?? 0) > 0 && (
+          <div className="border border-amber-900/70 bg-amber-950/20 p-3.5 text-xs space-y-1">
+            <div className="font-semibold text-amber-300">
+              Brakujące sekrety / zmienne środowiskowe (do ustawienia w panelu Secrets / GitHub Secrets):
+            </div>
+            <div className="font-mono text-amber-200/90 break-words">
+              {cloudflareState?.missingSecrets.join(' · ')}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

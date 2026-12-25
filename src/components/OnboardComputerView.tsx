@@ -4,36 +4,73 @@ import {
   formatBytes,
   formatTime,
   formatUptime,
+  type ChatModelTelemetry,
   type OnboardComputerTelemetry,
   type VpnTunnelPublicState,
-} from '../app-types';
+} from '../types';
+import { DebianOsPanel, type DebianControlPayload } from './DebianOsPanel';
 
 interface OnboardComputerViewProps {
   computerTelemetry: OnboardComputerTelemetry | null;
   tunnel: VpnTunnelPublicState | null;
   busy: boolean;
   onRunComputerCommand: (command: string) => Promise<void>;
+  onDebianControl: (payload: DebianControlPayload) => Promise<void>;
 }
+
+const CHAT_STATUS_META: Record<
+  ChatModelTelemetry['status'],
+  { label: string; badgeClass: string; textClass: string }
+> = {
+  READY: {
+    label: '● READY (Ollama)',
+    badgeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-800/80',
+    textClass: 'text-emerald-400',
+  },
+  GENERATING: {
+    label: '● GENERATING',
+    badgeClass: 'bg-cyan-950/80 text-cyan-300 border-cyan-800/80',
+    textClass: 'text-cyan-300',
+  },
+  MISSING_MODEL: {
+    label: '▲ BRAK gpt-oss:20b',
+    badgeClass: 'bg-amber-950/80 text-amber-300 border-amber-800/80',
+    textClass: 'text-amber-300',
+  },
+  OFFLINE: {
+    label: '■ OLLAMA OFFLINE',
+    badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-800/80',
+    textClass: 'text-rose-400',
+  },
+  ERROR: {
+    label: '▲ BŁĄD OLLAMA',
+    badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-800/80',
+    textClass: 'text-rose-400',
+  },
+  UNVERIFIED: {
+    label: '○ NIEZWERYFIKOWANY',
+    badgeClass: 'bg-slate-900 text-slate-300 border-slate-700',
+    textClass: 'text-slate-300',
+  },
+};
 
 export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
   computerTelemetry,
   tunnel,
   busy,
   onRunComputerCommand,
+  onDebianControl,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [actionStatus, setActionStatus] = useState('');
   const isConnected = tunnel?.status === 'connected';
-  const model = computerTelemetry?.chatModel;
+  const chatModel = computerTelemetry?.chatModel;
+  const statusMeta = CHAT_STATUS_META[chatModel?.status ?? 'UNVERIFIED'];
 
   const triggerCommand = async (cmd: string, label: string) => {
     setActionStatus('');
-    try {
-      await onRunComputerCommand(cmd);
-      setActionStatus(label);
-    } catch (error) {
-      setActionStatus(error instanceof Error ? error.message : 'Polecenie nie powiodło się.');
-    }
+    await onRunComputerCommand(cmd);
+    setActionStatus(label);
   };
 
   return (
@@ -86,10 +123,10 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
               <button
                 type="button"
                 disabled={!isConnected || busy}
-                onClick={() => void triggerCommand('engine status', 'Odświeżono status GPT-OSS 20B.')}
+                onClick={() => void triggerCommand('ollama status', 'Sprawdzono stan lokalnej usługi Ollama (127.0.0.1:11434).')}
                 className="px-3 py-1.5 text-xs font-medium border border-cyan-800 text-cyan-300 hover:border-cyan-600 disabled:opacity-40 cursor-pointer"
               >
-                Status GPT-OSS
+                Status Ollama
               </button>
             </div>
             {actionStatus && (
@@ -152,7 +189,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
                 {computerTelemetry ? formatUptime(computerTelemetry.uptimeSeconds) : '—'}
               </div>
               <div className="text-cyan-400">
-                Lokalny analizator pamięci: {computerTelemetry?.algorithmAnalyzedMessages ?? 0} próbek
+                Analizator komunikacji: {computerTelemetry?.algorithmAnalyzedMessages ?? 0} próbek
               </div>
             </div>
           </div>
@@ -197,56 +234,104 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
         </div>
       </div>
 
-      {/* Single local language model */}
-      <div className="border border-slate-800 bg-[#0d1118] p-5 space-y-6">
+      {/* Honest Local GPT-OSS 20B (Ollama) Engine Section */}
+      <div className="border border-slate-800 bg-[#0d1118] p-5 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Zap className="w-5 h-5 text-amber-400" />
-              <h3 className="font-display text-base font-semibold text-slate-100">GPT-OSS 20B · Ollama lokalnie</h3>
+              <Zap className="w-5 h-5 text-cyan-400" />
+              <h3 className="font-display text-base font-semibold text-slate-100">
+                Jedyny Silnik Rozmowy: GPT-OSS 20B (Ollama lokalnie)
+              </h3>
             </div>
-            <p className="text-xs text-slate-400">Jedyny model konwersacji 2809. Bez przełączania na innych dostawców.</p>
+            <p className="text-xs text-slate-400">
+              Czat w SYSTEM 2809 korzysta wyłącznie z lokalnego modelu{' '}
+              <code className="font-mono text-cyan-300">gpt-oss:20b</code> przez{' '}
+              <code className="font-mono text-slate-200">http://127.0.0.1:11434</code> — bez chmurowych API ani modeli zastępczych.
+            </p>
           </div>
-          <span className="px-2.5 py-1 text-xs font-mono border border-cyan-800 text-cyan-300">
-            {model?.status ?? 'UNVERIFIED'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`px-2.5 py-1 text-xs font-mono font-semibold border ${statusMeta.badgeClass}`}>
+              {statusMeta.label}
+            </span>
+            <span className="px-2.5 py-1 text-xs font-mono font-medium bg-cyan-950/70 text-cyan-300 border border-cyan-800/80">
+              MODEL: {chatModel?.modelId || 'gpt-oss:20b'}
+            </span>
+          </div>
         </div>
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono tabular-nums">
-          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-3">
-            <div className="text-slate-400">Model językowy</div>
-            <div className="text-sm text-slate-100 font-semibold">{model?.modelId ?? 'gpt-oss:20b'}</div>
-            <div className="text-slate-400">Kontekst: {model?.contextWindowTokens.toLocaleString() ?? '—'} tokenów</div>
-          </div>
-          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-3">
-            <div className="text-slate-400">Środowisko inferencyjne</div>
-            <div className="text-sm text-slate-100 font-semibold">Ollama · host aplikacji</div>
-            <div className="text-slate-400">Wywołania: {model?.totalCalls ?? 0}</div>
-          </div>
-          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-3">
-            <div className="text-slate-400">Ostatnia inferencja</div>
-            <div className="text-lg text-slate-100 font-bold flex items-center gap-2">
-              <Gauge className="w-5 h-5 text-cyan-400" />
-              {model?.tokensPerSecond ?? '—'} tok/s
+          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Model konwersacji</span>
+              <span className={statusMeta.textClass}>{chatModel?.status || 'UNVERIFIED'}</span>
             </div>
-            <div className="text-slate-400">Czas: {model?.lastLatencyMs ?? '—'} ms</div>
+            <div className="text-sm text-slate-100 font-semibold">
+              OpenAI GPT-OSS 20B (gpt-oss:20b)
+            </div>
+            <div className="text-slate-400 space-y-1 text-[11px]">
+              <div>Dostawca: <span className="text-slate-200">{chatModel?.provider || 'ollama-local'} (loopback)</span></div>
+              <div>Kontekst: <span className="text-slate-200">{(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tokenów</span></div>
+              <div>Modele chmurowe / płatne API: <span className="text-emerald-400">WYŁĄCZONE (0)</span></div>
+            </div>
+          </div>
+
+          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Rzeczywista wydajność</span>
+              <Gauge className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div className="text-lg text-slate-100 font-bold">
+              {chatModel?.tokensPerSecond != null ? `${chatModel.tokensPerSecond} tok/s` : '— tok/s'}
+            </div>
+            <div className="text-slate-400 space-y-1 text-[11px]">
+              <div>
+                Ostatnie opóźnienie:{' '}
+                <span className="text-slate-200">
+                  {chatModel?.lastLatencyMs != null ? `${chatModel.lastLatencyMs} ms` : 'brak pomiaru'}
+                </span>
+              </div>
+              <div>
+                Wywołania w sesji: <span className="text-cyan-300">{chatModel?.totalCalls ?? 0}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="border border-slate-800 bg-[#07090e] p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Diagnostyka połączenia</span>
+              <Activity className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div className="text-slate-300 text-[11px] leading-relaxed font-sans break-words">
+              {chatModel?.lastError
+                ? chatModel.lastError
+                : chatModel?.status === 'READY'
+                  ? 'Lokalny serwer Ollama odpowiada poprawnie i model gpt-oss:20b jest gotowy do rozmowy.'
+                  : 'Oczekiwanie na weryfikację serwera Ollama pod adresem 127.0.0.1:11434.'}
+            </div>
           </div>
         </div>
-        {model?.lastError && <p role="status" className="text-xs text-amber-300">{model.lastError}</p>}
-        <div className="border border-slate-800/90 bg-[#07090e] p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-            <Terminal className="w-4 h-4 text-cyan-400" />
-            <span>Tryb stały · brak zastępczego modelu</span>
+
+        <div className="border border-slate-800/90 bg-[#07090e] p-3.5 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-slate-400">
+          <div className="flex items-center gap-1.5">
+            <Terminal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>
+              Komendy CLI / czatu: <code className="text-slate-200">ollama status</code>,{' '}
+              <code className="text-slate-200">diag</code>, <code className="text-slate-200">github status</code>,{' '}
+              <code className="text-slate-200">npm run model:smoke</code>
+            </span>
           </div>
-          <button type="button" disabled={!isConnected || busy}
-            onClick={() => void triggerCommand('engine status', 'Odświeżono status GPT-OSS 20B.')}
-            className="px-3 py-1.5 font-mono text-xs border border-cyan-800 text-cyan-300 hover:border-cyan-600 disabled:opacity-40">
-            Sprawdź model
-          </button>
-          <span className="flex items-center gap-1.5 text-xs text-slate-400">
-            <Activity className="w-3.5 h-3.5 text-cyan-400" /> engine status
-          </span>
+          <span className="text-cyan-300">Tylko localhost (127.0.0.1:11434) · Tunel VPN E2E</span>
         </div>
       </div>
+
+      {/* Debian 12 Orbital LTS & Bastilla_OS Root Console */}
+      <DebianOsPanel
+        debianOs={computerTelemetry?.vmHypervisor?.debianOs}
+        isConnected={isConnected}
+        busy={busy}
+        onDebianControl={onDebianControl}
+      />
     </div>
   );
 };

@@ -1,0 +1,90 @@
+name: Statek 2809 · Cloudflare & GitHub Sync
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Akcja wdrożeniowa (deploy lub rollback)'
+        required: true
+        default: 'deploy'
+        type: choice
+        options:
+          - deploy
+          - rollback
+      rollback_version:
+        description: 'Opcjonalne ID wersji Workera do wycofania (rollback)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# Kolejkowanie wdrożeń zapobiega wyścigom na gałęzi main
+concurrency:
+  group: ship-2809-cloudflare-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify_and_deploy:
+    # Zapobiega nieskończonym pętlom automatycznej synchronizacji
+    if: "!contains(github.event.head_commit.message, '[skip ci]') && github.actor != 'github-actions[bot]'"
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 8b4fc8cc0b4ff64c37b130683d86face
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript & Unit Tests & Production Build
+        run: |
+          bun run lint
+          bun run test
+          bun run build
+
+      - name: Check Cloudflare Deployment Secret
+        id: cf_check
+        run: |
+          if [ -n "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "CLOUDFLARE_API_TOKEN nie jest ustawiony w GitHub Secrets — pomijam zdalny deploy."
+          fi
+
+      - name: Apply D1 Migrations & Deploy Independent Worker (ship-2809-edge)
+        if: steps.cf_check.outputs.configured == 'true' && (github.event_name != 'workflow_dispatch' || inputs.action == 'deploy')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}" ]; then
+            npx wrangler d1 migrations apply ship-2809-db --remote
+          fi
+          npx wrangler deploy
+
+      - name: Rollback Independent Worker (ship-2809-edge)
+        if: steps.cf_check.outputs.configured == 'true' && github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "${{ inputs.rollback_version }}" ]; then
+            npx wrangler rollback "${{ inputs.rollback_version }}" --yes
+          else
+            npx wrangler rollback --yes
+          fi

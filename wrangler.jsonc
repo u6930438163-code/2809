@@ -1,0 +1,63 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ship-2809-edge",
+  "account_id": "8b4fc8cc0b4ff64c37b130683d86face",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
+  "vars": {
+    "CLOUDFLARE_ACCOUNT_ID": "8b4fc8cc0b4ff64c37b130683d86face",
+    "CLOUDFLARE_WORKER_NAME": "ship-2809-edge",
+    "GITHUB_REPOSITORY": "u6930438163-code/2809",
+    "GITHUB_BRANCH": "main"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SHIP_AGENT_DO",
+        "class_name": "ShipAgentCoordinatorDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ShipAgentCoordinatorDO"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "SHIP_DB",
+      "database_name": "ship-2809-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "SHIP_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ]
+  // Paid-plan or billing-gated bindings below remain disabled until user explicitly approves billing:
+  // "r2_buckets": [{ "binding": "SHIP_R2", "bucket_name": "ship-2809-files" }],
+  // "queues": {
+  //   "producers": [{ "binding": "SHIP_QUEUE", "queue": "ship-2809-jobs" }],
+  //   "consumers": [{ "queue": "ship-2809-jobs", "max_batch_size": 10 }]
+  // }
+}

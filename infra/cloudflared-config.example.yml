@@ -1,0 +1,14 @@
+# Szablon konfiguracji Cloudflare Tunnel (cloudflared) dla zewnętrznego systemu Debian 12 (2809-OS)
+# NIE wpisuj tokenu bezpośrednio w tym pliku — przekaż go przez zmienną środowiskową CLOUDFLARE_TUNNEL_TOKEN:
+#   cloudflared tunnel --no-autoupdate run --token "$CLOUDFLARE_TUNNEL_TOKEN"
+
+protocol: quic
+no-autoupdate: true
+originRequest:
+  connectTimeout: 10s
+  noTLSVerify: false
+
+ingress:
+  - hostname: tunnel-2809.example.com
+    service: http://127.0.0.1:3000
+  - service: http_status:404

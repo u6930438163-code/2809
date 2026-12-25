@@ -5,7 +5,7 @@ import {
   type PropulsionMode,
   type ShipTelemetry,
   type VpnTunnelPublicState,
-} from '../app-types';
+} from '../types';
 
 interface ShipTelemetryViewProps {
   shipTelemetry: ShipTelemetry | null;

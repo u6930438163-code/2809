@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, Orbit, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ChatView } from './components/ChatView';
+import type { UploadProgressInfo } from './components/ChatComposer';
+import type { DebianControlPayload } from './components/DebianOsPanel';
+import type { NullNodeEvalParams } from './components/NullNodePanel';
 import type {
-  AutonomyMode,
   ChatTarget,
   CloakMode,
   OnboardComputerTelemetry,
@@ -12,13 +14,22 @@ import type {
   VpnPacketLogEntry,
   VpnTunnelPublicState,
   WorkspaceView,
-} from './app-types';
-import { ClientVpnTunnel } from './vpn-client';
+} from './types';
+import { ClientVpnTunnel } from './vpnClient';
 
-const SphericalEngineView = React.lazy(() => import('./components/SphericalEngineView').then(m => ({ default: m.SphericalEngineView })));
-const OnboardComputerView = React.lazy(() => import('./components/OnboardComputerView').then(m => ({ default: m.OnboardComputerView })));
-const ShipTelemetryView = React.lazy(() => import('./components/ShipTelemetryView').then(m => ({ default: m.ShipTelemetryView })));
-const VpnTunnelView = React.lazy(() => import('./components/VpnTunnelView').then(m => ({ default: m.VpnTunnelView })));
+const SphericalEngineView = React.lazy(() =>
+  import('./components/SphericalEngineView').then((m) => ({ default: m.SphericalEngineView }))
+);
+const OnboardComputerView = React.lazy(() =>
+  import('./components/OnboardComputerView').then((m) => ({ default: m.OnboardComputerView }))
+);
+const ShipTelemetryView = React.lazy(() =>
+  import('./components/ShipTelemetryView').then((m) => ({ default: m.ShipTelemetryView }))
+);
+const VpnTunnelView = React.lazy(() =>
+  import('./components/VpnTunnelView').then((m) => ({ default: m.VpnTunnelView }))
+);
+
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
   { id: 'chat', label: 'Mostek i Czat' },
   { id: 'ship', label: 'Statek 2809' },
@@ -162,59 +173,43 @@ function InnerApp() {
     };
   }, []);
 
-  const handleSendMessage = useCallback(async (text: string, target: ChatTarget) => {
-    setBusy(true);
-    try {
-      const res = await vpnRef.current.sendEncryptedAction(target, {
-        kind: 'chat',
-        text,
-        target,
-      });
-      setTunnel(res.tunnel);
-      setShipTelemetry(res.shipTelemetry);
-      setComputerTelemetry(res.computerTelemetry);
-      if (res.messagesAppended.length > 0) {
-        setMessages((prev) => [...prev, ...res.messagesAppended]);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  const handleTriggerAutonomousPulse = useCallback(async (target: ChatTarget) => {
-    setBusy(true);
-    try {
-      const res = await vpnRef.current.sendEncryptedAction(target, {
-        kind: 'autonomous_pulse',
-        target,
-      });
-      setTunnel(res.tunnel);
-      setShipTelemetry(res.shipTelemetry);
-      setComputerTelemetry(res.computerTelemetry);
-      if (res.messagesAppended.length > 0) {
-        setMessages((prev) => [...prev, ...res.messagesAppended]);
-      }
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  const handleAutonomyControl = useCallback(
-    async (payload: {
-      mode?: AutonomyMode;
-      autonomousInitiativeEnabled?: boolean;
-      spontaneousPulseIntervalSec?: number;
-    }) => {
+  const handleSendMessage = useCallback(
+    async (
+      text: string,
+      target: ChatTarget,
+      files?: File[],
+      onUploadProgress?: (info: UploadProgressInfo) => void
+    ) => {
       setBusy(true);
       try {
-        const res = await vpnRef.current.sendEncryptedAction('ship_2809', {
-          kind: 'autonomy_control',
-          ...payload,
-          target: 'ship_2809',
+        const attachmentIds: string[] = [];
+        if (files && files.length > 0) {
+          for (let i = 0; i < files.length; i += 1) {
+            const file = files[i];
+            const meta = await vpnRef.current.uploadAttachment(target, file, (pct) => {
+              onUploadProgress?.({
+                fileIndex: i + 1,
+                totalFiles: files.length,
+                fileName: file.name,
+                pct,
+              });
+            });
+            attachmentIds.push(meta.id);
+          }
+        }
+
+        const res = await vpnRef.current.sendEncryptedAction(target, {
+          kind: 'chat',
+          text,
+          target,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
         setTunnel(res.tunnel);
         setShipTelemetry(res.shipTelemetry);
         setComputerTelemetry(res.computerTelemetry);
+        if (res.messagesAppended.length > 0) {
+          setMessages((prev) => [...prev, ...res.messagesAppended]);
+        }
       } finally {
         setBusy(false);
       }
@@ -299,6 +294,46 @@ function InnerApp() {
     []
   );
 
+  const handleDebianControl = useCallback(async (payload: DebianControlPayload) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+        kind: 'debian_control',
+        ...payload,
+        target: 'onboard_computer',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleCloudflareControl = useCallback(
+    async (payload: {
+      action: 'probe' | 'mcp_call';
+      toolName?: string;
+      args?: Record<string, unknown>;
+    }) => {
+      setBusy(true);
+      try {
+        const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+          kind: 'cf_control',
+          ...payload,
+          target: 'onboard_computer',
+        });
+        setTunnel(res.tunnel);
+        setShipTelemetry(res.shipTelemetry);
+        setComputerTelemetry(res.computerTelemetry);
+        return res.cfToolResult;
+      } finally {
+        setBusy(false);
+      }
+    },
+    []
+  );
+
   const handleEvaluateSphere = useCallback(
     async (params: {
       segmentsCount?: number;
@@ -326,6 +361,27 @@ function InnerApp() {
     },
     []
   );
+
+  const handleEvaluateNullNode = useCallback(async (params: NullNodeEvalParams) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+        kind: 'null_node_eval',
+        ...params,
+        target: 'onboard_computer',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      return {
+        report: res.nullNodeReport,
+        advisory: res.nullNodeAdvisory,
+        sourceCode: res.nullNodeSourceCode,
+      };
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   const handleExecuteTerminalCommand = useCallback(async (command: string): Promise<string> => {
     setBusy(true);
@@ -486,8 +542,6 @@ function InnerApp() {
               onSendMessage={handleSendMessage}
               onClearTarget={handleClearTarget}
               onConnectVpn={connectVpn}
-              onTriggerAutonomousPulse={handleTriggerAutonomousPulse}
-              onAutonomyControl={handleAutonomyControl}
             />
           ) : view === 'ship' ? (
             <ShipTelemetryView
@@ -503,6 +557,7 @@ function InnerApp() {
               tunnel={tunnel}
               busy={busy}
               onEvaluateSphere={handleEvaluateSphere}
+              onEvaluateNullNode={handleEvaluateNullNode}
               onExecuteTerminalCommand={handleExecuteTerminalCommand}
             />
           ) : view === 'computer' ? (
@@ -511,17 +566,20 @@ function InnerApp() {
               tunnel={tunnel}
               busy={busy}
               onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
+              onDebianControl={handleDebianControl}
             />
           ) : (
             <VpnTunnelView
               tunnel={tunnel}
               defenseState={computerTelemetry?.defenseState}
+              cloudflareState={computerTelemetry?.cloudflareState}
               auditLog={auditLog}
               busy={busy}
               onPingTunnel={handlePingTunnel}
               onTestNonVpnBlocked={() => vpnRef.current.testNonVpnBlocked()}
               onToggleTunnel={toggleTunnel}
               onDefenseControl={handleDefenseControl}
+              onCloudflareControl={handleCloudflareControl}
               onTestHttpHoneypot={(trapPath) => vpnRef.current.testHoneypotTrap(trapPath)}
             />
           )}

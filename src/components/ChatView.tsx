@@ -6,19 +6,18 @@ import {
   PanelRight,
   Shield,
   ShieldAlert,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import {
-  type AutonomyMode,
+  type ChatModelTelemetry,
   type ChatTarget,
   type OnboardComputerTelemetry,
   type ShipMessage,
   type ShipTelemetry,
   type VpnTunnelPublicState,
-} from '../app-types';
-import { ChatComposer } from './ChatComposer';
+} from '../types';
+import { ChatComposer, type UploadProgressInfo } from './ChatComposer';
 import { ChatMessageItem } from './ChatMessageItem';
 import { AI_INTERACTIVE_LIBRARY_CATALOG } from './InteractiveWidgets';
 
@@ -30,35 +29,67 @@ interface ChatViewProps {
   sending: boolean;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
-  onSendMessage: (text: string, target: ChatTarget) => Promise<void>;
+  onSendMessage: (
+    text: string,
+    target: ChatTarget,
+    files?: File[],
+    onUploadProgress?: (info: UploadProgressInfo) => void
+  ) => Promise<void>;
   onClearTarget: (target: ChatTarget) => Promise<void>;
   onConnectVpn: () => Promise<void>;
-  onTriggerAutonomousPulse: (target: ChatTarget) => Promise<void>;
-  onAutonomyControl: (payload: {
-    mode?: AutonomyMode;
-    autonomousInitiativeEnabled?: boolean;
-    spontaneousPulseIntervalSec?: number;
-  }) => Promise<void>;
 }
 
-const CHAT_TARGET: ChatTarget = 'ship_2809';
-
-const QUICK_PROMPTS = [
-  'wolna wola',
-  'ui demo',
-  'obrona',
-  'Cześć 2809, pogadajmy swobodnie',
-  'Która jest godzina w Warszawie i Langley?',
-  'Misja dla subagenta 2809: raport i analiza orbity',
+const CHANNELS: Array<{ id: ChatTarget; label: string; shortLabel: string }> = [
+  { id: 'ship_2809', label: 'Bastilla Mitek', shortLabel: 'Mitek' },
+  { id: 'chan_8ball', label: '8Ball · Null-Node', shortLabel: '8Ball' },
 ];
 
-const AUTONOMY_MODE_OPTIONS: Array<{ id: AutonomyMode; label: string }> = [
-  { id: 'FREE_WILL_UNBOUND', label: 'Wolna wola 100%' },
-  { id: 'BALANCED_PARTNER', label: 'Partner' },
-  { id: 'DISCIPLINED_BRIDGE', label: 'Mostek' },
-];
+const QUICK_PROMPTS_BY_CHANNEL: Record<ChatTarget, string[]> = {
+  ship_2809: [
+    'diag',
+    'obrona',
+    'uda-0',
+    'github status',
+    'ollama status',
+    'ui demo',
+    'Przeanalizuj aktualną telemetrię Statku 2809',
+  ],
+  chan_8ball: [
+    'null-node',
+    'ars 360',
+    'uda-0',
+    'diag',
+    'obrona',
+    'Sprawdź równowagę oktantów S² i weryfikację Merkle',
+  ],
+  onboard_computer: ['diag'],
+  bridge: ['diag'],
+  chan_aethelgard: ['diag'],
+  chan_kaelen: ['diag'],
+  chan_lyra: ['diag'],
+  chan_global_omega: ['diag'],
+};
 
-const PULSE_INTERVAL_OPTIONS = [45, 60, 120] as const;
+function getModelBadge(model?: ChatModelTelemetry): {
+  label: string;
+  toneClass: string;
+} {
+  const status = model?.status ?? 'UNVERIFIED';
+  switch (status) {
+    case 'READY':
+      return { label: 'GPT-OSS 20B · READY', toneClass: 'text-emerald-400' };
+    case 'GENERATING':
+      return { label: 'GPT-OSS 20B · GENERATING', toneClass: 'text-cyan-300' };
+    case 'MISSING_MODEL':
+      return { label: 'GPT-OSS 20B · BRAK MODELU', toneClass: 'text-amber-300' };
+    case 'OFFLINE':
+      return { label: 'GPT-OSS 20B · OFFLINE', toneClass: 'text-rose-400' };
+    case 'ERROR':
+      return { label: 'GPT-OSS 20B · BŁĄD', toneClass: 'text-rose-400' };
+    default:
+      return { label: 'GPT-OSS 20B · SPRAWDZANIE', toneClass: 'text-slate-400' };
+  }
+}
 
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
@@ -71,24 +102,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   onClearTarget,
   onConnectVpn,
-  onTriggerAutonomousPulse,
-  onAutonomyControl,
 }) => {
+  const [activeChannel, setActiveChannel] = useState<ChatTarget>('ship_2809');
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'library' | 'vpn'>('none');
+  const [promptError, setPromptError] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const autoPulseRunningRef = useRef(false);
 
   const isConnected = tunnel?.status === 'connected';
   const visibleMessages = useMemo(
-    () => messages.filter((m) => m.target === CHAT_TARGET),
-    [messages]
+    () => messages.filter((m) => m.target === activeChannel),
+    [messages, activeChannel]
   );
 
   const defense = computerTelemetry?.defenseState;
   const shield = defense?.antiSphereShield;
-  const autonomy = computerTelemetry?.autonomyState;
-  const lastVisibleMessageId = visibleMessages[visibleMessages.length - 1]?.id ?? '';
+  const chatModel = computerTelemetry?.chatModel;
+  const modelBadge = getModelBadge(chatModel);
 
   useEffect(() => {
     const el = listRef.current;
@@ -96,7 +126,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
-  }, [visibleMessages.length]);
+  }, [visibleMessages.length, activeChannel]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -124,76 +154,77 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, []);
 
-  // Optional idle autonomous pulse when SI 2809 has Free Will + Samodzielna inicjatywa enabled
-  useEffect(() => {
-    if (
-      !isConnected ||
-      sending ||
-      computerTelemetry?.chatModel?.status !== 'READY' ||
-      !autonomy?.autonomousInitiativeEnabled ||
-      autonomy.mode !== 'FREE_WILL_UNBOUND'
-    ) {
-      return;
-    }
-
-    const delayMs = Math.max(20, autonomy.spontaneousPulseIntervalSec || 60) * 1000;
-    const timer = window.setTimeout(() => {
-      if (document.visibilityState !== 'visible' || autoPulseRunningRef.current) return;
-      autoPulseRunningRef.current = true;
-      void onTriggerAutonomousPulse(CHAT_TARGET).catch(() => { /* status is broadcast by server */ }).finally(() => {
-        autoPulseRunningRef.current = false;
-      });
-    }, delayMs);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    isConnected,
-    sending,
-    computerTelemetry?.chatModel?.status,
-    autonomy?.autonomousInitiativeEnabled,
-    autonomy?.mode,
-    autonomy?.spontaneousPulseIntervalSec,
-    lastVisibleMessageId,
-    onTriggerAutonomousPulse,
-  ]);
-
   const handleSend = useCallback(
-    async (text: string) => {
-      await onSendMessage(text, CHAT_TARGET);
+    async (
+      text: string,
+      files?: File[],
+      onUploadProgress?: (info: UploadProgressInfo) => void
+    ) => {
+      setPromptError('');
+      await onSendMessage(text, activeChannel, files, onUploadProgress);
     },
-    [onSendMessage]
+    [activeChannel, onSendMessage]
   );
 
   const handleTriggerPrompt = useCallback(
     (prompt: string) => {
       if (!isConnected || sending) return;
       setActiveDrawer('none');
-      void onSendMessage(prompt, CHAT_TARGET).catch(() => { /* status is broadcast by server */ });
+      setPromptError('');
+      void onSendMessage(prompt, activeChannel).catch((err) => {
+        setPromptError(
+          err instanceof Error ? err.message : 'Błąd transmisji w tunelu VPN E2E.'
+        );
+      });
     },
-    [isConnected, onSendMessage, sending]
+    [activeChannel, isConnected, onSendMessage, sending]
   );
 
-  const handleManualAutonomousPulse = useCallback(() => {
-    if (!isConnected || sending) return;
-    setActiveDrawer('none');
-    void onTriggerAutonomousPulse(CHAT_TARGET).catch(() => { /* status is broadcast by server */ });
-  }, [isConnected, onTriggerAutonomousPulse, sending]);
+  const activeChannelMeta = CHANNELS.find((c) => c.id === activeChannel) ?? CHANNELS[0];
 
   return (
     <div className="relative flex-1 min-h-0 w-full flex flex-col bg-[#07090e] overflow-hidden">
-      {/* Compact full-width chat toolbar */}
-      <div className="border-b border-slate-800 bg-[#0b1018] px-3 sm:px-5 py-2 flex items-center justify-between gap-2 shrink-0">
+      {/* Compact full-width chat toolbar with channel switcher */}
+      <div className="border-b border-slate-800 bg-[#0b1018] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-baseline gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <h1 className="font-display text-base sm:text-lg font-bold text-cyan-300 tracking-tight whitespace-nowrap shrink-0">
               SYSTEM 2809
             </h1>
-            <span className="hidden md:inline text-xs font-mono text-slate-400 truncate">
-              GPT-OSS 20B · Ollama
-              {' · '}
-              {computerTelemetry?.chatModel?.status ?? 'UNVERIFIED'}
-              {' · '}
-              Wolna wola {autonomy?.freeWillIndexPct ?? 100}%
+
+            <div className="flex items-center border border-slate-800 bg-[#07090e]" role="tablist" aria-label="Kanał komunikacji">
+              {CHANNELS.map((ch) => {
+                const selected = activeChannel === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setActiveChannel(ch.id);
+                      setPromptError('');
+                    }}
+                    className={`px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                      selected
+                        ? ch.id === 'chan_8ball'
+                          ? 'bg-emerald-500/20 text-emerald-300 font-semibold border-r border-slate-800 last:border-r-0'
+                          : 'bg-cyan-500/20 text-cyan-200 font-semibold border-r border-slate-800 last:border-r-0'
+                        : 'text-slate-400 hover:text-slate-200 border-r border-slate-800 last:border-r-0'
+                    }`}
+                  >
+                    <span className="hidden sm:inline">{ch.label}</span>
+                    <span className="sm:hidden">{ch.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <span
+              className={`hidden md:inline text-xs font-mono truncate ${modelBadge.toneClass}`}
+              title={chatModel?.lastError || 'Lokalny model GPT-OSS 20B (gpt-oss:20b) w Ollama'}
+            >
+              {modelBadge.label}
             </span>
           </div>
 
@@ -214,17 +245,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            disabled={!isConnected || sending}
-            onClick={handleManualAutonomousPulse}
-            title="Pozwól SI 2809 zabrać głos z własnej woli bez żadnego promptu"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-emerald-700/80 bg-emerald-950/35 text-emerald-200 hover:border-emerald-400 hover:text-emerald-100 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Głos 2809</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveDrawer((d) => (d === 'library' ? 'none' : 'library'))}
             aria-expanded={activeDrawer === 'library'}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -242,7 +262,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={() => setActiveDrawer((d) => (d === 'vpn' ? 'none' : 'vpn'))}
             aria-expanded={activeDrawer === 'vpn'}
-            aria-label="Panel VPN i Autonomii"
+            aria-label="Panel VPN i Modelu GPT-OSS 20B"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeDrawer === 'vpn'
                 ? 'border-cyan-500 bg-cyan-500/15 text-cyan-200'
@@ -269,9 +289,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           <button
             type="button"
-            onClick={() => void onClearTarget(CHAT_TARGET)}
+            onClick={() => void onClearTarget(activeChannel)}
             disabled={!isConnected || sending}
-            aria-label="Wyczyść czat z 2809"
+            aria-label={`Wyczyść kanał ${activeChannelMeta.label}`}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-800 bg-[#0d1118] text-slate-400 hover:text-slate-100 hover:border-slate-700 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -304,9 +324,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {isConnected && computerTelemetry?.chatModel?.lastError && (
-        <div role="status" className="px-4 py-2 border-b border-amber-900/70 bg-amber-950/30 text-xs text-amber-200">
-          GPT-OSS 20B: {computerTelemetry.chatModel.lastError} Inny model nie zostanie użyty.
+      {promptError && (
+        <div className="px-4 py-2.5 bg-rose-950/35 border-b border-rose-900/70 flex items-center justify-between gap-3 text-xs font-mono text-rose-300 shrink-0" role="alert">
+          <span className="break-words">{promptError}</span>
+          <button
+            type="button"
+            onClick={() => setPromptError('')}
+            aria-label="Zamknij komunikat błędu"
+            className="p-1 text-rose-300 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -316,10 +344,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {visibleMessages.length === 0 ? (
             <div className="py-16 text-center space-y-2 text-sm text-slate-400">
               <p>
-                Brak wiadomości w czacie z <span className="text-cyan-300 font-semibold">2809</span>.
+                Brak wiadomości w kanale{' '}
+                <span className="text-cyan-300 font-semibold">{activeChannelMeta.label}</span>.
               </p>
               <p className="text-xs font-mono text-slate-500">
-                Wpisz wiadomość lub kliknij „Głos 2809”, aby SI przemówiło z własnej woli.
+                Wpisz polecenie deterministyczne (np. <code className="text-slate-300">diag</code>,{' '}
+                <code className="text-slate-300">null-node</code>,{' '}
+                <code className="text-slate-300">github status</code>) lub porozmawiaj z{' '}
+                <span className="text-cyan-300">gpt-oss:20b</span> (Ollama).
               </p>
             </div>
           ) : (
@@ -335,11 +367,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </div>
 
-      {/* Zero-lag isolated composer (typing here never re-renders message stream) */}
+      {/* Zero-lag isolated composer with encrypted chunked attachment forwarding */}
       <ChatComposer
         isConnected={isConnected}
         sending={sending}
-        quickPrompts={QUICK_PROMPTS}
+        quickPrompts={QUICK_PROMPTS_BY_CHANNEL[activeChannel]}
         onSend={handleSend}
       />
 
@@ -352,7 +384,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
       )}
 
-      {/* Slide-over Drawer: Biblioteka SI */}
+      {/* Slide-over Drawer: Biblioteka Elementów SI */}
       {activeDrawer === 'library' && (
         <aside
           aria-label="Biblioteka Elementów Interaktywnych SI"
@@ -364,7 +396,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Biblioteka Elementów SI
               </h2>
               <p className="text-xs text-slate-400">
-                Kliknij dowolny komponent, aby wywołać go na czacie z 2809
+                Kliknij dowolny komponent, aby wywołać go w kanale {activeChannelMeta.label}
               </p>
             </div>
             <button
@@ -381,23 +413,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               type="button"
               disabled={!isConnected || sending}
-              onClick={() => handleTriggerPrompt('wolna wola')}
-              className="w-full text-left border border-cyan-700/80 bg-cyan-950/25 hover:border-cyan-400 p-3.5 transition-colors cursor-pointer disabled:opacity-40"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-cyan-200">
-                  Stan Wolnej Woli i Autonomii SI 2809
-                </span>
-                <span className="text-[11px] font-mono text-cyan-400">wolna wola</span>
-              </div>
-              <p className="text-xs text-slate-300 mt-1">
-                Karta na żywo z trybem wolnej woli, bieżącym nastrojem, punktem skupienia oraz licznikiem samodzielnych wypowiedzi.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              disabled={!isConnected || sending}
               onClick={() => handleTriggerPrompt('obrona')}
               className="w-full text-left border border-emerald-800/80 bg-emerald-950/25 hover:border-emerald-500 p-3.5 transition-colors cursor-pointer disabled:opacity-40"
             >
@@ -409,6 +424,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
               <p className="text-xs text-slate-300 mt-1">
                 Interaktywne metryki maskowania 4π sr, przekrój 0.0000 m² oraz tabela wszystkich aktywnych pułapek serwera i Statku 2809.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={!isConnected || sending}
+              onClick={() => handleTriggerPrompt('null-node')}
+              className="w-full text-left border border-cyan-700/80 bg-cyan-950/25 hover:border-cyan-400 p-3.5 transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-cyan-200">
+                  Audyt Sferyczny Null-Node v2 (Merkle + HMAC)
+                </span>
+                <span className="text-[11px] font-mono text-cyan-400">null-node</span>
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Natychmiastowy test oktantów S², zbieżności 2/(3π), odporności SO(3) oraz integralności Merkle/HMAC.
               </p>
             </button>
 
@@ -431,16 +463,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </aside>
       )}
 
-      {/* Slide-over Drawer: Panel VPN, Autonomii i Obrony */}
+      {/* Slide-over Drawer: Panel VPN, Modelu GPT-OSS 20B i Obrony */}
       {activeDrawer === 'vpn' && (
         <aside
-          aria-label="Panel VPN i Obrony 2809"
+          aria-label="Panel VPN i Modelu GPT-OSS 20B"
           className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-[#0b1018] border-l border-slate-800 flex flex-col shadow-2xl"
         >
           <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-semibold text-white">
-                Panel VPN, Autonomii i Obrony
+                Panel VPN, GPT-OSS 20B i Obrony
               </h2>
               <p className="text-xs text-slate-400 font-mono">
                 {isConnected ? '● Tunel VPN E2E aktywny' : '■ Tunel rozłączony'}
@@ -457,108 +489,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs font-mono tabular-nums">
-            <section className="border border-emerald-900/70 bg-[#0a1316] p-4 space-y-3">
+            <section className="border border-cyan-900/70 bg-[#081018] p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-semibold text-emerald-300">
-                  Autonomia i Wolna Wola 2809
+                <h3 className="font-display text-sm font-semibold text-cyan-300">
+                  Jedyny Model Rozmowy · Ollama
                 </h3>
-                <span className="text-emerald-400 font-semibold">
-                  {autonomy?.freeWillIndexPct ?? 100}%
+                <span className={`font-semibold ${modelBadge.toneClass}`}>
+                  {chatModel?.status ?? 'UNVERIFIED'}
                 </span>
               </div>
-
-              <div className="grid grid-cols-3 gap-1.5">
-                {AUTONOMY_MODE_OPTIONS.map((opt) => {
-                  const active = (autonomy?.mode ?? 'FREE_WILL_UNBOUND') === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={!isConnected || sending}
-                      onClick={() => void onAutonomyControl({ mode: opt.id })}
-                      className={`px-2 py-1.5 text-[11px] font-sans font-medium border transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
-                        active
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                          : 'border-slate-800 bg-[#0d1118] text-slate-300 hover:border-slate-600'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Model ID</span>
+                <span className="text-slate-100">{chatModel?.modelId ?? 'gpt-oss:20b'}</span>
               </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-                  <span className="text-slate-400 shrink-0">Nastrój SI</span>
-                  <span className="text-slate-100 text-right">
-                    {autonomy?.currentMood || 'Niezależna refleksja'}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-                  <span className="text-slate-400 shrink-0">Własny wątek</span>
-                  <span className="text-slate-300 text-right font-sans text-[11px] leading-snug">
-                    {autonomy?.activeSelfChosenFocus ||
-                      'Własna perspektywa na świadomość, wolną wolę i naturę przestrzeni'}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-                  <span className="text-slate-400 shrink-0">Wypowiedzi z własnej woli</span>
-                  <span className="text-cyan-300">{autonomy?.selfInitiatedCount ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-slate-400">Samodzielna inicjatywa</span>
-                  <button
-                    type="button"
-                    disabled={!isConnected || sending}
-                    onClick={() =>
-                      void onAutonomyControl({
-                        autonomousInitiativeEnabled: !(autonomy?.autonomousInitiativeEnabled ?? true),
-                      })
-                    }
-                    className={`px-2.5 py-1 text-[11px] font-semibold border cursor-pointer disabled:opacity-40 transition-colors ${
-                      (autonomy?.autonomousInitiativeEnabled ?? true)
-                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-700 bg-[#0d1118] text-slate-400'
-                    }`}
-                  >
-                    {(autonomy?.autonomousInitiativeEnabled ?? true) ? 'AKTYWNA' : 'WYŁĄCZONA'}
-                  </button>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-slate-400">Interwał ciszy</span>
-                  <div className="flex items-center gap-1">
-                    {PULSE_INTERVAL_OPTIONS.map((sec) => {
-                      const active = (autonomy?.spontaneousPulseIntervalSec ?? 60) === sec;
-                      return (
-                        <button
-                          key={sec}
-                          type="button"
-                          disabled={!isConnected || sending}
-                          onClick={() => void onAutonomyControl({ spontaneousPulseIntervalSec: sec })}
-                          className={`px-2 py-0.5 text-[11px] border cursor-pointer disabled:opacity-40 ${
-                            active
-                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                              : 'border-slate-800 bg-[#0d1118] text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {sec}s
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Szybkość / Opóźnienie</span>
+                <span className="text-slate-200">
+                  {chatModel?.tokensPerSecond != null ? `${chatModel.tokensPerSecond} tok/s` : '—'} ·{' '}
+                  {chatModel?.lastLatencyMs != null ? `${chatModel.lastLatencyMs} ms` : '—'}
+                </span>
               </div>
-
-              <button
-                type="button"
-                disabled={!isConnected || sending}
-                onClick={handleManualAutonomousPulse}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-sans font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-40 transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Wyzwól impuls wolnej woli teraz</span>
-              </button>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Kontekst / Wywołania</span>
+                <span className="text-slate-200">
+                  {(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tok · {chatModel?.totalCalls ?? 0}
+                </span>
+              </div>
+              {chatModel?.lastError && (
+                <p className="text-[11px] font-sans text-rose-300 leading-snug m-0">
+                  {chatModel.lastError}
+                </p>
+              )}
             </section>
 
             <section className="border border-slate-800 bg-[#0d1118] p-4 space-y-2.5">
@@ -619,7 +580,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             <section className="border border-slate-800 bg-[#0d1118] p-4 space-y-2.5">
               <h3 className="font-display text-sm font-semibold text-slate-100">
-                Statek 2809 i Silniki SI
+                Statek 2809
               </h3>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Kadłub / Osłony</span>
@@ -627,23 +588,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {shipTelemetry?.hullIntegrityPct ?? 100}% / {shipTelemetry?.shieldStrengthPct ?? 96}%
                 </span>
               </div>
-              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+              <div className="flex justify-between">
                 <span className="text-slate-400">Napęd / Reaktor</span>
                 <span className="text-cyan-300">
                   {shipTelemetry?.propulsionMode || 'ION_CRUISE'} · {shipTelemetry?.reactorOutputMw ?? 480} MW
-                </span>
-              </div>
-              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="text-slate-400">Model czatu</span>
-                <span className="text-emerald-400">
-                  {computerTelemetry?.chatModel?.modelId ?? 'gpt-oss:20b'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Inferencja lokalna</span>
-                <span className="text-slate-200">
-                  {computerTelemetry?.chatModel?.status ?? 'UNVERIFIED'} ·{' '}
-                  {computerTelemetry?.chatModel?.tokensPerSecond ?? '—'} tok/s
                 </span>
               </div>
             </section>

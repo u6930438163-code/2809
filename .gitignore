@@ -13,3 +13,5 @@ coverage/
 *.key
 .wrangler/
 data/
+.playwright-cli/
+.aistudio/

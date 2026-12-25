@@ -5,7 +5,12 @@ import type {
   ShipTelemetry,
   Subagent2809MissionSnapshot,
   VpnTunnelPublicState,
-} from '../app-types';
+} from '../types';
+import type {
+  Ship2809ControlAdvisory,
+  SphericalNullNodeBenchmarkReport,
+} from '../core/spherical-null-node';
+import { NullNodePanel, type NullNodeEvalParams } from './NullNodePanel';
 
 interface SphericalEngineViewProps {
   snapshot: Subagent2809MissionSnapshot | undefined;
@@ -18,6 +23,11 @@ interface SphericalEngineViewProps {
     radius?: number;
     includeSourceCode?: boolean;
   }) => Promise<{ snapshot?: Subagent2809MissionSnapshot; sourceCode?: string }>;
+  onEvaluateNullNode: (params: NullNodeEvalParams) => Promise<{
+    report?: SphericalNullNodeBenchmarkReport;
+    advisory?: Ship2809ControlAdvisory;
+    sourceCode?: string;
+  }>;
   onExecuteTerminalCommand: (command: string) => Promise<string>;
 }
 
@@ -51,6 +61,7 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
   tunnel,
   busy,
   onEvaluateSphere,
+  onEvaluateNullNode,
   onExecuteTerminalCommand,
 }) => {
   const [segmentsCount, setSegmentsCount] = useState<number>(snapshot?.segmentsContracted ?? 5000);
@@ -722,7 +733,7 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
 
             <div className="p-3 border-t border-slate-800 bg-[#090d14] space-y-2.5">
               <div className="flex flex-wrap gap-2">
-                {['sphere bench 25000', 'sphere render', 'diag', 'vllm bench', 'help'].map((cmd) => (
+                {['sphere bench 25000', 'sphere render', 'null-node', 'diag', 'help'].map((cmd) => (
                   <button
                     key={cmd}
                     type="button"
@@ -806,6 +817,13 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Null-Node v2 Cryptographic & Octant Audit Panel */}
+      <NullNodePanel
+        isConnected={isConnected}
+        busy={busy}
+        onEvaluateNullNode={onEvaluateNullNode}
+      />
     </div>
   );
 };

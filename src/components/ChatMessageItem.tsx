@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { formatTime, type ShipMessage } from '../app-types';
+import { FileText } from 'lucide-react';
+import { formatBytes, formatTime, type ShipMessage } from '../types';
 import {
   parseInteractiveMessage,
   sanitizeMarkdownUrl,
@@ -37,7 +38,10 @@ const MARKDOWN_COMPONENTS = {
 export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
   ({ msg, onTriggerPrompt, disabled }) => {
     const isUser = msg.role === 'user';
-    const isAutonomous = !isUser && Boolean(msg.autonomous || msg.engine?.includes('wolna wola'));
+    const is8Ball = msg.target === 'chan_8ball';
+    const senderLabel = isUser
+      ? 'Ty'
+      : msg.senderName || (is8Ball ? '8Ball · Null-Node' : 'Bastilla Mitek');
 
     const segments = useMemo(() => {
       if (isUser) return null;
@@ -51,13 +55,21 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
         className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} [content-visibility:auto] [contain-intrinsic-size:auto_120px]`}
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-1 font-mono tabular-nums">
-          <span className={isUser ? 'text-cyan-300 font-medium' : 'text-sky-300 font-semibold'}>
-            {isUser ? 'Ty' : msg.role === 'system' ? 'System 2809' : msg.engine?.startsWith('2809 · GPT-OSS 20B (Ollama)') ? '2809' : '2809 (archiwum)'}
+          <span
+            className={
+              isUser
+                ? 'text-cyan-300 font-medium'
+                : is8Ball
+                  ? 'text-emerald-300 font-semibold'
+                  : 'text-sky-300 font-semibold'
+            }
+          >
+            {senderLabel}
           </span>
-          {isAutonomous && (
+          {msg.engine && !isUser && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-emerald-400">wolna wola</span>
+              <span className="text-slate-500">{msg.engine}</span>
             </>
           )}
           <span aria-hidden="true">·</span>
@@ -72,11 +84,40 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
           } border px-3.5 sm:px-4 py-3 text-sm leading-relaxed break-words overflow-x-auto ${
             isUser
               ? 'border-cyan-800/70 bg-cyan-950/35 text-slate-100'
-              : isAutonomous
+              : is8Ball
                 ? 'border-emerald-800/75 bg-[#081214] text-slate-100'
                 : 'border-slate-800 bg-[#090d14] text-slate-200'
           }`}
         >
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 mb-2.5">
+              {msg.attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center gap-2 border border-slate-700 bg-[#07090e] px-2.5 py-1.5 text-xs max-w-full"
+                >
+                  {att.previewDataUrl ? (
+                    <img
+                      src={att.previewDataUrl}
+                      alt={att.name}
+                      className="w-9 h-9 object-cover border border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <FileText className="w-4 h-4 text-cyan-300 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-100 truncate max-w-[200px]" title={att.name}>
+                      {att.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-400">
+                      {formatBytes(att.sizeBytes)} · SHA {att.sha256Short}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {isUser ? (
             <div className="whitespace-pre-wrap break-words">{msg.content}</div>
           ) : (
@@ -109,7 +150,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
   (prev, next) =>
     prev.msg.id === next.msg.id &&
     prev.msg.content === next.msg.content &&
-    prev.msg.autonomous === next.msg.autonomous &&
+    prev.msg.senderName === next.msg.senderName &&
+    prev.msg.engine === next.msg.engine &&
     prev.disabled === next.disabled &&
     prev.onTriggerPrompt === next.onTriggerPrompt
 );

@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  MITEK_LLM_MODEL,
+  MitekLlmError,
+  MitekLlmService,
+  resolveLocalOllamaBaseUrl,
+  stripLeakedContextBlock,
+  type MitekConversationRequest,
+  type OllamaChatRequest,
+} from './mitekLlm.ts';
+
+function makeBaseReq(text: string): MitekConversationRequest {
+  return {
+    text,
+    target: 'ship_2809',
+    history: [],
+    diagnostics: {
+      moduleName: 'Bastilla Mitek',
+      softwareOnly: true,
+      aiRemoved: false,
+      pid: process.pid,
+      nodeVersion: process.version,
+      uptimeSec: 12,
+      rssMb: 64,
+      activeLlmModel: `${MITEK_LLM_MODEL} (Ollama lokalnie)`,
+      ollamaConfigured: true,
+      githubTokenConfigured: false,
+      hasLocalGitRepo: false,
+      systemdAvailable: false,
+      executionMode: 'IN_PROCESS_NODE_SERVICE',
+      sqlitePath: '/tmp/test.sqlite',
+      queueCounts: { PENDING: 0, RUNNING: 0, RETRYING: 0, COMPLETED: 2, FAILED: 0 },
+      memoryEntriesCount: 1,
+      auditEntriesCount: 5,
+      recentErrors: [],
+      moduleInventory: [],
+      checkedAt: new Date().toISOString(),
+    },
+    memoryEntries: [{ key: 'kawa', value: 'czarna bez cukru', tags: ['chat'], updatedAt: new Date().toISOString() }],
+    workerRunning: true,
+    workerSucceeded: 2,
+    daemonRunning: true,
+    daemonCycles: 4,
+    shipTelemetry: {
+      propulsionMode: 'ION_CRUISE',
+      hullIntegrityPct: 100,
+      shieldStrengthPct: 96,
+      reactorOutputMw: 480,
+      orbitVector: 'LEO-2809',
+    },
+  };
+}
+
+describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
+  it('enforces loopback HTTP OLLAMA_BASE_URL and rejects non-local hosts', () => {
+    assert.equal(resolveLocalOllamaBaseUrl('http://127.0.0.1:11434'), 'http://127.0.0.1:11434');
+    assert.equal(resolveLocalOllamaBaseUrl('http://localhost:11434'), 'http://localhost:11434');
+    assert.throws(() => resolveLocalOllamaBaseUrl('https://api.example.com'), MitekLlmError);
+    assert.throws(() => resolveLocalOllamaBaseUrl('http://192.168.1.50:11434'), MitekLlmError);
+  });
+
+  it('reports honest READY / MISSING_MODEL / OFFLINE statuses via /api/tags', async () => {
+    const svc = new MitekLlmService();
+
+    const ready = await svc.checkAvailability(async () =>
+      new Response(JSON.stringify({ models: [{ name: 'gpt-oss:20b' }] }), { status: 200 })
+    );
+    assert.equal(ready.status, 'READY');
+    assert.equal(ready.modelId, 'gpt-oss:20b');
+
+    const missing = await svc.checkAvailability(async () =>
+      new Response(JSON.stringify({ models: [{ name: 'llama3:8b' }] }), { status: 200 })
+    );
+    assert.equal(missing.status, 'MISSING_MODEL');
+    assert.match(missing.lastError ?? '', /ollama pull gpt-oss:20b/);
+
+    const offline = await svc.checkAvailability(async () => {
+      throw new Error('fetch failed ECONNREFUSED');
+    });
+    assert.equal(offline.status, 'OFFLINE');
+    assert.match(offline.lastError ?? '', /OFFLINE|niedostępny/i);
+  });
+
+  it('calls Ollama /api/chat with gpt-oss:20b, num_ctx=32768, medium think, and measured tok/s', async () => {
+    const captured: OllamaChatRequest[] = [];
+    const svc = new MitekLlmService();
+
+    const res = await svc.generateReply({
+      ...makeBaseReq('Jaką kawę lubię?'),
+      history: [
+        {
+          id: 'u1',
+          target: 'ship_2809',
+          role: 'user',
+          senderName: 'Ty',
+          content: 'Cześć Bastilla!',
+          ts: new Date().toISOString(),
+          vpnSeq: 1,
+          tunnelId: 't1',
+          engine: 'vpn-e2e',
+        },
+        {
+          id: 'a1',
+          target: 'ship_2809',
+          role: 'ship',
+          senderName: 'Bastilla Mitek',
+          content: 'Cześć! W czym mogę pomóc?',
+          ts: new Date().toISOString(),
+          vpnSeq: 1,
+          tunnelId: 't1',
+          engine: `Bastilla Mitek · ${MITEK_LLM_MODEL}`,
+        },
+      ],
+      transport: async (url, init) => {
+        assert.equal(String(url), 'http://127.0.0.1:11434/api/chat');
+        captured.push(JSON.parse(String(init?.body)) as OllamaChatRequest);
+        return new Response(
+          JSON.stringify({
+            model: 'gpt-oss:20b',
+            done: true,
+            eval_count: 100,
+            eval_duration: 2_000_000_000,
+            message: { role: 'assistant', content: 'Lubisz czarną kawę bez cukru.' },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    assert.equal(MITEK_LLM_MODEL, 'gpt-oss:20b');
+    assert.equal(res.modelId, 'gpt-oss:20b');
+    assert.equal(res.reply, 'Lubisz czarną kawę bez cukru.');
+    assert.equal(res.tokensPerSecond, 50);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].model, 'gpt-oss:20b');
+    assert.equal(captured[0].stream, false);
+    assert.equal(captured[0].think, 'medium');
+    assert.equal(captured[0].options?.num_ctx, 32768);
+    assert.equal(captured[0].keep_alive, '5m');
+    assert.equal(captured[0].messages[0].role, 'system');
+    assert.match(captured[0].messages[0].content, /GPT-OSS 20B/);
+    assert.match(captured[0].messages[0].content, /czarna bez cukru/);
+    assert.match(captured[0].messages[0].content, /ION_CRUISE/);
+    assert.match(captured[0].messages[1].content, /Cześć Bastilla!/);
+    assert.equal(svc.getChatModelTelemetry().status, 'READY');
+  });
+
+  it('strips leaked [KONTEKST BASTILLA MITEK] blocks from replies', async () => {
+    assert.equal(
+      stripLeakedContextBlock('[KONTEKST BASTILLA MITEK]\nfoo=bar\n[/KONTEKST BASTILLA MITEK]\nCzysta odpowiedź.'),
+      'Czysta odpowiedź.'
+    );
+    const svc = new MitekLlmService();
+    const res = await svc.generateReply({
+      ...makeBaseReq('Test'),
+      clientOverride: {
+        chat: async () => ({
+          model: 'gpt-oss:20b',
+          done: true,
+          message: {
+            role: 'assistant',
+            content: '[KONTEKST BASTILLA MITEK]\ntajne=1\n[/KONTEKST BASTILLA MITEK]\nOK.',
+          },
+        }),
+      },
+    });
+    assert.equal(res.reply, 'OK.');
+  });
+
+  it('retries transient 503 errors and propagates OFFLINE / 404 without fake fallback', async () => {
+    let attempts = 0;
+    const svc = new MitekLlmService();
+    const res = await svc.generateReply({
+      ...makeBaseReq('Test retry'),
+      clientOverride: {
+        chat: async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            const err = new Error('503 Service Unavailable');
+            (err as Error & { status: number }).status = 503;
+            throw err;
+          }
+          return {
+            model: 'gpt-oss:20b',
+            done: true,
+            message: { role: 'assistant', content: 'OK po ponowieniu.' },
+          };
+        },
+      },
+    });
+    assert.equal(attempts, 2);
+    assert.equal(res.reply, 'OK po ponowieniu.');
+
+    await assert.rejects(
+      () =>
+        svc.generateReply({
+          ...makeBaseReq('Hello'),
+          transport: async () => {
+            throw new Error('fetch failed ECONNREFUSED');
+          },
+        }),
+      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 503 && err.code === 'GPT_OSS_OFFLINE'
+    );
+    assert.equal(svc.getChatModelTelemetry().status, 'OFFLINE');
+
+    await assert.rejects(
+      () =>
+        svc.generateReply({
+          ...makeBaseReq('Hello'),
+          transport: async () => new Response('model not found', { status: 404 }),
+        }),
+      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 404 && err.code === 'GPT_OSS_MODEL_MISSING'
+    );
+    assert.equal(svc.getChatModelTelemetry().status, 'MISSING_MODEL');
+  });
+});

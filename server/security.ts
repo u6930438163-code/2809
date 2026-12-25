@@ -11,6 +11,7 @@ export class SlidingWindowRateLimiter {
   private readonly windowMs: number;
   private readonly maxRequests: number;
   private readonly maxKeys: number;
+  private checkOps = 0;
 
   constructor(options: { windowMs: number; maxRequests: number; maxKeys?: number }) {
     this.windowMs = options.windowMs;
@@ -18,8 +19,21 @@ export class SlidingWindowRateLimiter {
     this.maxKeys = options.maxKeys ?? 2000;
   }
 
+  private pruneExpired(cutoff: number): void {
+    for (const [k, timestamps] of this.hits.entries()) {
+      if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= cutoff) {
+        this.hits.delete(k);
+      }
+    }
+  }
+
   public check(key: string, nowMs = Date.now()): RateLimitResult {
     const cutoff = nowMs - this.windowMs;
+    this.checkOps += 1;
+    if (this.checkOps % 100 === 0 || this.hits.size >= Math.floor(this.maxKeys * 0.75)) {
+      this.pruneExpired(cutoff);
+    }
+
     const existing = this.hits.get(key);
     const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
 
@@ -52,12 +66,40 @@ export class SlidingWindowRateLimiter {
   }
 }
 
+export function normalizeClientIp(raw: string | undefined | null): string {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) return 'unknown';
+  const withoutMappedPrefix = cleaned.startsWith('::ffff:') ? cleaned.slice(7) : cleaned;
+  return withoutMappedPrefix.slice(0, 64) || 'unknown';
+}
+
 export function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+  // Prefer Express's trust-proxy resolved `req.ip` over raw X-Forwarded-For to prevent client IP spoofing
+  return normalizeClientIp(req.ip || req.socket?.remoteAddress);
+}
+
+export function getUpgradeClientIp(headers: Record<string, string | string[] | undefined>, remoteAddress?: string): string {
+  const remoteNorm = normalizeClientIp(remoteAddress);
+  const rawFwd = headers['x-forwarded-for'];
+  const fwdStr = Array.isArray(rawFwd) ? rawFwd[rawFwd.length - 1] : rawFwd;
+  // Only inspect the rightmost proxy-appended hop when the TCP peer is loopback/private reverse proxy
+  if (
+    typeof fwdStr === 'string' &&
+    fwdStr.trim() &&
+    (remoteNorm === '127.0.0.1' || remoteNorm === '::1' || remoteNorm.startsWith('10.') || remoteNorm.startsWith('172.') || remoteNorm.startsWith('192.168.'))
+  ) {
+    const hops = fwdStr.split(',').map((h) => h.trim()).filter(Boolean);
+    if (hops.length > 0) {
+      return normalizeClientIp(hops[hops.length - 1]);
+    }
   }
-  return req.ip || req.socket.remoteAddress || 'unknown';
+  return remoteNorm;
+}
+
+export function isStrictJsonContentType(contentTypeHeader: string | undefined): boolean {
+  if (!contentTypeHeader || typeof contentTypeHeader !== 'string') return false;
+  const mime = contentTypeHeader.split(';')[0].trim().toLowerCase();
+  return mime === 'application/json' || mime.endsWith('+json');
 }
 
 export function buildContentSecurityPolicy(isProd: boolean): string {
@@ -71,6 +113,7 @@ export function buildContentSecurityPolicy(isProd: boolean): string {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob:",
     "connect-src 'self' ws: wss:",
+    "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -95,9 +138,15 @@ export function createSecurityHeadersMiddleware(isProd: boolean) {
     );
     res.setHeader('Content-Security-Policy', csp);
 
+    if (isProd && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
     if (req.path.startsWith('/api/')) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
     }
     next();
   };

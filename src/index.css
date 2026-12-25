@@ -31,3 +31,28 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@layer components {
+  .katex {
+    color: #e2e8f0;
+    font-size: 1.03em;
+  }
+
+  .katex-display {
+    margin: 0.75rem 0;
+    padding: 0.75rem 1rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+    background-color: #05070b;
+    border: 1px solid #1e293b;
+    border-left: 2px solid #06b6d4;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .katex-display > .katex {
+    color: #ecfeff;
+    white-space: nowrap;
+  }
+}
+
