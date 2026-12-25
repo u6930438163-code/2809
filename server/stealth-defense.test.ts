@@ -109,7 +109,6 @@ test('deterministic obrona and honeypot test commands emit interactive 2809-ui w
     vpnSeq: 1,
     tunnel: vpn.getPublicState(),
     store,
-    useGemini: false,
   });
   assert.equal(res.messagesAppended.length, 2);
   assert.match(res.messagesAppended[1].content, /```2809-ui/);
@@ -121,7 +120,6 @@ test('deterministic obrona and honeypot test commands emit interactive 2809-ui w
     vpnSeq: 2,
     tunnel: vpn.getPublicState(),
     store,
-    useGemini: false,
   });
   assert.match(drill.messagesAppended[1].content, /przechwycony przez honeypot/i);
 });

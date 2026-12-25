@@ -129,6 +129,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (
       !isConnected ||
       sending ||
+      computerTelemetry?.chatModel?.status !== 'READY' ||
       !autonomy?.autonomousInitiativeEnabled ||
       autonomy.mode !== 'FREE_WILL_UNBOUND'
     ) {
@@ -139,7 +140,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const timer = window.setTimeout(() => {
       if (document.visibilityState !== 'visible' || autoPulseRunningRef.current) return;
       autoPulseRunningRef.current = true;
-      void onTriggerAutonomousPulse(CHAT_TARGET).finally(() => {
+      void onTriggerAutonomousPulse(CHAT_TARGET).catch(() => { /* status is broadcast by server */ }).finally(() => {
         autoPulseRunningRef.current = false;
       });
     }, delayMs);
@@ -148,6 +149,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [
     isConnected,
     sending,
+    computerTelemetry?.chatModel?.status,
     autonomy?.autonomousInitiativeEnabled,
     autonomy?.mode,
     autonomy?.spontaneousPulseIntervalSec,
@@ -166,7 +168,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (prompt: string) => {
       if (!isConnected || sending) return;
       setActiveDrawer('none');
-      void onSendMessage(prompt, CHAT_TARGET);
+      void onSendMessage(prompt, CHAT_TARGET).catch(() => { /* status is broadcast by server */ });
     },
     [isConnected, onSendMessage, sending]
   );
@@ -174,7 +176,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleManualAutonomousPulse = useCallback(() => {
     if (!isConnected || sending) return;
     setActiveDrawer('none');
-    void onTriggerAutonomousPulse(CHAT_TARGET);
+    void onTriggerAutonomousPulse(CHAT_TARGET).catch(() => { /* status is broadcast by server */ });
   }, [isConnected, onTriggerAutonomousPulse, sending]);
 
   return (
@@ -187,9 +189,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               SYSTEM 2809
             </h1>
             <span className="hidden md:inline text-xs font-mono text-slate-400 truncate">
-              {computerTelemetry?.geminiEngine?.chatEngineMode === 'LOCAL_VLLM_ONLY'
-                ? 'vLLM Local'
-                : 'gemini-3.5-flash-lite + vLLM'}
+              GPT-OSS 20B · Ollama
+              {' · '}
+              {computerTelemetry?.chatModel?.status ?? 'UNVERIFIED'}
               {' · '}
               Wolna wola {autonomy?.freeWillIndexPct ?? 100}%
             </span>
@@ -302,6 +304,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
+      {isConnected && computerTelemetry?.chatModel?.lastError && (
+        <div role="status" className="px-4 py-2 border-b border-amber-900/70 bg-amber-950/30 text-xs text-amber-200">
+          GPT-OSS 20B: {computerTelemetry.chatModel.lastError} Inny model nie zostanie użyty.
+        </div>
+      )}
+
       {/* Full-viewport message stream */}
       <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4">
         <div ref={contentRef} className="max-w-5xl mx-auto space-y-4">
@@ -311,7 +319,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Brak wiadomości w czacie z <span className="text-cyan-300 font-semibold">2809</span>.
               </p>
               <p className="text-xs font-mono text-slate-500">
-                Wpisz dowolnie długą wiadomość lub kliknij „Głos 2809”, aby SI przemówiło z własnej woli.
+                Wpisz wiadomość lub kliknij „Głos 2809”, aby SI przemówiło z własnej woli.
               </p>
             </div>
           ) : (
@@ -626,16 +634,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                <span className="text-slate-400">Silnik Gemini</span>
+                <span className="text-slate-400">Model czatu</span>
                 <span className="text-emerald-400">
-                  {computerTelemetry?.geminiEngine?.modelId || 'gemini-3.5-flash-lite'}
+                  {computerTelemetry?.chatModel?.modelId ?? 'gpt-oss:20b'}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">vLLM GPU+CPU</span>
+                <span className="text-slate-400">Inferencja lokalna</span>
                 <span className="text-slate-200">
-                  {computerTelemetry?.vllmEngine?.quantization || 'AWQ-4bit'} ·{' '}
-                  {computerTelemetry?.vllmEngine?.tokensPerSecond ?? 86.8} tok/s
+                  {computerTelemetry?.chatModel?.status ?? 'UNVERIFIED'} ·{' '}
+                  {computerTelemetry?.chatModel?.tokensPerSecond ?? '—'} tok/s
                 </span>
               </div>
             </section>

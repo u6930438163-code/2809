@@ -52,7 +52,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mb-1 font-mono tabular-nums">
           <span className={isUser ? 'text-cyan-300 font-medium' : 'text-sky-300 font-semibold'}>
-            {isUser ? 'Ty' : '2809'}
+            {isUser ? 'Ty' : msg.role === 'system' ? 'System 2809' : msg.engine?.startsWith('2809 · GPT-OSS 20B (Ollama)') ? '2809' : '2809 (archiwum)'}
           </span>
           {isAutonomous && (
             <>

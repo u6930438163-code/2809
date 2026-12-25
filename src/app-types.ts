@@ -78,6 +78,17 @@ export type VllmQuantization = 'AWQ-4bit' | 'FP8-E4M3' | 'GPTQ-4bit' | 'INT8' | 
 export type VllmComputeMode = 'HYBRID_GPU_CPU' | 'GPU_DEDICATED' | 'CPU_ONLY';
 export type ChatEngineMode = 'GEMINI_VLLM_HYBRID' | 'LOCAL_VLLM_ONLY';
 
+export interface ChatModelTelemetry {
+  modelId: 'gpt-oss:20b';
+  provider: 'ollama-local';
+  status: 'UNVERIFIED' | 'READY' | 'GENERATING' | 'MISSING_MODEL' | 'OFFLINE' | 'ERROR';
+  totalCalls: number;
+  lastLatencyMs: number | null;
+  tokensPerSecond: number | null;
+  contextWindowTokens: number;
+  lastError: string | null;
+}
+
 export interface GeminiEngineTelemetry {
   modelId: 'gemini-3.5-flash-lite';
   modelLabel: string;
@@ -298,7 +309,9 @@ export interface OnboardComputerTelemetry {
   algorithmLastIntent: string | null;
   algorithmLastConfidence: number;
   hostInterfaces: HostNetworkInterfaceInfo[];
-  vllmEngine: VllmEngineTelemetry;
+  /** Historical simulation only; not an active chat provider. */
+  vllmEngine?: VllmEngineTelemetry;
+  chatModel?: ChatModelTelemetry;
   geminiEngine?: GeminiEngineTelemetry;
   sphericalEngine?: Subagent2809MissionSnapshot;
   defenseState?: DefenseOverviewState;

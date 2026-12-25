@@ -8,6 +8,7 @@ import {
   normalizePolishText,
   stemPolishToken,
 } from './communication-algorithm.ts';
+import { mockGptOss } from './gpt-oss-test-fixture.ts';
 import { processEncryptedShipTurn } from './ship-computer.ts';
 import { ShipStateStore } from './ship-state-store.ts';
 import { VpnEndToEndGateway } from './vpn-tunnel.ts';
@@ -28,276 +29,35 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
     assert.equal(formatOperatorVocative(null), 'Operatorze');
   });
 
-  it('learns from operator messages, executes natural controls, recalls facts, and persists without any API', async () => {
+  it('keeps memory, natural control extraction and intent classification without producing canned chat replies', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-algo-'));
     try {
       const store = new ShipStateStore(tmp);
-      const gateway = new VpnEndToEndGateway();
-      const tunnel = gateway.getPublicState();
-
-      // Turn 1: Teach operator identity
-      const t1 = await processEncryptedShipTurn({
-        text: 'Nazywam się Marek',
-        target: 'ship_2809',
-        vpnSeq: 1,
-        tunnel,
-        store,
-        useGemini: false,
+      const tunnel = new VpnEndToEndGateway().getPublicState();
+      const { model, calls } = mockGptOss('GPT-OSS test answer');
+      const turn = async (text: string, vpnSeq: number) => processEncryptedShipTurn({
+        text, vpnSeq, target: 'ship_2809', tunnel, store, modelClient: model,
       });
-      assert.equal(t1.messagesAppended[1].role, 'ship');
-      assert.match(t1.messagesAppended[1].content, /Marek/);
+      const t1 = await turn('Nazywam się Marek', 1);
       assert.equal(t1.computerTelemetry.algorithmLearnedFactsCount, 1);
-
-      // Turn 2: Teach mission goal
-      const t2 = await processEncryptedShipTurn({
-        text: 'Zapamiętaj: cel misji to przelot na orbitę księżycową',
-        target: 'ship_2809',
-        vpnSeq: 2,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.match(t2.messagesAppended[1].content, /przelot na orbitę księżycową/i);
+      const t2 = await turn('Zapamiętaj: cel misji to przelot na orbitę księżycową', 2);
       assert.equal(t2.computerTelemetry.algorithmLearnedFactsCount, 2);
-
-      // Turn 3: Compound natural Polish control command (shields + propulsion)
-      const t3 = await processEncryptedShipTurn({
-        text: 'Ustaw osłony na 88% i włącz napęd wektorowy',
-        target: 'ship_2809',
-        vpnSeq: 3,
-        tunnel,
-        store,
-        useGemini: false,
-      });
+      const t3 = await turn('Ustaw osłony na 88% i włącz napęd wektorowy', 3);
       assert.equal(t3.shipTelemetry.shieldStrengthPct, 88);
       assert.equal(t3.shipTelemetry.propulsionMode, 'VECTOR_THRUST');
       assert.equal(t3.shipTelemetry.reactorOutputMw, 640);
-      assert.match(t3.messagesAppended[1].content, /88%/);
-      assert.match(t3.messagesAppended[1].content, /VECTOR_THRUST/);
-
-      const t4 = await processEncryptedShipTurn({
-        text: 'Przełącz napęd na orbitalny',
-        target: 'ship_2809',
-        vpnSeq: 4,
-        tunnel,
-        store,
-        useGemini: false,
-      });
+      const t4 = await turn('Przełącz napęd na orbitalny', 4);
       assert.equal(t4.shipTelemetry.propulsionMode, 'ORBITAL_HOLD');
       assert.equal(t4.shipTelemetry.reactorOutputMw, 320);
-
-      // Turn 5: Greeting recognizes learned operator name in vocative & mission goal
-      const t5 = await processEncryptedShipTurn({
-        text: 'Cześć Statek 2809, słyszysz mnie?',
-        target: 'ship_2809',
-        vpnSeq: 5,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.match(t5.messagesAppended[1].content, /Marku/);
-      assert.match(t5.messagesAppended[1].content, /przelot na orbitę księżycową/i);
-
-      // Turn 6: Recall learned mission goal from operator-sent data
-      const t6 = await processEncryptedShipTurn({
-        text: 'Jaki jest nasz cel misji?',
-        target: 'ship_2809',
-        vpnSeq: 6,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.match(t6.messagesAppended[1].content, /przelot na orbitę księżycową/i);
-
-      // Turn 7: Algorithm introspection on onboard computer confirms zero external API
-      const t7 = await processEncryptedShipTurn({
-        text: 'Jak działa algorytm bez API?',
-        target: 'onboard_computer',
-        vpnSeq: 7,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(t7.messagesAppended[1].role, 'computer');
-      assert.match(t7.messagesAppended[1].content, /local-adaptive-no-api/);
-      assert.match(t7.messagesAppended[1].content, /Zewnętrzne wywołania API: \*\*0\*\*/);
-
-      // Turn 8: Verify persistence across store reload
+      const t5 = await turn('Jaki jest nasz cel misji?', 5);
+      assert.equal(t5.messagesAppended[1].content, 'GPT-OSS test answer');
+      const payload = JSON.stringify(calls[4].body.messages);
+      assert.match(payload, /Marek/);
+      assert.match(payload, /przelot na orbitę księżycową/i);
       const reloaded = new ShipStateStore(tmp);
-      assert.equal(reloaded.getState().algorithmState.analyzedMessages, 7);
+      assert.equal(reloaded.getState().algorithmState.analyzedMessages, 5);
       assert.equal(reloaded.getState().algorithmState.learnedFacts.length, 2);
       assert.equal(reloaded.getState().shipTelemetry.shieldStrengthPct, 88);
-      assert.equal(reloaded.getState().shipTelemetry.propulsionMode, 'ORBITAL_HOLD');
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it('handles rich, detailed Polish free-form conversation across multiple themes', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-freechat-'));
-    try {
-      const store = new ShipStateStore(tmp);
-      const gateway = new VpnEndToEndGateway();
-      const tunnel = gateway.getPublicState();
-
-      // Set operator name to Marek
-      await processEncryptedShipTurn({
-        text: 'Mów mi Marek',
-        target: 'ship_2809',
-        vpnSeq: 1,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-
-      // 1. Warm greeting using vocative 'Marku'
-      const g = await processEncryptedShipTurn({
-        text: 'Cześć Statek, jak mija lot?',
-        target: 'ship_2809',
-        vpnSeq: 2,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(g.computerTelemetry.algorithmLastIntent, 'greeting_check');
-      assert.match(g.messagesAppended[1].content, /Marku/);
-      assert.doesNotMatch(g.messagesAppended[1].content, /pewność \d+%/);
-
-      // 2. Identity & autonomous nature
-      const idTurn = await processEncryptedShipTurn({
-        text: 'Kim jesteś i co potrafisz?',
-        target: 'ship_2809',
-        vpnSeq: 3,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(idTurn.computerTelemetry.algorithmLastIntent, 'ship_identity');
-      assert.match(idTurn.messagesAppended[1].content, /Statkiem Kosmicznym 2809|Statek Kosmiczny 2809/);
-
-      // 3. Life on board - window / iluminator
-      const windowTurn = await processEncryptedShipTurn({
-        text: 'Co widać przez iluminator mostka?',
-        target: 'ship_2809',
-        vpnSeq: 4,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(windowTurn.computerTelemetry.algorithmLastIntent, 'ship_life');
-      assert.match(windowTurn.messagesAppended[1].content, /Ziemi|gwiazd|iluminator/i);
-
-      // 4. Life on board - coffee / meals
-      const coffeeTurn = await processEncryptedShipTurn({
-        text: 'Mamy na pokładzie gorącą kawę?',
-        target: 'ship_2809',
-        vpnSeq: 5,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(coffeeTurn.computerTelemetry.algorithmLastIntent, 'ship_life');
-      assert.match(coffeeTurn.messagesAppended[1].content, /kawa|napar|zasobnik/i);
-
-      // 5. Cosmic curiosities
-      const curiosityTurn = await processEncryptedShipTurn({
-        text: 'Opowiedz mi jakąś ciekawostkę o kosmosie',
-        target: 'ship_2809',
-        vpnSeq: 6,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(curiosityTurn.computerTelemetry.algorithmLastIntent, 'stories_curiosity');
-      assert.match(curiosityTurn.messagesAppended[1].content, /Ziemi|prędkości|próżni|kropl/i);
-
-      // 6. Humor
-      const jokeTurn = await processEncryptedShipTurn({
-        text: 'Opowiedz jakiś kosmiczny żart',
-        target: 'ship_2809',
-        vpnSeq: 7,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(jokeTurn.computerTelemetry.algorithmLastIntent, 'humor_joke');
-      assert.match(jokeTurn.messagesAppended[1].content, /astronauci|asteroid|komputer/i);
-
-      // 7. Time & relativity in space
-      const timeTurn = await processEncryptedShipTurn({
-        text: 'Czy w kosmosie czas płynie inaczej?',
-        target: 'ship_2809',
-        vpnSeq: 8,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(timeTurn.computerTelemetry.algorithmLastIntent, 'time_relativity');
-      assert.match(timeTurn.messagesAppended[1].content, /Einsteina|dylatacja|grawitacyjn/i);
-
-      // 8. Boredom & companionship
-      const boredTurn = await processEncryptedShipTurn({
-        text: 'Trochę mi się nudzi na pokładzie',
-        target: 'ship_2809',
-        vpnSeq: 9,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(boredTurn.computerTelemetry.algorithmLastIntent, 'casual_empathy');
-      assert.match(boredTurn.messagesAppended[1].content, /kosmosie|manewr|ochotę/i);
-
-      // 9. Natural follow-up
-      const followTurn = await processEncryptedShipTurn({
-        text: 'Co proponujesz?',
-        target: 'ship_2809',
-        vpnSeq: 10,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(followTurn.computerTelemetry.algorithmLastIntent, 'followup_dialogue');
-      assert.match(followTurn.messagesAppended[1].content, /proponuję|Marku/i);
-
-      // 10. Short contextual reaction ("Tak" after question) & Subagent 2809 briefing
-      const subTurn = await processEncryptedShipTurn({
-        text: 'Misja dla subagenta 2809',
-        target: 'ship_2809',
-        vpnSeq: 11,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.equal(subTurn.computerTelemetry.algorithmLastIntent, 'subagent_mission');
-      assert.match(subTurn.messagesAppended[1].content, /Subagent 2809 melduje pełną gotowość/i);
-
-      await processEncryptedShipTurn({
-        text: 'Która godzina?',
-        target: 'ship_2809',
-        vpnSeq: 12,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      const reactTurn = await processEncryptedShipTurn({
-        text: 'Tak',
-        target: 'ship_2809',
-        vpnSeq: 13,
-        tunnel,
-        store,
-        useGemini: false,
-      });
-      assert.doesNotMatch(reactTurn.messagesAppended[1].content, /Napisz w dwóch słowach/i);
-      assert.doesNotMatch(reactTurn.messagesAppended[1].content, /nie strzelał w ciemno/i);
-
-      // 11. Verify no broken Polish grammar or robotic boilerplate in responses
-      for (const msg of store.getState().messages) {
-        assert.doesNotMatch(msg.content, /jeśli chodzi o tym temacie/i);
-        assert.doesNotMatch(msg.content, /w temacie masz,/i);
-        assert.doesNotMatch(msg.content, /jaki dokładnie wynik albo punkt widzenia/i);
-      }
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });

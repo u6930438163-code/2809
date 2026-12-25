@@ -613,7 +613,7 @@ export const AI_INTERACTIVE_LIBRARY_CATALOG: LibraryCatalogItem[] = [
     id: 'table',
     title: 'Tabela Sortowana z Filtrem i CSV',
     desc: 'Interaktywna tabela z wyszukiwarką, sortowaniem po kolumnach i eksportem CSV.',
-    prompt: 'Pokaż interaktywną tabelę porównania kwantyzacji vLLM oraz modeli Gemini pod kątem opóźnienia i pamięci.',
+    prompt: 'Pokaż interaktywną tabelę konfiguracji GPT-OSS 20B i aktualnych wyników inferencji.',
   },
   {
     id: 'tabs',

@@ -1,3 +1,4 @@
+// Historical Gemini integration retained for reference; server.ts and ship-computer.ts never import it.
 import { GoogleGenAI } from '@google/genai';
 import {
   buildAutonomousPulsePrompt,

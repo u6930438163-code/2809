@@ -1,3 +1,4 @@
+import { mockGptOss } from './gpt-oss-test-fixture.ts';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,21 +57,23 @@ test('isSafeHttpUrl rejects dangerous schemes and protocol-relative URLs', () =>
   assert.equal(isSafeHttpUrl('//evil.example/payload'), false);
 });
 
-test('processEncryptedShipTurn preserves unlimited message length (>12,000 chars) without truncation', async () => {
+test('processEncryptedShipTurn preserves long message length (>12,000 chars) without truncation', async () => {
   const tmpDir = path.join(os.tmpdir(), `ship-2809-len-${Date.now()}`);
   const store = new ShipStateStore(tmpDir);
   const vpn = new VpnEndToEndGateway();
   const longMessage = 'Raport orbitalny Statku 2809 — ' + 'A'.repeat(12_500) + ' — KONIEC_RAPORTU';
 
+  const { model, calls } = mockGptOss();
   const result = await processEncryptedShipTurn({
+    modelClient: model,
     text: longMessage,
     target: 'ship_2809',
     vpnSeq: 1,
     tunnel: vpn.getPublicState(),
     store,
-    useGemini: false,
   });
 
+  assert.equal(calls[0].body.messages.at(-1).content, longMessage);
   assert.equal(result.messagesAppended[0].content.length, longMessage.length);
   assert.ok(result.messagesAppended[0].content.endsWith('KONIEC_RAPORTU'));
 });

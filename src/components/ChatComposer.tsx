@@ -120,7 +120,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
                 readOnly={sending}
                 placeholder={
                   isConnected
-                    ? 'Napisz do 2809 bez limitu znaków…'
+                    ? 'Napisz do 2809…'
                     : 'Tunel VPN rozłączony — kliknij „Połącz VPN E2E”'
                 }
                 className="w-full min-h-[44px] max-h-[200px] resize-none bg-[#07090e] border border-slate-700 focus:border-cyan-500 focus:outline-none px-3.5 sm:px-4 py-2.5 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 disabled:opacity-50"
@@ -138,7 +138,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
           </form>
 
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums">
-            <span>Bez limitu znaków · Shift+Enter nowa linia</span>
+            <span>GPT-OSS 20B · Shift+Enter nowa linia</span>
             <span>
               {charCount > 0 ? `${charCount.toLocaleString('pl-PL')} znaków` : 'Gotowy do pisania'}
             </span>

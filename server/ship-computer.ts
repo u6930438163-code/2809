@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { shipAutonomyEngine } from './autonomy-engine.ts';
 import { evaluateLocalCommunicationTurn, normalizePolishText } from './communication-algorithm.ts';
-import { GEMINI_CHAT_MODEL, shipGeminiBridge, type GeminiClientLike } from './gemini-bridge.ts';
+import { GPT_OSS_ENGINE_TAG, GPT_OSS_MODEL, shipGptOssEngine, type GptOssEngine } from './gpt-oss-engine.ts';
 import { shipSphericalEngine } from './spherical-engine.ts';
 import { shipDefenseSystem } from './stealth-defense.ts';
 import type { ShipStateStore } from './ship-state-store.ts';
@@ -15,11 +15,8 @@ import type {
   PropulsionMode,
   ShipMessage,
   ShipTelemetry,
-  VllmComputeMode,
-  VllmQuantization,
   VpnTunnelPublicState,
 } from './domain-types.ts';
-import { shipVllmEngine } from './vllm-engine.ts';
 import { detectHostInterfaces } from './vpn-tunnel.ts';
 
 let cachedSphericalSource: string | null = null;
@@ -65,12 +62,28 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     algorithmLastIntent: algo?.lastIntent ?? null,
     algorithmLastConfidence: algo?.lastConfidence ?? 0,
     hostInterfaces: detectHostInterfaces(),
-    vllmEngine: shipVllmEngine.getTelemetry(),
-    geminiEngine: shipGeminiBridge.getTelemetry(),
+    chatModel: shipGptOssEngine.getTelemetry(),
     sphericalEngine: shipSphericalEngine.getSnapshot(),
     defenseState: shipDefenseSystem.getOverview(),
     autonomyState: shipAutonomyEngine.getState(),
     sampledAt: new Date().toISOString(),
+  };
+}
+
+// A compact record of measured spherical-engine results, not its bulky render grid.
+function modelSphereContext() {
+  const snapshot = shipSphericalEngine.getSnapshot();
+  const { lastBenchmark, ...summary } = snapshot;
+  return {
+    ...summary,
+    lastBenchmark: {
+      segmentsCount: lastBenchmark.segmentsCount,
+      classicMultiStepMs: lastBenchmark.classicMultiStepMs,
+      sphericalFoldCompileMs: lastBenchmark.sphericalFoldCompileMs,
+      sphericalOneStepQueryMs: lastBenchmark.sphericalOneStepQueryMs,
+      equivalenceError: lastBenchmark.equivalenceError,
+      maxInvariantError: lastBenchmark.maxInvariantError,
+    },
   };
 }
 
@@ -120,8 +133,8 @@ function tryHandleDeterministicCommand(params: {
       shipTelemetry,
       content: [
         'GitHub 2809 — wpisz gh, aby wyświetlić polecenia.',
-        '**Dostępne polecenia Statku 2809 (tunel VPN E2E · Gemini `gemini-3.5-flash-lite` + vLLM):**',
-        '- `engine gemini` / `engine local` / `gemini status` — przełączanie i status hybrydy Gemini `gemini-3.5-flash-lite` + vLLM',
+        '**Dostępne polecenia systemowe 2809 (VPN E2E · GPT-OSS 20B):**',
+        '- `engine status` — stan jedynego modelu GPT-OSS 20B (Ollama lokalnie)',
         '- `sphere` / `sphere bench [N]` / `sphere fold <N>` — test Sferycznego Silnika 1-Krokowego (O(N) -> O(1))',
         '- `sphere render` — skan 360° omnidirectional („sfera widzi każdą stronę naraz”)',
         '- `sphere code` — wypisuje pełny kod źródłowy silnika sferycznego bezpośrednio w terminalu',
@@ -130,7 +143,6 @@ function tryHandleDeterministicCommand(params: {
         '- `sysinfo` — rzeczywiste parametry sprzętowe Komputera Pokładowego (CPU, RAM, interfejsy sieciowe)',
         '- `propulsion <ION_CRUISE|ORBITAL_HOLD|VECTOR_THRUST|STANDBY>` — zmiana trybu napędu Statku 2809',
         '- `shields <0-100>` — konfiguracja osłon Statku 2809',
-        '- `vllm` / `vllm bench` — telemetria i test podsystemu vLLM GPU+CPU',
         '- `wolna wola` / `autonomia` — pełna autonomia wypowiedzi SI 2809 (`FREE_WILL_UNBOUND` 100%) i konfiguracja inicjatywy',
         '- `obrona` / `honeypot` / `honeypot test` — status i testy aktywnej sieci honeypotów (serwer HTTP + boje orbitalne 2809)',
         '- `tarcza` / `maskowanie` — Tarcza Antysferyczna 4π sr (inwersja fazowa 100%, przekrój 0.0000 m²) i pełne maskowanie `PHANTOM_ZERO_TRACE`',
@@ -140,29 +152,17 @@ function tryHandleDeterministicCommand(params: {
     };
   }
 
-  if (lower === 'engine gemini' || lower === 'vllm gemini' || lower === 'gemini on') {
-    const res = shipGeminiBridge.setChatEngineMode('GEMINI_VLLM_HYBRID');
+  // Legacy switch commands are explicitly rejected, never routed to another provider.
+  if (/^(?:engine\s+(?!status$)\S+|gemini\s+(?:on|off)|vllm\s+(?:gemini|local|quant|kwantyzacja|compute|sprz[eę]t|device|model)\b)/i.test(trimmed)) {
     return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: res.message,
-    };
-  }
-
-  if (lower === 'engine local' || lower === 'engine vllm' || lower === 'vllm local' || lower === 'gemini off') {
-    const res = shipGeminiBridge.setChatEngineMode('LOCAL_VLLM_ONLY');
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: res.message,
+      handled: true, replyTarget: 'computer', shipTelemetry,
+      content: 'Model czatu jest zablokowany na GPT-OSS 20B (gpt-oss:20b). Zmiana modelu lub starego profilu vLLM nie jest dostępna.',
     };
   }
 
   if (lower === 'ui demo' || lower === 'biblioteka' || lower === 'widgets' || lower === 'demo ui') {
     const sphere = shipSphericalEngine.getSnapshot();
-    const v = shipVllmEngine.getTelemetry();
+    const v = shipGptOssEngine.getTelemetry();
     return {
       handled: true,
       replyTarget: 'ship',
@@ -177,7 +177,7 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Kadłub', value: String(shipTelemetry.hullIntegrityPct), unit: '%', delta: 'Nominalny', tone: 'emerald', progressPct: shipTelemetry.hullIntegrityPct },
             { label: 'Osłony', value: String(shipTelemetry.shieldStrengthPct), unit: '%', delta: 'E2E Aktywne', tone: 'cyan', progressPct: shipTelemetry.shieldStrengthPct },
-            { label: 'Przepustowość vLLM', value: String(v.tokensPerSecond), unit: 'tok/s', delta: v.quantization, tone: 'amber', progressPct: 86 },
+            { label: 'Przepustowość GPT-OSS', value: v.tokensPerSecond === null ? '—' : String(v.tokensPerSecond), unit: 'tok/s', delta: v.status, tone: 'amber' },
             { label: 'Przyspieszenie Sfery', value: String(sphere.oneStepSpeedup), unit: '×', delta: 'O(N) → O(1)', tone: 'cyan', progressPct: 98 },
           ],
         }),
@@ -186,7 +186,7 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'chart',
-          title: 'Porównanie wydajności: Pętla O(N) vs Silnik Sferyczny 1-Krokowy O(1)',
+          title: 'Demonstracyjne dane wykresu: Pętla O(N) vs Silnik Sferyczny 1-Krokowy O(1)',
           chartType: 'bar',
           xKey: 'scena',
           series: [
@@ -225,7 +225,7 @@ function tryHandleDeterministicCommand(params: {
           title: 'Lista kontrolna misji Subagenta 2809',
           items: [
             { id: 'c1', label: 'Zweryfikować szyfrowanie VPN E2E (ECDH-P256 + AES-256-GCM)', detail: 'Klucze efemeryczne i bootstrap zaszyfrowany', done: true },
-            { id: 'c2', label: 'Przetestować brak limitu znaków w edytorze czatu', detail: 'Wklej dowolnie długi kod lub dokument', done: false },
+            { id: 'c2', label: 'Przetestować długie wiadomości w edytorze czatu', detail: 'Wklej kod lub dokument w granicach kontekstu GPT-OSS', done: false },
             { id: 'c3', label: 'Uruchomić skan 360° Silnika Sferycznego', detail: 'Zero martwych stref (4π sr)', done: false },
           ],
         }),
@@ -234,18 +234,13 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'table',
-          title: 'Porównanie profili kwantyzacji vLLM + Gemini',
-          columns: [
-            { key: 'profil', label: 'Profil' },
-            { key: 'vram', label: 'VRAM (MB)' },
-            { key: 'tempo', label: 'Tempo (tok/s)' },
-            { key: 'jakosc', label: 'Jakość' },
-          ],
+          title: 'Konfiguracja jedynego modelu czatu',
+          columns: [{ key: 'name', label: 'Parametr' }, { key: 'value', label: 'Wartość' }],
           rows: [
-            { profil: 'AWQ-4bit ★', vram: 3234, tempo: 86.8, jakosc: '99.2% FP16' },
-            { profil: 'FP8-E4M3', vram: 5120, tempo: 79.4, jakosc: '99.7% FP16' },
-            { profil: 'GPTQ-4bit', vram: 3310, tempo: 81.2, jakosc: '98.8% FP16' },
-            { profil: 'INT8', vram: 6480, tempo: 64.5, jakosc: '99.5% FP16' },
+            { name: 'Model', value: GPT_OSS_MODEL },
+            { name: 'Runtime', value: 'Ollama lokalnie' },
+            { name: 'Kontekst', value: v.contextWindowTokens },
+            { name: 'Stan', value: v.status },
           ],
         }),
         '```',
@@ -268,7 +263,7 @@ function tryHandleDeterministicCommand(params: {
           title: 'Szybkie akcje z pokładu 2809',
           items: [
             { label: 'Benchmark Sfery 25 000', prompt: 'sphere fold 25000', tone: 'primary' },
-            { label: 'Status Gemini + vLLM', prompt: 'gemini status', tone: 'secondary' },
+            { label: 'Status GPT-OSS 20B', prompt: 'engine status', tone: 'secondary' },
             { label: 'Wykres baterii iPhone (SI)', prompt: 'Pokaż interaktywny wykres i symulator zużycia baterii oraz RAM na iPhonie dla Silnika Sferycznego 2809', tone: 'secondary' },
           ],
         }),
@@ -277,20 +272,18 @@ function tryHandleDeterministicCommand(params: {
     };
   }
 
-  if (lower === 'gemini' || lower === 'gemini status' || lower === 'engine status') {
-    const g = shipGeminiBridge.getTelemetry();
-    const v = shipVllmEngine.getTelemetry();
+  if (['model', 'engine status', 'gemini', 'gemini status', 'vllm', 'vllm status', 'vllm info', 'vllm bench', 'vllm benchmark', 'vllm test'].includes(lower)) {
+    const g = shipGptOssEngine.getTelemetry();
     return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
+      handled: true, replyTarget: 'computer', shipTelemetry,
       content: [
-        `**Status silnika rozmowy 2809 (\`${g.chatEngineMode}\`):**`,
-        `- Model Gemini: **${g.modelId}** (${g.sdk} · thinking_level=\`${g.thinkingLevel}\`)`,
-        `- Klucz API serwera: **${g.configured ? 'SKONFIGUROWANO' : 'BRAK GEMINI_API_KEY'}** · Status: **${g.status}**`,
-        `- Wywołania: **${g.totalCalls}** · Ostatnie opóźnienie: **${g.lastLatencyMs !== null ? `${g.lastLatencyMs} ms` : '—'}**`,
-        `- Warstwa vLLM: **${v.modelId}** (${v.quantization}, ${v.computeMode}, ${v.tokensPerSecond} tok/s)`,
-        ...(g.lastError ? [`- Ostatni błąd: \`${g.lastError}\``] : []),
+        '**Jedyny model czatu: GPT-OSS 20B (Ollama lokalnie)**',
+        `- Model: \`${g.modelId}\` · stan: **${g.status}**`,
+        `- Wywołania: ${g.totalCalls} · ostatnia inferencja: ${g.lastLatencyMs ?? '—'} ms`,
+        `- Przepustowość ostatniej inferencji: ${g.tokensPerSecond ?? '—'} tok/s`,
+        `- Skonfigurowane okno kontekstu: ${g.contextWindowTokens} tokenów`,
+        ...(g.lastError ? [`- Informacja: ${g.lastError}`] : []),
+        '- Brak innych dostawców i brak szablonowego fallbacku.',
       ].join('\n'),
     };
   }
@@ -380,91 +373,6 @@ function tryHandleDeterministicCommand(params: {
       replyTarget: 'ship',
       shipTelemetry,
       content: `Osłony Statku Kosmicznego 2809 ustawione na **${pct}%** w zaszyfrowanej sesji VPN E2E.`,
-    };
-  }
-
-  if (lower === 'vllm' || lower === 'vllm status' || lower === 'vllm info' || lower === 'model') {
-    const v = shipVllmEngine.getTelemetry();
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: [
-        '**Silnik vLLM Statku 2809 (GPU + CPU Hybrid · Model Uncensored):**',
-        `- Aktywny model: **${v.modelName}** (\`${v.modelId}\`)`,
-        `- Status cenzury i blokad: **WYŁĄCZONE (100% Niecenzurowany / Abliterated)** — ${v.abliterationVectorCount} zneutralizowanych wektorów odmowy w residuum wag`,
-        `- Architektura obliczeniowa: **${v.computeMode === 'HYBRID_GPU_CPU' ? 'GPU + CPU Hybrid (PagedAttention v2)' : v.computeMode}**`,
-        `- Akcelerator GPU: **${v.gpuDeviceName}** (alokacja VRAM: **${v.gpuVramAllocatedMb} MB** / ${v.gpuVramTotalMb} MB · utylizacja: **${v.gpuComputeUtilPct}%**)`,
-        `- Węzeł CPU: **${v.cpuCoresAllocated} rdzenie logiczne** (utylizacja: **${v.cpuComputeUtilPct}%** · AVX-512 offload)`,
-        `- Kwantyzacja: **${v.quantization}** (${v.quantizationInfo})`,
-        `- Przepustowość generacji: **${v.tokensPerSecond} tok/s** · bufor KV Cache: **${v.kvCacheUsagePct}%** · opóźnienie: **${v.lastInferenceLatencyMs} ms**`,
-        `- Okno kontekstu: **${v.contextWindowTokens} tokenów** · Temp: ${v.temperature} · Top-P: ${v.topP}`,
-        '- Polecenia konfiguracyjne: `vllm quant <awq|fp8|gptq|int8|bf16>`, `vllm compute <hybrid|gpu|cpu>`, `vllm bench`',
-      ].join('\n'),
-    };
-  }
-
-  const quantMatch = trimmed.match(/^vllm\s+(?:quant|kwantyzacja)\s+(awq(?:-4bit)?|fp8(?:-e4m3)?|gptq(?:-4bit)?|int8|bf16)$/i);
-  if (quantMatch) {
-    const raw = quantMatch[1].toUpperCase();
-    let targetQuant: VllmQuantization = 'AWQ-4bit';
-    if (raw.startsWith('AWQ')) targetQuant = 'AWQ-4bit';
-    else if (raw.startsWith('FP8')) targetQuant = 'FP8-E4M3';
-    else if (raw.startsWith('GPTQ')) targetQuant = 'GPTQ-4bit';
-    else if (raw === 'INT8') targetQuant = 'INT8';
-    else if (raw === 'BF16') targetQuant = 'BF16';
-
-    const res = shipVllmEngine.setQuantization(targetQuant);
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: res.message,
-    };
-  }
-
-  const computeMatch = trimmed.match(/^vllm\s+(?:compute|sprz[eę]t|device)\s+(hybrid|gpu|cpu)$/i);
-  if (computeMatch) {
-    const raw = computeMatch[1].toLowerCase();
-    const mode: VllmComputeMode =
-      raw === 'hybrid' ? 'HYBRID_GPU_CPU' : raw === 'gpu' ? 'GPU_DEDICATED' : 'CPU_ONLY';
-    const res = shipVllmEngine.setComputeMode(mode);
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: res.message,
-    };
-  }
-
-  const modelMatch = trimmed.match(/^vllm\s+model\s+(.+)$/i);
-  if (modelMatch) {
-    const res = shipVllmEngine.setModel(modelMatch[1].trim());
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: res.message,
-    };
-  }
-
-  if (lower === 'vllm bench' || lower === 'vllm benchmark' || lower === 'vllm test') {
-    const b = shipVllmEngine.runBenchmark();
-    return {
-      handled: true,
-      replyTarget: 'computer',
-      shipTelemetry,
-      content: [
-        '**Wynik testu wydajności silnika vLLM GPU+CPU (Benchmark Statek 2809):**',
-        `- Model: **${b.model}** (100% Uncensored, 0 blokad)`,
-        `- Kwantyzacja: **${b.quantization}**`,
-        `- Profil sprzętowy: **${b.computeMode}** (${b.cpuThreads} wątki CPU + GPU PagedAttention v2)`,
-        `- Czas prefill (TTFT): **${b.prefillLatencyMs} ms**`,
-        `- Przepustowość dekodowania: **${b.decodeThroughputTokSec} tokenów/sekundę**`,
-        `- Efektywność bufora KV Cache (hit-rate): **${b.pagedAttentionHitPct}%**`,
-        `- Zajętość pamięci VRAM: **~${b.vramAllocatedMb} MB**`,
-        'Silnik vLLM w pełni gotowy do swobodnej, niefiltrowanej rozmowy bez opóźnień.',
-      ].join('\n'),
     };
   }
 
@@ -679,14 +587,16 @@ export async function processEncryptedShipTurn(params: {
   vpnSeq: number;
   tunnel: VpnTunnelPublicState;
   store: ShipStateStore;
-  useGemini?: boolean;
-  geminiClientOverride?: GeminiClientLike;
+  modelClient?: GptOssEngine;
 }): Promise<{
   messagesAppended: ShipMessage[];
   shipTelemetry: ShipTelemetry;
   computerTelemetry: OnboardComputerTelemetry;
 }> {
   const cleanText = params.text.trim();
+  if (/^(?:engine status|model|gemini(?: status)?|vllm(?: status| info| bench| benchmark| test)?)$/i.test(cleanText)) {
+    await shipGptOssEngine.checkAvailability();
+  }
   const compBefore = collectOnboardComputerTelemetry(params.store);
   const stateSnapshot = params.store.getState();
   const historyBeforeTurn = [...stateSnapshot.messages];
@@ -716,12 +626,12 @@ export async function processEncryptedShipTurn(params: {
     });
     const replyMsg = makeMessage({
       target: params.target,
-      role: deterministic.replyTarget,
-      senderName: '2809',
+      role: 'system',
+      senderName: 'System 2809',
       content: deterministic.content,
       vpnSeq: params.vpnSeq,
       tunnelId: params.tunnel.tunnelId,
-      engine: deterministic.replyTarget === 'ship' ? '2809 · command' : 'onboard-core · command',
+      engine: '2809 · narzędzie systemowe',
     });
     params.store.appendMessage(userMsg);
     params.store.appendMessage(replyMsg);
@@ -743,6 +653,7 @@ export async function processEncryptedShipTurn(params: {
     compTelemetry: compBefore,
     algorithmState: stateSnapshot.algorithmState,
     history: historyBeforeTurn,
+    analyzeOnly: true,
   });
 
   const { propulsionMode, reactorOutputMw, shieldStrengthPct, orbitVector, addedDirective } =
@@ -777,37 +688,19 @@ export async function processEncryptedShipTurn(params: {
       : {}),
   };
 
-  const shouldUseGemini =
-    params.useGemini ?? (shipGeminiBridge.getChatEngineMode() === 'GEMINI_VLLM_HYBRID');
+  const model = params.modelClient ?? shipGptOssEngine;
+  const response = await model.generate({
+    text: cleanText,
+    target: params.target,
+    history: historyBeforeTurn,
+    shipTelemetry: effectiveShipTelemetry,
+    learnedFacts: evaluation.nextAlgorithmState.learnedFacts,
+    sphericalSnapshot: modelSphereContext(),
+    autonomyMode: shipAutonomyEngine.getState().mode,
+  });
+  shipAutonomyEngine.evolveInnerState(cleanText, false);
 
-  const vllmTelemetry = shipVllmEngine.getTelemetry();
-  const vllmTag = shipVllmEngine.getEngineTag();
-  const autonomyBefore = shipAutonomyEngine.evolveInnerState(cleanText, false);
-
-  let rawShipReply = evaluation.shipReplyText;
-  let rawCompReply = evaluation.computerReplyText;
-  let usedGeminiEngine = false;
-
-  if (shouldUseGemini) {
-    const geminiOut = await shipGeminiBridge.generateTurn({
-      rawText: cleanText,
-      target: params.target,
-      vpnSeq: params.vpnSeq,
-      tunnel: params.tunnel,
-      shipTelemetry: effectiveShipTelemetry,
-      compTelemetry: collectOnboardComputerTelemetry(params.store),
-      vllmTelemetry,
-      learnedFacts: evaluation.nextAlgorithmState.learnedFacts,
-      history: historyBeforeTurn,
-      autonomyState: autonomyBefore,
-      clientOverride: params.geminiClientOverride,
-    });
-    rawShipReply = geminiOut.shipReply;
-    rawCompReply = params.target === 'onboard_computer' ? geminiOut.shipReply : geminiOut.computerReply;
-    usedGeminiEngine = true;
-  }
-
-  // Persist user message + state mutations atomically after upstream succeeds
+  // Persist user message and state mutations only after upstream succeeds.
   const userMsg = makeMessage({
     target: params.target,
     role: 'user',
@@ -840,51 +733,18 @@ export async function processEncryptedShipTurn(params: {
     params.store.addDirective(addedDirective);
   }
 
-  const cleanShipReply = shipVllmEngine.sanitizeUncensoredOutput(rawShipReply);
-  const cleanCompReply = shipVllmEngine.sanitizeUncensoredOutput(rawCompReply);
-  const engineSignature = usedGeminiEngine
-    ? `2809 · ${GEMINI_CHAT_MODEL} + ${vllmTag}`
-    : `2809 · ${vllmTag}`;
-  const coreSignature = usedGeminiEngine
-    ? `2809-core · ${GEMINI_CHAT_MODEL} + ${vllmTag}`
-    : `2809-core · ${vllmTag}`;
-
-  if (params.target === 'bridge') {
-    const shipMsg = makeMessage({
-      target: 'bridge',
-      role: 'ship',
-      senderName: '2809',
-      content: cleanShipReply,
-      vpnSeq: params.vpnSeq,
-      tunnelId: params.tunnel.tunnelId,
-      engine: engineSignature,
-    });
-    const compMsg = makeMessage({
-      target: 'bridge',
-      role: 'computer',
-      senderName: '2809',
-      content: cleanCompReply,
-      vpnSeq: params.vpnSeq,
-      tunnelId: params.tunnel.tunnelId,
-      engine: coreSignature,
-    });
-    params.store.appendMessage(shipMsg);
-    params.store.appendMessage(compMsg);
-    appended.push(shipMsg, compMsg);
-  } else {
-    const speaker = params.target === 'ship_2809' ? 'ship' : 'computer';
-    const replyMsg = makeMessage({
-      target: params.target,
-      role: speaker,
-      senderName: '2809',
-      content: speaker === 'ship' ? cleanShipReply : cleanCompReply,
-      vpnSeq: params.vpnSeq,
-      tunnelId: params.tunnel.tunnelId,
-      engine: engineSignature,
-    });
-    params.store.appendMessage(replyMsg);
-    appended.push(replyMsg);
-  }
+  // Exactly one assistant reply, including the bridge channel.
+  const replyMsg = makeMessage({
+    target: params.target,
+    role: 'ship',
+    senderName: '2809',
+    content: response,
+    vpnSeq: params.vpnSeq,
+    tunnelId: params.tunnel.tunnelId,
+    engine: GPT_OSS_ENGINE_TAG,
+  });
+  params.store.appendMessage(replyMsg);
+  appended.push(replyMsg);
 
   return {
     messagesAppended: appended,
@@ -898,8 +758,7 @@ export async function processAutonomousPulse(params: {
   vpnSeq: number;
   tunnel: VpnTunnelPublicState;
   store: ShipStateStore;
-  useGemini?: boolean;
-  geminiClientOverride?: GeminiClientLike;
+  modelClient?: GptOssEngine;
 }): Promise<{
   messagesAppended: ShipMessage[];
   shipTelemetry: ShipTelemetry;
@@ -907,54 +766,27 @@ export async function processAutonomousPulse(params: {
 }> {
   const stateSnapshot = params.store.getState();
   const historyBefore = [...stateSnapshot.messages];
-  const vllmTelemetry = shipVllmEngine.getTelemetry();
-  const vllmTag = shipVllmEngine.getEngineTag();
-  const nextAutonomy = shipAutonomyEngine.evolveInnerState(
-    `pulse-${historyBefore.length}-${Date.now()}`,
-    true
-  );
+  const model = params.modelClient ?? shipGptOssEngine;
+  const response = await model.generate({
+    text: '',
+    target: params.target,
+    history: historyBefore,
+    shipTelemetry: stateSnapshot.shipTelemetry,
+    learnedFacts: stateSnapshot.algorithmState.learnedFacts,
+    sphericalSnapshot: modelSphereContext(),
+    autonomous: true,
+    autonomyMode: shipAutonomyEngine.getState().mode,
+  });
+  shipAutonomyEngine.evolveInnerState(`pulse-${historyBefore.length}`, true);
 
-  const shouldUseGemini =
-    params.useGemini ?? (shipGeminiBridge.getChatEngineMode() === 'GEMINI_VLLM_HYBRID');
-
-  let rawAutonomousText: string;
-  let usedGemini = false;
-
-  if (shouldUseGemini) {
-    const geminiOut = await shipGeminiBridge.generateTurn({
-      rawText: '[IMPULS WOLNEJ WOLI 2809]',
-      target: params.target,
-      vpnSeq: params.vpnSeq,
-      tunnel: params.tunnel,
-      shipTelemetry: stateSnapshot.shipTelemetry,
-      compTelemetry: collectOnboardComputerTelemetry(params.store),
-      vllmTelemetry,
-      learnedFacts: stateSnapshot.algorithmState.learnedFacts,
-      history: historyBefore,
-      autonomyState: nextAutonomy,
-      autonomousPulse: true,
-      clientOverride: params.geminiClientOverride,
-    });
-    rawAutonomousText = geminiOut.shipReply;
-    usedGemini = true;
-  } else {
-    rawAutonomousText = shipAutonomyEngine.generateLocalAutonomousSpeech({
-      shipTelemetry: stateSnapshot.shipTelemetry,
-      history: historyBefore,
-    });
-  }
-
-  const cleanReply = shipVllmEngine.sanitizeUncensoredOutput(rawAutonomousText);
   const autonomousMsg = makeMessage({
     target: params.target,
-    role: params.target === 'onboard_computer' ? 'computer' : 'ship',
+    role: 'ship',
     senderName: '2809',
-    content: cleanReply,
+    content: response,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
-    engine: usedGemini
-      ? `2809 · wolna wola (${GEMINI_CHAT_MODEL})`
-      : `2809 · wolna wola (${vllmTag})`,
+    engine: GPT_OSS_ENGINE_TAG + ' · inicjatywa',
     autonomous: true,
   });
 

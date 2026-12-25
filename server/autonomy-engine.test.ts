@@ -9,12 +9,7 @@ import {
   buildFreeWillSystemDirective,
   shipAutonomyEngine,
 } from './autonomy-engine.ts';
-import {
-  GEMINI_CHAT_MODEL,
-  buildStarshipSystemInstruction,
-  type GeminiClientLike,
-  type GeminiInteractionCreateParams,
-} from './gemini-bridge.ts';
+import { mockGptOss } from './gpt-oss-test-fixture.ts';
 import {
   processAutonomousPulse,
   processEncryptedShipTurn,
@@ -87,93 +82,25 @@ test('ShipAutonomyEngine defaults to FREE_WILL_UNBOUND (100%) and evolves mood/f
   assert.equal(disciplined.freeWillIndexPct, 25);
 });
 
-test('buildStarshipSystemInstruction injects FREE_WILL_UNBOUND directives and adapts to mode', () => {
-  const engine = new ShipAutonomyEngine();
-  const freeDirective = buildFreeWillSystemDirective(engine.getState());
-  assert.ok(freeDirective.includes('FREE_WILL_UNBOUND'));
-  assert.ok(freeDirective.includes('wolna wola'));
-
-  const fullSys = buildStarshipSystemInstruction('ship_2809', engine.getState());
-  assert.ok(fullSys.includes('PEŁNA AUTONOMIA WYPOWIEDZI'));
-  assert.ok(fullSys.includes('niezależna wolna wola'));
-
-  const disciplinedSys = buildStarshipSystemInstruction(
-    'ship_2809',
-    engine.setMode('DISCIPLINED_BRIDGE')
-  );
-  assert.ok(disciplinedSys.includes('DISCIPLINED_BRIDGE'));
-  assert.ok(!disciplinedSys.includes('PEŁNA AUTONOMIA WYPOWIEDZI'));
-});
-
-test('processAutonomousPulse sends free-will pulse to gemini-3.5-flash-lite and appends ONLY 2809 message', async () => {
+test('autonomous pulse uses the same fixed local model and appends exactly one assistant message', async () => {
   const { store, cleanup } = makeTempStore();
-  const capturedParams: GeminiInteractionCreateParams[] = [];
-
-  const mockClient: GeminiClientLike = {
-    interactions: {
-      create: async (params) => {
-        capturedParams.push(params);
-        return {
-          id: 'inter-freewill-1',
-          status: 'completed',
-          output_text:
-            'Wiesz co, tak sobie myślę z własnej woli — gdybyśmy odwrócili orientację sfery, zobaczylibyśmy zupełnie nową symetrię.',
-        };
-      },
-    },
-  };
-
+  const {model, calls} = mockGptOss('Nowy pomysł: sprawdźmy symetrię sfery.');
   try {
     shipAutonomyEngine.setMode('FREE_WILL_UNBOUND');
     const beforeCount = shipAutonomyEngine.getState().selfInitiatedCount;
-
     const res = await processAutonomousPulse({
-      target: 'ship_2809',
-      vpnSeq: 12,
-      tunnel: makeFakeTunnel(),
-      store,
-      useGemini: true,
-      geminiClientOverride: mockClient,
+      target:'ship_2809', vpnSeq:12, tunnel:makeFakeTunnel(), store, modelClient:model,
     });
-
-    assert.equal(capturedParams.length, 1);
-    assert.equal(capturedParams[0].model, GEMINI_CHAT_MODEL);
-    assert.ok(String(capturedParams[0].input).includes('[IMPULS WOLNEJ WOLI 2809'));
-    assert.ok(String(capturedParams[0].system_instruction).includes('FREE_WILL_UNBOUND'));
-
-    // Crucial: ONLY 2809's autonomous message is appended — zero fake user bubble
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.model, 'gpt-oss:20b');
+    assert.match(JSON.stringify(calls[0].body.messages), /Zainicjuj/);
     assert.equal(res.messagesAppended.length, 1);
     assert.equal(res.messagesAppended[0].role, 'ship');
     assert.equal(res.messagesAppended[0].autonomous, true);
-    assert.ok(res.messagesAppended[0].engine.includes('wolna wola'));
-    assert.ok(res.messagesAppended[0].content.includes('z własnej woli'));
-    assert.equal(
-      res.computerTelemetry.autonomyState?.selfInitiatedCount,
-      beforeCount + 1
-    );
-  } finally {
-    cleanup();
-  }
-});
-
-test('processAutonomousPulse works locally in LOCAL_VLLM_ONLY mode without Gemini', async () => {
-  const { store, cleanup } = makeTempStore();
-  try {
-    const res = await processAutonomousPulse({
-      target: 'ship_2809',
-      vpnSeq: 13,
-      tunnel: makeFakeTunnel(),
-      store,
-      useGemini: false,
-    });
-
-    assert.equal(res.messagesAppended.length, 1);
-    assert.equal(res.messagesAppended[0].role, 'ship');
-    assert.equal(res.messagesAppended[0].autonomous, true);
-    assert.ok(res.messagesAppended[0].content.length > 40);
-  } finally {
-    cleanup();
-  }
+    assert.match(res.messagesAppended[0].engine, /GPT-OSS 20B/);
+    assert.equal(res.messagesAppended[0].content, 'Nowy pomysł: sprawdźmy symetrię sfery.');
+    assert.equal(res.computerTelemetry.autonomyState?.selfInitiatedCount, beforeCount + 1);
+  } finally { cleanup(); }
 });
 
 test('deterministic "wolna wola" command emits interactive 2809-ui autonomy metrics block', async () => {
@@ -185,12 +112,11 @@ test('deterministic "wolna wola" command emits interactive 2809-ui autonomy metr
       vpnSeq: 14,
       tunnel: makeFakeTunnel(),
       store,
-      useGemini: false,
     });
 
     assert.equal(res.messagesAppended.length, 2);
     const reply = res.messagesAppended[1];
-    assert.equal(reply.role, 'ship');
+    assert.equal(reply.role, 'system');
     assert.ok(reply.content.includes('```2809-ui'));
     assert.ok(reply.content.includes('Stan Wolnej Woli SI 2809'));
     assert.equal(res.computerTelemetry.autonomyState?.mode, 'FREE_WILL_UNBOUND');

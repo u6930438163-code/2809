@@ -14,7 +14,9 @@
     "check": "npm run lint && npm test && npm run build",
     "cf:dev": "npx wrangler dev",
     "cf:deploy": "npm run build && npx wrangler deploy",
-    "cf:deploy:worker": "npm run build && npx wrangler deploy"
+    "cf:deploy:worker": "npm run build && npx wrangler deploy",
+    "model:setup": "bash scripts/setup-gpt-oss.sh",
+    "model:smoke": "node scripts/smoke-gpt-oss.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

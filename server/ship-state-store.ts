@@ -28,7 +28,7 @@ export function createInitialTelemetry(nowIso = new Date().toISOString()): ShipT
     activeDirectives: [
       'Wyłączny kanał łączności: VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM)',
       'Blokada wszystkich połączeń nieszyfrowanych oraz zewnętrznych bez tunelu (HTTP 403)',
-      'Hybrydowy napęd rozmowy: Gemini (gemini-3.5-flash-lite) + vLLM CosmoLlama-3.3-8B (AWQ-4bit)',
+      'Jedyny model czatu: GPT-OSS 20B (Ollama lokalnie)',
       'Sferyczny Silnik 1-Krokowy O(N)->O(1) + rendering 360° SH (Subagent 2809)',
     ],
     updatedAt: nowIso,
@@ -40,14 +40,14 @@ export function createInitialMessages(nowIso = new Date().toISOString()): ShipMe
     {
       id: `init-ship-${crypto.randomBytes(4).toString('hex')}`,
       target: 'ship_2809',
-      role: 'ship',
-      senderName: '2809',
+      role: 'system',
+      senderName: 'System 2809',
       content:
         'Cześć — tu **2809**. Tunel **VPN End-to-End** jest aktywny (`ECDH-P256 + AES-256-GCM`), a czat pracuje na hybrydzie **Gemini `gemini-3.5-flash-lite` + vLLM (AWQ-4bit)**. Możesz pisać ze mną swobodnie na dowolny temat.',
       ts: nowIso,
       vpnSeq: 0,
       tunnelId: 'system-init',
-      engine: '2809 · gemini-3.5-flash-lite + vLLM',
+      engine: '2809 · konfiguracja systemowa',
     },
   ];
 }
@@ -94,19 +94,26 @@ export class ShipStateStore {
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<ShipPersistedState>;
       const base = createEmptyShipState();
       const rawMessages =
-        Array.isArray(raw.messages) && raw.messages.length > 0 ? raw.messages.slice(-MAX_MESSAGES) : base.messages;
+        Array.isArray(raw.messages) ? raw.messages.slice(-MAX_MESSAGES) : base.messages;
       const normalizedMessages = rawMessages
-        .filter((m) => !m.id.startsWith('init-comp-'))
+        .filter((m) => !m.id.startsWith('init-comp-') && !m.id.startsWith('init-ship-'))
         .map((m) => ({
           ...m,
-          senderName: m.role === 'user' ? 'Ty' : '2809',
+          senderName: m.role === 'user' ? 'Ty' : m.role === 'system' ? 'System 2809' : '2809',
         }));
 
       const loaded: ShipPersistedState = {
         version: 1,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
-        messages: normalizedMessages.length > 0 ? normalizedMessages : base.messages,
-        shipTelemetry: raw.shipTelemetry ? { ...base.shipTelemetry, ...raw.shipTelemetry } : base.shipTelemetry,
+        messages: normalizedMessages,
+        shipTelemetry: raw.shipTelemetry ? {
+          ...base.shipTelemetry, ...raw.shipTelemetry,
+          activeDirectives: [...new Set([
+            'Jedyny model czatu: GPT-OSS 20B (Ollama lokalnie)',
+            ...(raw.shipTelemetry.activeDirectives ?? base.shipTelemetry.activeDirectives)
+              .filter(d => !d.startsWith('Hybrydowy napęd rozmowy:')),
+          ])],
+        } : base.shipTelemetry,
         algorithmState: raw.algorithmState ? { ...base.algorithmState, ...raw.algorithmState } : base.algorithmState,
         vpnAuditLog: Array.isArray(raw.vpnAuditLog) ? raw.vpnAuditLog.slice(0, MAX_AUDIT_LOG) : [],
         blockedAttemptsTotal: typeof raw.blockedAttemptsTotal === 'number' ? raw.blockedAttemptsTotal : 0,

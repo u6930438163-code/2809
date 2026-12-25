@@ -5,7 +5,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { shipAutonomyEngine } from './server/autonomy-engine.ts';
-import { GeminiBridgeError, shipGeminiBridge } from './server/gemini-bridge.ts';
+import { GptOssError, shipGptOssEngine } from './server/gpt-oss-engine.ts';
 import {
   createSecurityHeadersMiddleware,
   getClientIp,
@@ -51,7 +51,7 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(createSecurityHeadersMiddleware(IS_PROD));
 
-  // Route-scoped JSON body parsers: generous 25MB limit for encrypted VPN packets (unlimited chat length),
+  // Route-scoped JSON body parsers: generous 25MB limit for encrypted VPN packets,
   // tight 256kb limit everywhere else to prevent memory exhaustion.
   const packetJsonParser = express.json({ limit: '25mb' });
   const standardJsonParser = express.json({ limit: '256kb' });
@@ -364,7 +364,6 @@ async function startServer() {
           latencyMs,
         };
       } else if (payload.kind === 'clear_chat') {
-        shipGeminiBridge.clearSession(payload.target);
         const allMessages = store.clearMessages(payload.target);
         responsePayload = {
           kind: 'cleared',
@@ -466,7 +465,7 @@ async function startServer() {
           res.status(400).json({ ok: false, code: 'EMPTY_PAYLOAD', error: 'Pusta treść komunikatu.' });
           return;
         }
-        // No artificial character limit — full message text is passed directly
+        // Pass full text; model adapter validates its finite context budget.
         const turn = await processEncryptedShipTurn({
           text,
           target: packet.target,
@@ -496,7 +495,7 @@ async function startServer() {
         res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
         return;
       }
-      if (err instanceof GeminiBridgeError) {
+      if (err instanceof GptOssError) {
         res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
         return;
       }
@@ -564,6 +563,7 @@ async function startServer() {
       server.once('close', () => void sync.terminate());
       sync.unref();
     }
+    void shipGptOssEngine.checkAvailability().then(() => broadcastTelemetry());
     console.log(`[SYSTEM 2809 · VPN E2E] Listening on http://${HOST}:${PORT}`);
   });
 }

@@ -958,6 +958,7 @@ export function evaluateLocalCommunicationTurn(params: {
   compTelemetry: OnboardComputerTelemetry;
   algorithmState: LocalAlgorithmState;
   history: ShipMessage[];
+  analyzeOnly?: boolean;
 }): AlgorithmEvaluationResult {
   const nowIso = new Date().toISOString();
   const cleanText = params.rawText.trim();
@@ -1071,6 +1072,19 @@ export function evaluateLocalCommunicationTurn(params: {
     lastTopic: classified.topic,
     updatedAt: nowIso,
   };
+
+  // The production model uses this path: deterministic memory/control only.
+  // Legacy template generation is not executed and cannot answer the chat.
+  if (params.analyzeOnly) {
+    return {
+      intent: classified.intent,
+      confidence: Number(classified.confidence.toFixed(2)),
+      topic: classified.topic,
+      telemetryPatch: patch,
+      newlyLearnedFacts, matchedFacts, matchedSamples, nextAlgorithmState,
+      shipReplyText: '', computerReplyText: '', engineTag: 'local-analysis-only',
+    };
+  }
 
   const effectiveShip: ShipTelemetry = {
     ...params.shipTelemetry,

@@ -48,7 +48,6 @@ export default defineConfig(() => {
         'react-dom',
         'react-dom/client',
         'lucide-react',
-        '@google/genai',
         'recharts',
         'react-markdown',
         'remark-gfm',

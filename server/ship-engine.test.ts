@@ -1,3 +1,4 @@
+import { mockGptOss } from './gpt-oss-test-fixture.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,7 +40,7 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
       assert.equal(propTurn.shipTelemetry.propulsionMode, 'VECTOR_THRUST');
       assert.equal(propTurn.shipTelemetry.reactorOutputMw, 640);
       assert.equal(propTurn.messagesAppended.length, 2);
-      assert.equal(propTurn.messagesAppended[1].role, 'ship');
+      assert.equal(propTurn.messagesAppended[1].role, 'system');
 
       const diagTurn = await processEncryptedShipTurn({
         text: 'diag',
@@ -48,20 +49,19 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
         tunnel: gateway.getPublicState(),
         store,
       });
-      assert.equal(diagTurn.messagesAppended[1].role, 'computer');
+      assert.equal(diagTurn.messagesAppended[1].role, 'system');
       assert.match(diagTurn.messagesAppended[1].content, /VECTOR_THRUST/);
 
       const bridgeTurn = await processEncryptedShipTurn({
+        modelClient: mockGptOss().model,
         text: 'Sprawdź gotowość mostka i systemów pokładowych',
         target: 'bridge',
         vpnSeq: 3,
         tunnel: gateway.getPublicState(),
         store,
-        useGemini: false,
-      });
-      assert.equal(bridgeTurn.messagesAppended.length, 3);
+          });
+      assert.equal(bridgeTurn.messagesAppended.length, 2);
       assert.equal(bridgeTurn.messagesAppended[1].role, 'ship');
-      assert.equal(bridgeTurn.messagesAppended[2].role, 'computer');
       assert.equal(bridgeTurn.computerTelemetry.localAlgorithmMode, 'local-adaptive-no-api');
       assert.equal(bridgeTurn.computerTelemetry.algorithmAnalyzedMessages, 1);
     } finally {

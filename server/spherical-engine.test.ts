@@ -1,3 +1,4 @@
+import { mockGptOss } from './gpt-oss-test-fixture.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -143,17 +144,17 @@ describe('Starship 2809 Spherical Single-Step Calculation & 360° Rendering Engi
       assert.match(codeTurn.messagesAppended[1].content, /evaluateOneStepIdentity/);
 
       // Full Polish prompt combining spherical segment engine + Subagent 2809 mission
+      const { model, calls } = mockGptOss();
       const chatTurn = await processEncryptedShipTurn({
+        modelClient: model,
         text: 'Mam pomysł na silnik: upraszczać obliczenia rendering robiąc z nich odcinki na punkty w sferze w jednym kroku. Użyj statku kosmicznego 2809. Misja dla subagenta 2809.',
         target: 'ship_2809',
         vpnSeq: 3,
         tunnel: gateway.getPublicState(),
         store,
-        useGemini: false,
-      });
-      assert.match(chatTurn.messagesAppended[1].content, /Subagenta 2809|Subagent 2809/i);
-      assert.match(chatTurn.messagesAppended[1].content, /projectToSphere/);
-      assert.match(chatTurn.messagesAppended[1].content, /Silnik Sferyczny/i);
+          });
+      assert.match(JSON.stringify(calls[0].body.messages), /sphericalResult/);
+      assert.equal(chatTurn.messagesAppended[1].content, 'Odpowiedź testowa z transportu Ollama.');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
