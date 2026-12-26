@@ -62,6 +62,7 @@ export function isWorkerRequestOriginAllowed(request: Request, env: ShipWorkerEn
   let parsedOrigin: URL;
   try {
     parsedOrigin = new URL(originHeader);
+    if(parsedOrigin.origin!==originHeader||parsedOrigin.username||parsedOrigin.password)return false;
   } catch {
     return false;
   }
@@ -81,6 +82,8 @@ export function buildWorkerSecurityHeaders(cacheNoStore = false): Record<string,
     'Referrer-Policy': 'no-referrer',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Frame-Options': 'DENY',
+    'Cross-Origin-Opener-Policy': 'same-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     ...(cacheNoStore ? { 'Cache-Control': 'no-store' } : {}),
   };
@@ -102,7 +105,7 @@ export function buildWorkerCorsHeaders(request: Request, env: ShipWorkerEnv, cac
         headers['Access-Control-Allow-Origin'] = parsed.origin;
         headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
         headers['Access-Control-Allow-Headers'] =
-          'Authorization, Content-Type, Mcp-Session-Id, CF-Access-Client-Id, CF-Access-Client-Secret, X-Requested-With';
+          'Authorization, Content-Type, Idempotency-Key, Mcp-Session-Id, Mcp-Protocol-Version, CF-Access-Client-Id, CF-Access-Client-Secret, X-Requested-With';
         headers['Access-Control-Expose-Headers'] = 'Mcp-Session-Id';
       }
     } catch {
@@ -126,11 +129,9 @@ export async function readBoundedRequestText(
   if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     return { ok: false, status: 413, error: `Rozmiar żądania przekracza limit ${Math.round(maxBytes / 1024)} KB.` };
   }
-  const buf = await request.arrayBuffer();
-  if (buf.byteLength > maxBytes) {
-    return { ok: false, status: 413, error: `Rozmiar żądania przekracza limit ${Math.round(maxBytes / 1024)} KB.` };
-  }
-  return { ok: true, text: new TextDecoder().decode(buf) };
+  const reader=request.body?.getReader();if(!reader)return {ok:true,text:''};
+  const decoder=new TextDecoder();let size=0,text='';
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel();return {ok:false,status:413,error:`Rozmiar żądania przekracza limit ${Math.round(maxBytes/1024)} KB.`};}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();return {ok:true,text};}finally{reader.releaseLock();}
 }
 
 export async function verifyWorkerApiAuth(
@@ -149,15 +150,15 @@ export async function verifyWorkerApiAuth(
 
   const expectedToken =
     scope === 'mcp'
-      ? (env.MCP_AUTH_TOKEN || env.BACKEND_AUTH_TOKEN || '').trim()
+      ? (env.MCP_AUTH_TOKEN || '').trim()
       : (env.BACKEND_AUTH_TOKEN || '').trim();
 
-  if (!expectedToken) {
+  if (expectedToken.length < 32) {
     return {
       authorized: false,
       status: 503,
       code: scope === 'mcp' ? 'MCP_AUTH_TOKEN_UNCONFIGURED' : 'BACKEND_AUTH_TOKEN_UNCONFIGURED',
-      error: `Brak skonfigurowanego sekretu ${scope === 'mcp' ? 'MCP_AUTH_TOKEN / BACKEND_AUTH_TOKEN' : 'BACKEND_AUTH_TOKEN'} w Cloudflare Worker Secrets.`,
+      error: `Brak skonfigurowanego sekretu ${scope === 'mcp' ? 'MCP_AUTH_TOKEN' : 'BACKEND_AUTH_TOKEN'} w Cloudflare Worker Secrets.`,
     };
   }
 
@@ -171,8 +172,10 @@ export async function verifyWorkerApiAuth(
     };
   }
 
-  const bearerMatches = await constantTimeSecretEquals(providedBearer, expectedToken);
-  if (!bearerMatches) {
+  const writeToken=(env.MCP_WRITE_TOKEN||'').trim();
+  const writeAllowed=scope==='mcp'&&env.MCP_ALLOW_WRITES==='true'&&writeToken.length>=32&&writeToken!==expectedToken&&writeToken!==(env.BACKEND_AUTH_TOKEN||'').trim();
+  const [bearerMatches,writerMatches]=await Promise.all([constantTimeSecretEquals(providedBearer,expectedToken),writeAllowed?constantTimeSecretEquals(providedBearer,writeToken):Promise.resolve(false)]);
+  if (!bearerMatches&&!writerMatches) {
     return {
       authorized: false,
       status: 403,
@@ -184,6 +187,7 @@ export async function verifyWorkerApiAuth(
   // Enforce Cloudflare Access Service Token pair whenever configured on Worker
   const expectedAccessId = (env.CF_ACCESS_CLIENT_ID || '').trim();
   const expectedAccessSecret = (env.CF_ACCESS_CLIENT_SECRET || '').trim();
+  if(Boolean(expectedAccessId)!==Boolean(expectedAccessSecret))return {authorized:false,status:503,code:'CF_ACCESS_PAIR_INCOMPLETE',error:'Niekompletna konfiguracja Cloudflare Access.'};
   if (expectedAccessId && expectedAccessSecret) {
     const providedId = (request.headers.get('cf-access-client-id') || '').trim();
     const providedSecret = (request.headers.get('cf-access-client-secret') || '').trim();
@@ -205,7 +209,7 @@ export async function verifyWorkerApiAuth(
     authorized: true,
     status: 200,
     code: 'AUTHORIZED',
-    principal: scope === 'mcp' ? 'mcp-authorized-client' : 'ship-2809-backend',
+    principal: scope === 'mcp' ? (writerMatches?'mcp-write-client':'mcp-authorized-client') : 'ship-2809-backend',
   };
 }
 

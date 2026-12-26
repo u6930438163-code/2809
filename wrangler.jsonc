@@ -6,22 +6,25 @@
   "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 1,
+    "head_sampling_rate": 0.1,
+    "redact_query_string": true,
     "logs": {
-      "enabled": true
+      "enabled": true,
+      "invocation_logs": false
     }
   },
-  "assets": {
-    "directory": "./dist",
-    "binding": "ASSETS"
-  },
+  // API-only edge; keep the GUI at the existing Node/AI Studio host.
+  // Do not publish the build assets (which may include user screenshots) by default.
   "vars": {
     "CLOUDFLARE_ACCOUNT_ID": "8b4fc8cc0b4ff64c37b130683d86face",
     "CLOUDFLARE_WORKER_NAME": "ship-2809-edge",
     "GITHUB_REPOSITORY": "u6930438163-code/2809",
-    "GITHUB_BRANCH": "main"
+    "GITHUB_BRANCH": "main",
+    "MCP_ALLOW_WRITES": "false"
   },
   "durable_objects": {
     "bindings": [
@@ -38,20 +41,20 @@
     }
   ],
   "triggers": {
-    "crons": ["*/15 * * * *"]
+    "crons": []
   },
   "d1_databases": [
     {
       "binding": "SHIP_DB",
       "database_name": "ship-2809-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "8137cb2d-8e5e-4aff-a784-b7d60a9b59ff",
       "migrations_dir": "migrations"
     }
   ],
   "kv_namespaces": [
     {
       "binding": "SHIP_KV",
-      "id": "00000000000000000000000000000000"
+      "id": "f7b1d6a01c22419bacfc8e9839beb705"
     }
   ]
   // Paid-plan or billing-gated bindings below remain disabled until user explicitly approves billing:

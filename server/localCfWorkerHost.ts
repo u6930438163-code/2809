@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import worker, { ShipAgentCoordinatorDO } from '../worker/index.ts';
-import { isWorkerRequestOriginAllowed } from '../worker/security.ts';
+import { isWorkerRequestOriginAllowed, verifyWorkerApiAuth } from '../worker/security.ts';
 import type {
   CfD1Database,
   CfD1PreparedStatement,
@@ -463,7 +463,7 @@ export class LocalCfWorkerHost {
       void this.handleHttp(req, res);
     });
 
-    this.server.on('upgrade', (req, socket, head) => {
+    this.server.on('upgrade', async (req, socket, head) => {
       const urlPath = (req.url || '/').split('?')[0];
       if (urlPath !== '/ws') {
         socket.destroy();
@@ -479,6 +479,8 @@ export class LocalCfWorkerHost {
         socket.destroy();
         return;
       }
+      const auth=await verifyWorkerApiAuth(webReq,env,'api');
+      if(!auth.authorized){socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');socket.destroy();return;}
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         void this.attachDoWebSocket(ws);
       });
@@ -511,7 +513,9 @@ export class LocalCfWorkerHost {
       CLOUDFLARE_ACCOUNT_ID: accountId,
       CLOUDFLARE_WORKER_NAME: workerName,
       BACKEND_AUTH_TOKEN: (process.env.BACKEND_AUTH_TOKEN || '').trim(),
-      MCP_AUTH_TOKEN: (process.env.MCP_AUTH_TOKEN || process.env.BACKEND_AUTH_TOKEN || '').trim(),
+      MCP_AUTH_TOKEN: (process.env.MCP_AUTH_TOKEN || '').trim(),
+      MCP_ALLOW_WRITES: (process.env.MCP_ALLOW_WRITES || 'false').trim(),
+      MCP_WRITE_TOKEN: (process.env.MCP_WRITE_TOKEN || '').trim(),
       CF_ACCESS_CLIENT_ID: (process.env.CF_ACCESS_CLIENT_ID || '').trim(),
       CF_ACCESS_CLIENT_SECRET: (process.env.CF_ACCESS_CLIENT_SECRET || '').trim(),
       CF_AI_GATEWAY_URL: (process.env.CF_AI_GATEWAY_URL || '').trim(),

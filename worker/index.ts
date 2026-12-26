@@ -1,3 +1,4 @@
+import { forwardOriginApi, isOriginApiPath } from './originApi';
 import { ShipAgentCoordinatorDO } from './durableObject';
 import { executeMcpTool, handleMcpStreamableHttpRequest } from './mcpServer';
 import {
@@ -19,9 +20,9 @@ import type {
 
 export { ShipAgentCoordinatorDO };
 
-async function checkDoRateLimit(env: ShipWorkerEnv, clientKey: string): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+async function checkDoRateLimit(env: ShipWorkerEnv, clientKey: string): Promise<{ allowed: boolean; retryAfterSeconds: number; unavailable?:boolean }> {
   if (!env.SHIP_AGENT_DO) {
-    return { allowed: true, retryAfterSeconds: 0 };
+    return { allowed: false, retryAfterSeconds: 1, unavailable:true };
   }
   try {
     const id = env.SHIP_AGENT_DO.idFromName('ship-2809-primary');
@@ -31,13 +32,14 @@ async function checkDoRateLimit(env: ShipWorkerEnv, clientKey: string): Promise<
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: clientKey, windowMs: 60_000, maxRequests: 120 }),
     });
+    if(!res.ok)return {allowed:false,retryAfterSeconds:1,unavailable:true};
     const data = (await res.json()) as { allowed?: boolean; retryAfterSeconds?: number };
     return {
-      allowed: data.allowed !== false,
+      allowed: data.allowed === true,
       retryAfterSeconds: Number(data.retryAfterSeconds || 0),
     };
   } catch {
-    return { allowed: true, retryAfterSeconds: 0 };
+    return { allowed: false, retryAfterSeconds: 1, unavailable:true };
   }
 }
 
@@ -53,16 +55,25 @@ export default {
       );
     }
 
+    if (isOriginApiPath(url.pathname)) {
+      if(request.method==='OPTIONS')return forwardOriginApi(request,env);
+      const auth=await verifyWorkerApiAuth(request,env,'mcp');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
+      const rate=await checkDoRateLimit(env,`origin:${request.headers.get('cf-connecting-ip')||'edge'}`);
+      if(!rate.allowed)return Response.json({ok:false,code:rate.unavailable?'RATE_LIMIT_UNAVAILABLE':'RATE_LIMITED'},{status:rate.unavailable?503:429,headers:{...corsHeaders,'Retry-After':String(Math.max(1,rate.retryAfterSeconds))}});
+      return forwardOriginApi(request,env);
+    }
+
     // 1. MCP Streamable HTTP endpoint (protected by DO rate limiting as well)
     if (url.pathname === '/mcp') {
       if (request.method !== 'OPTIONS') {
+        const auth=await verifyWorkerApiAuth(request,env,'mcp');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
         const clientIp = request.headers.get('cf-connecting-ip') || 'edge-mcp';
         const rate = await checkDoRateLimit(env, `mcp:${clientIp}`);
         if (!rate.allowed) {
           return Response.json(
             { ok: false, code: 'RATE_LIMITED', error: 'Przekroczono limit żądań MCP.' },
             {
-              status: 429,
+              status: rate.unavailable?503:429,
               headers: { ...corsHeaders, 'Retry-After': String(Math.max(1, rate.retryAfterSeconds)) },
             }
           );
@@ -73,6 +84,7 @@ export default {
 
     // 2. WebSocket endpoint routed via Durable Object (ShipAgentCoordinatorDO)
     if (url.pathname === '/ws') {
+      const auth=await verifyWorkerApiAuth(request,env,'api');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
       if (!isWorkerRequestOriginAllowed(request, env)) {
         return Response.json(
           { ok: false, code: 'CORS_ORIGIN_DENIED', error: 'Niedozwolony Origin dla WebSocket.' },
@@ -130,7 +142,7 @@ export default {
         return Response.json(
           { ok: false, code: 'RATE_LIMITED', error: 'Przekroczono limit żądań do Cloudflare Worker.' },
           {
-            status: 429,
+            status: rate.unavailable?503:429,
             headers: { ...corsHeaders, 'Retry-After': String(Math.max(1, rate.retryAfterSeconds)) },
           }
         );

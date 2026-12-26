@@ -35,17 +35,17 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: 8b4fc8cc0b4ff64c37b130683d86face
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
 
       - name: Setup Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -60,8 +60,10 @@ jobs:
 
       - name: Check Cloudflare Deployment Secret
         id: cf_check
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -n "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -73,10 +75,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          if [ -n "${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}" ]; then
-            npx wrangler d1 migrations apply ship-2809-db --remote
-          fi
-          npx wrangler deploy
+          npx --yes wrangler@4.177.0 d1 migrations apply ship-2809-db --remote
+          npx --yes wrangler@4.177.0 deploy
 
       - name: Rollback Independent Worker (ship-2809-edge)
         if: steps.cf_check.outputs.configured == 'true' && github.event_name == 'workflow_dispatch' && inputs.action == 'rollback'
@@ -84,7 +84,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -n "${{ inputs.rollback_version }}" ]; then
-            npx wrangler rollback "${{ inputs.rollback_version }}" --yes
+            npx --yes wrangler@4.177.0 rollback "${{ inputs.rollback_version }}" --yes
           else
-            npx wrangler rollback --yes
+            npx --yes wrangler@4.177.0 rollback --yes
           fi

@@ -153,7 +153,7 @@ export function validateConfiguredRemoteUrl(
     return { ok: false, reason: 'Nieprawidłowy format adresu URL.' };
   }
 
-  if (parsed.username || parsed.password) {
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     return { ok: false, reason: 'URL nie może zawierać poświadczeń.' };
   }
 
@@ -163,7 +163,7 @@ export function validateConfiguredRemoteUrl(
     return { ok: true, url: parsed };
   }
 
-  if (parsed.protocol !== 'https:') {
+  if (parsed.protocol !== 'https:' || (parsed.port&&parsed.port!=='443')) {
     return { ok: false, reason: 'Wymagany szyfrowany protokół HTTPS.' };
   }
 
@@ -205,18 +205,16 @@ export class ShipCloudflareBridge {
   private readonly ephemeralMcpToken = crypto.randomBytes(32).toString('base64url');
   private lastReport: CloudflareLiveReport | null = null;
 
-  public getRuntimeBackendToken(): { token: string; ephemeral: boolean } {
-    const envTok = readNormalizedEnv('BACKEND_AUTH_TOKEN');
+  public getRuntimeBackendToken(local=false): { token: string; ephemeral: boolean } {
+    const envTok = (!local ? readNormalizedEnv('CF_EDGE_BACKEND_TOKEN') : '') || readNormalizedEnv('BACKEND_AUTH_TOKEN');
     return envTok
       ? { token: envTok, ephemeral: false }
       : { token: this.ephemeralBackendToken, ephemeral: true };
   }
 
-  public getRuntimeMcpToken(): { token: string; ephemeral: boolean } {
-    const envTok = readNormalizedEnv('MCP_AUTH_TOKEN');
+  public getRuntimeMcpToken(local=false): { token: string; ephemeral: boolean } {
+    const envTok = (!local ? readNormalizedEnv('CF_EDGE_MCP_TOKEN') : '') || readNormalizedEnv('MCP_AUTH_TOKEN');
     if (envTok) return { token: envTok, ephemeral: false };
-    const backendTok = readNormalizedEnv('BACKEND_AUTH_TOKEN');
-    if (backendTok) return { token: backendTok, ephemeral: false };
     return { token: this.ephemeralMcpToken, ephemeral: true };
   }
 
@@ -245,8 +243,8 @@ export class ShipCloudflareBridge {
         CLOUDFLARE_TUNNEL_TOKEN: Boolean(readNormalizedEnv('CLOUDFLARE_TUNNEL_TOKEN')),
         CF_ACCESS_CLIENT_ID: Boolean(readNormalizedEnv('CF_ACCESS_CLIENT_ID')),
         CF_ACCESS_CLIENT_SECRET: Boolean(readNormalizedEnv('CF_ACCESS_CLIENT_SECRET')),
-        MCP_AUTH_TOKEN: Boolean(readNormalizedEnv('MCP_AUTH_TOKEN')),
-        BACKEND_AUTH_TOKEN: Boolean(readNormalizedEnv('BACKEND_AUTH_TOKEN')),
+        MCP_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_MCP_TOKEN')||readNormalizedEnv('MCP_AUTH_TOKEN')),
+        BACKEND_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_BACKEND_TOKEN')||readNormalizedEnv('BACKEND_AUTH_TOKEN')),
         GITHUB_TOKEN: Boolean(readNormalizedEnv('GITHUB_TOKEN')),
       },
       ephemeralAppTokenFingerprints: {
@@ -900,7 +898,7 @@ export class ShipCloudflareBridge {
 
         if (initialMetrics.mcpEndpoint) {
           try {
-            const mcpTok = this.getRuntimeMcpToken();
+            const mcpTok = this.getRuntimeMcpToken(true);
             const lHeaders = this.buildAccessHeaders({
               'Content-Type': 'application/json',
               Authorization: `Bearer ${mcpTok.token}`,
@@ -991,6 +989,7 @@ export class ShipCloudflareBridge {
     const summary = this.getEnvSummary();
     const localMcpEndpoint = getActiveLocalCfHost()?.getMetrics().mcpEndpoint ?? null;
     const usingLocalVmFallback = Boolean(!options?.mcpUrlOverride && !summary.mcpServerUrl && options?.allowLocalVmFallback !== false && localMcpEndpoint);
+    if(options?.mcpUrlOverride&&options.mcpUrlOverride!==summary.mcpServerUrl&&options.mcpUrlOverride!==localMcpEndpoint)return {ok:false,status:403,data:null,error:'MCP URL override must match a verified configured endpoint'};
     const targetRaw = options?.mcpUrlOverride || summary.mcpServerUrl || (usingLocalVmFallback ? localMcpEndpoint : '') || '';
     const valid = validateConfiguredRemoteUrl(targetRaw, {
       allowLocalDevLoopback: Boolean(options?.allowLocalDevLoopback || usingLocalVmFallback),
@@ -1000,7 +999,7 @@ export class ShipCloudflareBridge {
     }
 
     const reqFetch = options?.fetchImpl ?? fetch;
-    const mcpTok = this.getRuntimeMcpToken();
+    const mcpTok = this.getRuntimeMcpToken(usingLocalVmFallback||['127.0.0.1','localhost'].includes(valid.url.hostname));
     try {
       const res = await reqFetch(valid.url.toString(), {
         method: 'POST',

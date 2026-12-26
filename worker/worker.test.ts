@@ -164,8 +164,8 @@ function makeTestEnv(overrides?: Partial<ShipWorkerEnv>): ShipWorkerEnv {
   const env: ShipWorkerEnv = {
     CLOUDFLARE_ACCOUNT_ID: '8b4fc8cc0b4ff64c37b130683d86face',
     CLOUDFLARE_WORKER_NAME: 'ship-2809-edge',
-    BACKEND_AUTH_TOKEN: 'test-backend-token-secret-2809',
-    MCP_AUTH_TOKEN: 'test-mcp-token-secret-2809',
+    BACKEND_AUTH_TOKEN: 'test-backend-token-secret-2809-00000000',
+    MCP_AUTH_TOKEN: 'test-mcp-token-secret-2809-00000000',
     SHIP_KV: createInMemoryKv(),
     SHIP_DB: createInMemoryD1(),
     ...overrides,
@@ -265,12 +265,14 @@ test('Worker SSRF guard blocks non-HTTPS and private AI Gateway URLs', async () 
 
 test('MCP Streamable HTTP full JSON-RPC lifecycle (initialize -> tools/list -> memory write/read -> job enqueue -> DELETE)', async () => {
   const env = makeTestEnv({
+    MCP_ALLOW_WRITES:'true',
+    MCP_WRITE_TOKEN:'test-mcp-write-secret-2809-00000000',
     CF_ACCESS_CLIENT_ID: 'access-id-2809',
     CF_ACCESS_CLIENT_SECRET: 'access-sec-2809',
   });
   const baseHeaders = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${env.MCP_AUTH_TOKEN}`,
+    Authorization: `Bearer ${env.MCP_WRITE_TOKEN}`,
     'CF-Access-Client-Id': 'access-id-2809',
     'CF-Access-Client-Secret': 'access-sec-2809',
   };
@@ -432,4 +434,15 @@ test('Worker enforces strict JSON Content-Type (415), bounded payload sizes (413
     dummyCtx
   );
   assert.equal(portRes.status, 400);
+});
+
+test('edge read token cannot write, partial Access configuration and missing rate limiter fail closed',async()=>{
+  const env=makeTestEnv({MCP_ALLOW_WRITES:'false'});const url='https://ship-2809-edge.workers.dev/mcp';const headers={Authorization:`Bearer ${env.MCP_AUTH_TOKEN}`,'Content-Type':'application/json'};
+  const list=await worker.fetch(new Request(url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),env,dummyCtx);
+  assert.ok(!(await list.json() as any).result.tools.some((x:any)=>x.name==='ship_memory_write'));
+  const write=await worker.fetch(new Request(url,{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'ship_memory_write',arguments:{key:'forbidden',value:1}}})}),env,dummyCtx);
+  assert.equal((await write.json() as any).error.code,-32602);
+  const broken=makeTestEnv({CF_ACCESS_CLIENT_ID:'partial'});assert.equal((await worker.fetch(new Request(url,{method:'POST',headers,body:'{}'}),broken,dummyCtx)).status,503);
+  const noDo={...env,SHIP_AGENT_DO:undefined};assert.equal((await worker.fetch(new Request(url,{method:'POST',headers,body:'{}'}),noDo,dummyCtx)).status,503);
+  assert.equal((await worker.fetch(new Request('https://ship-2809-edge.workers.dev/ws'),env,dummyCtx)).status,401);
 });

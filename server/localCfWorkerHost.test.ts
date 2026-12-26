@@ -82,8 +82,10 @@ test('LocalCfWorkerHost executes real Worker REST, MCP Streamable HTTP, Cron, We
   const dir = makeTempDir('ship2809-cf-host-');
   const prevBackend = process.env.BACKEND_AUTH_TOKEN;
   const prevMcp = process.env.MCP_AUTH_TOKEN;
-  process.env.BACKEND_AUTH_TOKEN = 'vm-local-backend-secret-2809';
-  process.env.MCP_AUTH_TOKEN = 'vm-local-mcp-secret-2809';
+  const prevWrite=process.env.MCP_WRITE_TOKEN;const prevAllow=process.env.MCP_ALLOW_WRITES;
+  process.env.MCP_WRITE_TOKEN='vm-local-mcp-write-secret-2809-00000000';process.env.MCP_ALLOW_WRITES='true';
+  process.env.BACKEND_AUTH_TOKEN = 'vm-local-backend-secret-2809-00000000';
+  process.env.MCP_AUTH_TOKEN = 'vm-local-mcp-secret-2809-00000000';
 
   const host = new LocalCfWorkerHost({ workspaceRoot: dir, port: 0 });
   // Copy migration into temp workspace so SqliteD1Database finds migrations/0001_init.sql
@@ -121,7 +123,7 @@ test('LocalCfWorkerHost executes real Worker REST, MCP Streamable HTTP, Cron, We
     // 3. Authenticated MCP lifecycle (initialize -> tools/list -> tools/call ship_memory_write & ship_memory_read)
     const mcpHeaders = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.MCP_AUTH_TOKEN}`,
+      Authorization: `Bearer ${process.env.MCP_WRITE_TOKEN}`,
     };
     const initRes = await fetch(`${started.url}/mcp`, {
       method: 'POST',
@@ -160,7 +162,7 @@ test('LocalCfWorkerHost executes real Worker REST, MCP Streamable HTTP, Cron, We
 
     // 4. Real WebSocket /ws via Durable Object adapter
     const wsWelcome = await new Promise<string>((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${started.port}/ws`);
+      const ws = new WebSocket(`ws://127.0.0.1:${started.port}/ws`,{headers:{Authorization:`Bearer ${process.env.BACKEND_AUTH_TOKEN}`}});
       const timer = setTimeout(() => {
         ws.terminate();
         reject(new Error('WS timeout'));
@@ -189,6 +191,8 @@ test('LocalCfWorkerHost executes real Worker REST, MCP Streamable HTTP, Cron, We
     await hostWithMigration.close();
     if (prevBackend === undefined) delete process.env.BACKEND_AUTH_TOKEN;
     else process.env.BACKEND_AUTH_TOKEN = prevBackend;
+    if(prevWrite===undefined)delete process.env.MCP_WRITE_TOKEN;else process.env.MCP_WRITE_TOKEN=prevWrite;
+    if(prevAllow===undefined)delete process.env.MCP_ALLOW_WRITES;else process.env.MCP_ALLOW_WRITES=prevAllow;
     if (prevMcp === undefined) delete process.env.MCP_AUTH_TOKEN;
     else process.env.MCP_AUTH_TOKEN = prevMcp;
     fs.rmSync(dir, { recursive: true, force: true });

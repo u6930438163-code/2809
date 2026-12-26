@@ -106,6 +106,13 @@ export interface ShipWorkerEnv {
   CLOUDFLARE_WORKER_NAME?: string;
   BACKEND_AUTH_TOKEN?: string;
   MCP_AUTH_TOKEN?: string;
+  MCP_ALLOW_WRITES?: string;
+  MCP_WRITE_TOKEN?: string;
+  ORIGIN_2809_URL?: string;
+  ORIGIN_2809_ALLOWED_HOST?: string;
+  ORIGIN_2809_TOKEN?: string;
+  CF_ORIGIN_ACCESS_CLIENT_ID?: string;
+  CF_ORIGIN_ACCESS_CLIENT_SECRET?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   CF_AI_GATEWAY_URL?: string;

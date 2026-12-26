@@ -2,10 +2,10 @@ openapi: 3.1.0
 info:
   title: 2809 authenticated collaboration API
   version: 1.0.0
-  description: Read-only tools and bounded SI question forwarding. Use the existing authorized 2809 host. Replace the example origin before use.
+  description: Read-only tools and bounded SI question forwarding. Use the existing authorized 2809 host. Configure the authorized 2809 origin and edge bearer secret before use.
 servers:
-  - url: https://your-verified-2809-host.example.invalid
-    description: Placeholder only; use the actual operator-provided HTTPS origin.
+  - url: https://ship-2809-edge.bastilla-u6930438163.workers.dev
+    description: Verified Cloudflare gateway; requires the operator-configured origin and edge bearer secret.
 security:
   - bearerAuth: []
 paths:

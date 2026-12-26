@@ -405,10 +405,14 @@ export async function executeMcpTool(
   return { isError: true, data: { error: `Nieznane narzędzie MCP: ${name}` } };
 }
 
+const WRITE_TOOLS=new Set(['ship_memory_write','ship_kv_set','ship_file_write','ship_job_enqueue']);
+function toolsForRole(writeAllowed:boolean){return SHIP_MCP_TOOLS.filter(t=>writeAllowed||!WRITE_TOOLS.has(t.name));}
+
 async function handleRpcCall(
   req: JsonRpcRequest,
   env: ShipWorkerEnv,
-  sessionId: string
+  sessionId: string,
+  writeAllowed: boolean
 ): Promise<JsonRpcResponse | null> {
   const id = req.id ?? null;
   const method = req.method || '';
@@ -465,7 +469,7 @@ async function handleRpcCall(
     return {
       jsonrpc: '2.0',
       id,
-      result: { tools: SHIP_MCP_TOOLS },
+      result: { tools: toolsForRole(writeAllowed) },
     };
   }
 
@@ -483,6 +487,7 @@ async function handleRpcCall(
         error: { code: -32602, message: 'Missing tool name in tools/call' },
       };
     }
+    if(!toolsForRole(writeAllowed).some(tool=>tool.name===toolName))return {jsonrpc:'2.0',id,error:{code:-32602,message:'Tool unavailable or write permission denied'}};
     const exec = await executeMcpTool(toolName, args, env);
     await recordMcpAudit(env, {
       sessionId,
@@ -531,6 +536,7 @@ export async function handleMcpStreamableHttpRequest(
     );
   }
 
+  const writeAllowed=auth.principal==='mcp-write-client';
   const rawSessionHeader = (request.headers.get('mcp-session-id') || '').trim();
   const sessionId = /^[a-zA-Z0-9._-]{8,96}$/.test(rawSessionHeader)
     ? rawSessionHeader
@@ -558,7 +564,7 @@ export async function handleMcpStreamableHttpRequest(
             params: {
               sessionId,
               protocolVersion: MCP_PROTOCOL_VERSION,
-              toolsCount: SHIP_MCP_TOOLS.length,
+              toolsCount: toolsForRole(writeAllowed).length,
               ts: new Date().toISOString(),
             },
           });
@@ -583,7 +589,7 @@ export async function handleMcpStreamableHttpRequest(
         transport: 'streamable-http',
         protocolVersion: MCP_PROTOCOL_VERSION,
         sessionId,
-        toolsCount: SHIP_MCP_TOOLS.length,
+        toolsCount: toolsForRole(writeAllowed).length,
       },
       { status: 200, headers: { ...corsHeaders, 'Mcp-Session-Id': sessionId } }
     );
@@ -650,7 +656,7 @@ export async function handleMcpStreamableHttpRequest(
     const responses: JsonRpcResponse[] = [];
     for (const item of parsedBody) {
       if (item && typeof item === 'object') {
-        const res = await handleRpcCall(item as JsonRpcRequest, env, sessionId);
+        const res = await handleRpcCall(item as JsonRpcRequest, env, sessionId,writeAllowed);
         if (res) responses.push(res);
       }
     }
@@ -671,7 +677,7 @@ export async function handleMcpStreamableHttpRequest(
     );
   }
 
-  const single = await handleRpcCall(parsedBody as JsonRpcRequest, env, sessionId);
+  const single = await handleRpcCall(parsedBody as JsonRpcRequest, env, sessionId,writeAllowed);
   if (!single) {
     return new Response(null, { status: 202, headers: responseHeaders });
   }

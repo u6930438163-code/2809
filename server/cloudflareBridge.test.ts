@@ -69,15 +69,16 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
   process.env.CLOUDFLARE_API_TOKEN = 'cf-verified-mock-token';
   process.env.CLOUDFLARE_WORKER_URL = 'https://ship-2809-edge.workers.dev';
   process.env.MCP_SERVER_URL = 'https://ship-2809-edge.workers.dev/mcp';
-  process.env.BACKEND_AUTH_TOKEN = 'backend-secret-2809';
-  process.env.MCP_AUTH_TOKEN = 'mcp-secret-2809';
+  process.env.BACKEND_AUTH_TOKEN = 'backend-secret-2809-0000000000000000';
+  process.env.MCP_AUTH_TOKEN = 'mcp-secret-2809-000000000000000000000';
   process.env.GITHUB_TOKEN = 'ghp_verifiedMockToken2809';
 
   const workerEnv: ShipWorkerEnv = {
     CLOUDFLARE_ACCOUNT_ID: DEFAULT_CLOUDFLARE_ACCOUNT_ID,
     CLOUDFLARE_WORKER_NAME: 'ship-2809-edge',
-    BACKEND_AUTH_TOKEN: 'backend-secret-2809',
-    MCP_AUTH_TOKEN: 'mcp-secret-2809',
+    BACKEND_AUTH_TOKEN: 'backend-secret-2809-0000000000000000',
+    MCP_AUTH_TOKEN: 'mcp-secret-2809-000000000000000000000',
+    SHIP_AGENT_DO:{idFromName:()=>({toString:()=> 'fixture'}),get:()=>({fetch:async()=>Response.json({allowed:true,retryAfterSeconds:0})})},
     SHIP_KV: {
       get: async () => null,
       put: async () => {},
@@ -126,7 +127,7 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
     const report = await bridge.probeEcosystem({ fetchImpl: customFetch });
     assert.equal(report.tokenVerified, true);
     assert.equal(report.mcpHandshakeOk, true);
-    assert.ok(report.mcpToolsCount >= 9);
+    assert.equal(report.mcpToolsCount, 5);
     assert.equal(report.components.find((c) => c.id === 'worker')?.status, 'CONNECTED');
     assert.equal(report.components.find((c) => c.id === 'mcp')?.status, 'CONNECTED');
     assert.equal(report.components.find((c) => c.id === 'github_sync')?.status, 'CONNECTED');
