@@ -319,16 +319,26 @@ export function buildMitekContextBlock(req: MitekConversationRequest): string {
   ].join('\n');
 }
 
+export function isMatchingGptOssModel(name?: string | null): boolean {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  return trimmed === MITEK_LLM_MODEL || trimmed === `${MITEK_LLM_MODEL}:latest`;
+}
+
 export function stripLeakedContextBlock(text: string): string {
   return text
     .replace(/\[KONTEKST BASTILLA MITEK\][\s\S]*?\[\/KONTEKST BASTILLA MITEK\]\s*/gi, '')
     .replace(/^\[KONTEKST BASTILLA MITEK\]\s*/i, '')
+    .replace(/<think>[\s\S]*?<\/think>\s*/gi, '')
+    .replace(/<\|channel\|>analysis<\|message\|>[\s\S]*?(?=<\|(?:end|start|channel|return)\|>|$)/gi, '')
+    .replace(/<\|channel\|>(?:final|commentary)(?:\s+[^<|]*)?<\|message\|>/gi, '')
+    .replace(/<\|(?:start|end|return|channel|message|constrain|call|assistant|user|system|thought)[^|>]*\|>/gi, '')
     .trim();
 }
 
 function buildOllamaMessages(req: MitekConversationRequest, systemInstruction: string): OllamaChatMessage[] {
   const recent = req.history
-    .filter((m) => !m.id.startsWith('init-'))
+    .filter((m) => m.target === req.target && !m.id.startsWith('init-'))
     .slice(-18);
 
   const msgs: OllamaChatMessage[] = [{ role: 'system', content: systemInstruction }];
@@ -430,7 +440,7 @@ export class MitekLlmService {
       const data = (await response.json()) as { models?: Array<{ name?: string; model?: string }> };
       const hasModel =
         Array.isArray(data.models) &&
-        data.models.some((m) => m.name === MITEK_LLM_MODEL || m.model === MITEK_LLM_MODEL);
+        data.models.some((m) => isMatchingGptOssModel(m.name) || isMatchingGptOssModel(m.model));
 
       if (!hasModel) {
         this.status = 'MISSING_MODEL';
@@ -460,15 +470,24 @@ export class MitekLlmService {
         });
         if (!res.ok) {
           const textBody = await res.text().catch(() => '');
+          let detail = textBody.slice(0, 180);
+          try {
+            const parsed = JSON.parse(textBody) as { error?: unknown };
+            if (typeof parsed.error === 'string' && parsed.error.trim()) {
+              detail = parsed.error.trim().slice(0, 200);
+            }
+          } catch {
+            // keep plain text detail
+          }
           if (res.status === 404) {
             throw new MitekLlmError(
-              `Nie znaleziono lokalnego modelu ${MITEK_LLM_MODEL}. Uruchom: ollama pull ${MITEK_LLM_MODEL}.`,
+              `Nie znaleziono lokalnego modelu ${MITEK_LLM_MODEL}. Uruchom: ollama pull ${MITEK_LLM_MODEL}. Szczegół: ${detail}`,
               404,
               'GPT_OSS_MODEL_MISSING'
             );
           }
           const err = new MitekLlmError(
-            `Ollama HTTP ${res.status}: ${textBody.slice(0, 180)}`,
+            `Ollama HTTP ${res.status}: ${detail}`,
             res.status >= 400 ? res.status : 503,
             res.status >= 500 ? 'GPT_OSS_OFFLINE' : 'GPT_OSS_UPSTREAM'
           );
@@ -639,9 +658,34 @@ export class MitekLlmService {
         }
       }
 
+      // Jeśli po wykonaniu narzędzi odpowiedź tekstowa jest pusta (lub osiągnięto limit rund z wywołaniami narzędzi),
+      // wykonaj jedną czystą rundę syntezy bez narzędzi, aby GPT-OSS 20B sformułował finalną odpowiedź tekstową.
+      const interimReply =
+        lastRes && lastRes.message?.role === 'assistant' && typeof lastRes.message.content === 'string'
+          ? stripLeakedContextBlock(lastRes.message.content)
+          : '';
+      if (toolTraces.length > 0 && !interimReply) {
+        messages.push({
+          role: 'user',
+          content:
+            'Na podstawie powyższych wyników wywołanych narzędzi napisz teraz pełną, zwięzłą odpowiedź końcową po polsku bez dalszego wywoływania narzędzi.',
+        });
+        lastRes = await this.callChatWithRetry(client, {
+          model: MITEK_LLM_MODEL,
+          messages,
+          stream: false,
+          think: 'low',
+          options: {
+            num_ctx: CONTEXT_TOKENS,
+            num_predict: MAX_OUTPUT_TOKENS,
+          },
+          keep_alive: '5m',
+        });
+      }
+
       if (
         !lastRes ||
-        lastRes.model !== MITEK_LLM_MODEL ||
+        !isMatchingGptOssModel(lastRes.model) ||
         lastRes.done !== true ||
         lastRes.message?.role !== 'assistant' ||
         typeof lastRes.message.content !== 'string'

@@ -888,7 +888,11 @@ export class BastillaMitekEngine {
       { re: /\b(?:sprawdz|test\w*)\b.*\bouroboros\b/i, kind: 'ouroboros_check', label: 'Ouroboros 360°' },
       { re: /\b(?:sprawdz|test\w*)\b.*\b(?:msr|rytmik\w*)\b/i, kind: 'msr_check', label: 'Rytmika MSR' },
       { re: /\b(?:sprawdz|status|synchroniz\w*)\b.*\bgithub\b/i, kind: 'github_sync_check', label: 'Kontrola GitHub' },
-      { re: /\b(?:diagnostyk\w*|status\s+systemu|stan\s+systemu)\b/i, kind: 'diagnostics_snapshot', label: 'Diagnostyka Bastilla Mitek' },
+      {
+        re: /^(?:diagnostyk\w*|status\s+systemu|stan\s+systemu)$|\b(?:uruchom|wykonaj|pokaz|sprawdz)\b.*\b(?:diagnostyk\w*|status\s+systemu|stan\s+systemu)\b/i,
+        kind: 'diagnostics_snapshot',
+        label: 'Diagnostyka Bastilla Mitek',
+      },
     ];
     const isRichGitHubToolQuery =
       Boolean(input.llmResponder) &&
@@ -936,7 +940,7 @@ export class BastillaMitekEngine {
       }
     }
 
-    // 4. Swobodna rozmowa przez Gemini 3.5 Flash Lite (gdy aktywny llmResponder)
+    // 4. Swobodna rozmowa przez GPT-OSS 20B (gpt-oss:20b · Ollama, gdy aktywny llmResponder)
     if (input.llmResponder) {
       const llmRes = await input.llmResponder();
       this.logAudit(

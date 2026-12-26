@@ -214,4 +214,98 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
     );
     assert.equal(svc.getChatModelTelemetry().status, 'MISSING_MODEL');
   });
+
+  it('isolates per-channel history, strips <think>/Harmony tokens, and synthesizes reply if post-tool content is empty', async () => {
+    const captured: OllamaChatRequest[] = [];
+    let round = 0;
+    const svc = new MitekLlmService();
+
+    const res = await svc.generateReply({
+      ...makeBaseReq('Co słychać na statku?'),
+      target: 'ship_2809',
+      history: [
+        {
+          id: 'other-chan-1',
+          target: 'chan_8ball',
+          role: 'user',
+          senderName: 'Ty',
+          content: 'Sekret z kanału 8Ball',
+          ts: new Date().toISOString(),
+          vpnSeq: 1,
+          tunnelId: 't1',
+          engine: 'vpn-e2e',
+        },
+        {
+          id: 'same-chan-1',
+          target: 'ship_2809',
+          role: 'user',
+          senderName: 'Ty',
+          content: 'Wiadomość z głównego kanału',
+          ts: new Date().toISOString(),
+          vpnSeq: 2,
+          tunnelId: 't1',
+          engine: 'vpn-e2e',
+        },
+      ],
+      tools: [
+        {
+          type: 'function',
+          name: 'ship_status',
+          description: 'Zwraca stan statku',
+          parameters: { type: 'object', properties: {} },
+        },
+      ],
+      executeTool: async () => ({ ok: true, reactorMw: 480 }),
+      clientOverride: {
+        chat: async (params) => {
+          round += 1;
+          captured.push(params);
+          if (round === 1) {
+            return {
+              model: 'gpt-oss:20b:latest',
+              done: true,
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ type: 'function', function: { name: 'ship_status', arguments: {} } }],
+              },
+            };
+          }
+          if (round === 2) {
+            // Symulacja znanej sytuacji w Ollama: pusta treść po rundzie narzędzia
+            return {
+              model: 'gpt-oss:20b',
+              done: true,
+              message: { role: 'assistant', content: '' },
+            };
+          }
+          return {
+            model: 'gpt-oss:20b:latest',
+            done: true,
+            message: {
+              role: 'assistant',
+              content: '<think>wewnętrzne rozważania</think><|channel|>final<|message|>Reaktor działa na 480 MW.',
+            },
+          };
+        },
+      },
+    });
+
+    assert.equal(round, 3);
+    assert.equal(res.reply, 'Reaktor działa na 480 MW.');
+    assert.deepEqual(res.toolsInvoked, ['ship_status']);
+    // Kanał chan_8ball nie powinien wyciec do historii ship_2809
+    assert.equal(
+      captured[0].messages.some((m) => m.content.includes('Sekret z kanału 8Ball')),
+      false
+    );
+    assert.equal(
+      captured[0].messages.some((m) => m.content.includes('Wiadomość z głównego kanału')),
+      true
+    );
+    // Runda syntezy musi być bez narzędzi i z think=low
+    assert.equal(captured[2].tools, undefined);
+    assert.equal(captured[2].think, 'low');
+  });
 });
+

@@ -71,6 +71,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
     const resizeRafRef = useRef<number | null>(null);
     const queuedFilesRef = useRef<QueuedAttachment[]>([]);
     const dragDepthRef = useRef(0);
+    const submittingRef = useRef(false);
 
     queuedFilesRef.current = queuedFiles;
 
@@ -192,8 +193,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
       async (rawText: string, clearDraft: boolean, includeQueuedFiles: boolean) => {
         const trimmed = rawText.trim();
         const stagedItems = includeQueuedFiles ? queuedFilesRef.current : [];
-        if ((!trimmed && stagedItems.length === 0) || sending || !isConnected) return;
+        if ((!trimmed && stagedItems.length === 0) || sending || submittingRef.current || !isConnected) return;
 
+        submittingRef.current = true;
         setSendError('');
         const filesToUpload = stagedItems.map((item) => item.file);
 
@@ -228,6 +230,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
           }
           setSendError(err instanceof Error ? err.message : 'Błąd transmisji w tunelu VPN E2E.');
         } finally {
+          submittingRef.current = false;
           setUploadProgress(null);
           requestAnimationFrame(() => textareaRef.current?.focus());
         }
