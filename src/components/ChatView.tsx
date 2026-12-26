@@ -75,19 +75,20 @@ function getModelBadge(model?: ChatModelTelemetry): {
   toneClass: string;
 } {
   const status = model?.status ?? 'UNVERIFIED';
+  const providerLabel = model?.provider==='gemini' ? `${model.modelId} · Gemini` : 'GPT-OSS 20B · vLLM';
   switch (status) {
     case 'READY':
-      return { label: 'GPT-OSS 20B · vLLM READY', toneClass: 'text-emerald-400' };
+      return { label: `${providerLabel} READY`, toneClass: 'text-emerald-400' };
     case 'GENERATING':
-      return { label: 'GPT-OSS 20B · vLLM GENERATING', toneClass: 'text-cyan-300' };
+      return { label: `${providerLabel} GENERATING`, toneClass: 'text-cyan-300' };
     case 'MISSING_MODEL':
-      return { label: 'GPT-OSS 20B · vLLM BRAK MODELU', toneClass: 'text-amber-300' };
+      return { label: `${providerLabel} BRAK MODELU`, toneClass: 'text-amber-300' };
     case 'OFFLINE':
-      return { label: 'GPT-OSS 20B · vLLM OFFLINE', toneClass: 'text-rose-400' };
+      return { label: `${providerLabel} OFFLINE`, toneClass: 'text-rose-400' };
     case 'ERROR':
-      return { label: 'GPT-OSS 20B · vLLM BŁĄD', toneClass: 'text-rose-400' };
+      return { label: `${providerLabel} BŁĄD`, toneClass: 'text-rose-400' };
     default:
-      return { label: 'GPT-OSS 20B · vLLM SPRAWDZANIE', toneClass: 'text-slate-400' };
+      return { label: `${providerLabel} SPRAWDZANIE`, toneClass: 'text-slate-400' };
   }
 }
 
@@ -222,7 +223,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             <span
               className={`hidden md:inline text-xs font-mono truncate ${modelBadge.toneClass}`}
-              title={chatModel?.lastError || 'Model GPT-OSS 20B (openai/gpt-oss-20b) w vLLM Statku 2809'}
+              title={chatModel?.lastError || `${chatModel?.modelId || 'openai/gpt-oss-20b'} · ${chatModel?.provider || 'vllm-local'}`}
             >
               {modelBadge.label}
             </span>
@@ -351,7 +352,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Wpisz polecenie deterministyczne (np. <code className="text-slate-300">diag</code>,{' '}
                 <code className="text-slate-300">null-node</code>,{' '}
                 <code className="text-slate-300">github status</code>) lub porozmawiaj z{' '}
-                <span className="text-cyan-300">openai/gpt-oss-20b</span> (vLLM Statku 2809).
+                <span className="text-cyan-300">{chatModel?.modelId || 'openai/gpt-oss-20b'}</span> ({chatModel?.provider || 'vllm-local'}).
               </p>
             </div>
           ) : (
@@ -492,7 +493,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <section className="border border-cyan-900/70 bg-[#081018] p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-semibold text-cyan-300">
-                  Jedyny Model · vLLM Statku 2809
+                  {chatModel?.routing ? 'Model rozmowy · Gemini / vLLM' : 'Jedyny Model · vLLM Statku 2809'}
                 </h3>
                 <span className={`font-semibold ${modelBadge.toneClass}`}>
                   {chatModel?.status ?? 'UNVERIFIED'}
@@ -512,7 +513,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Kontekst / Wywołania</span>
                 <span className="text-slate-200">
-                  {(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tok · {chatModel?.totalCalls ?? 0}
+                  {chatModel?.contextWindowTokens===0?'—':(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tok · {chatModel?.totalCalls ?? 0}
                 </span>
               </div>
               {chatModel?.lastError && (

@@ -155,7 +155,8 @@ export type ChatEngineMode = 'GEMINI_VLLM_HYBRID' | 'LOCAL_VLLM_ONLY';
 
 export interface ChatModelTelemetry {
   modelId: string;
-  provider: 'vllm-local';
+  provider: 'vllm-local' | 'gemini';
+  routing?: 'gemini-vllm';
   baseUrl?: string;
   status: 'UNVERIFIED' | 'READY' | 'GENERATING' | 'MISSING_MODEL' | 'OFFLINE' | 'ERROR';
   totalCalls: number;

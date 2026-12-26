@@ -9,10 +9,12 @@ import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './shi
 import { ShipStateStore } from './store.ts';
 import { VpnEndToEndGateway } from './vpnTunnel.ts';
 
-test('Bastilla_OS AI Studio Subagent exposes 18 authorized tools and safe workspace search/write/patch/rollback', async () => {
-  assert.equal(SHIP_AI_TOOLS.length, 19);
+test('Bastilla_OS AI Studio Subagent exposes the 21 catalogued tools and safe workspace search/write/patch/rollback', async () => {
+  assert.equal(SHIP_AI_TOOLS.length, 21);
   const toolNames = new Set(SHIP_AI_TOOLS.map((t) => t.name));
   for (const requiredTool of [
+    'ars360_dual_sphere',
+    'ars360_discover',
     'workspace_list_files',
     'workspace_read_file',
     'workspace_search_code',
@@ -125,7 +127,7 @@ test('Bastilla_OS Subagent live chat commands & Ship 2809 tool dispatch work end
     const comp = collectOnboardComputerTelemetry(store);
     assert.equal(comp.subagentState?.connected, true);
     assert.equal(comp.subagentState?.agentId, 'BASTILLA-OS-AISTUDIO-SUBAGENT');
-    assert.equal(comp.subagentState?.toolsCount, 19);
+    assert.equal(comp.subagentState?.toolsCount, 21);
 
     // 1. Deterministic subagent status command
     const statusTurn = await processEncryptedShipTurn({

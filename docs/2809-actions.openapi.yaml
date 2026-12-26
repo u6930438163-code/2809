@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: 2809 authenticated collaboration API
+  version: 1.0.0
+  description: Read-only tools and bounded SI question forwarding. Use the existing authorized 2809 host. Replace the example origin before use.
+servers:
+  - url: https://your-verified-2809-host.example.invalid
+    description: Placeholder only; use the actual operator-provided HTTPS origin.
+security:
+  - bearerAuth: []
+paths:
+  /api/mcp/tools:
+    get:
+      operationId: list2809Tools
+      summary: List the currently available authenticated read-only tools.
+      responses:
+        '200':
+          description: Actual tool catalog.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tools:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          description: Authentication required.
+  /api/mcp/call:
+    post:
+      operationId: call2809Tool
+      summary: Ask the configured 2809 SI or call an authenticated read-only tool.
+      description: To collaborate with SI use name si_ask and arguments question and optional context. Reuse requestId on retries. Never include API keys in arguments. Do not claim a model reply unless ok is true and the actual provider is returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, arguments, requestId]
+              properties:
+                name:
+                  type: string
+                  enum: [si_ask, ars360_relation, lambda_algebra97, system_diagnostics, linux_terminal_info, tasks_status, github_main_head, files_list, files_read, memory_list, memory_read, python_eval, javascript_eval]
+                requestId:
+                  type: string
+                  pattern: '^[a-zA-Z0-9_-]{8,128}$'
+                  description: Unique for a new request; reuse unchanged when retrying it.
+                arguments:
+                  type: object
+                  additionalProperties: true
+                  description: See list2809Tools for current exact input schema. For si_ask use question and optional context.
+      responses:
+        '200':
+          description: Actual tool result, or ok=false if execution failed or provider is unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  result: {}
+                  error:
+                    type: string
+        '401':
+          description: Authentication required.
+        '409':
+          description: Request ID reused with different arguments.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

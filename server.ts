@@ -20,6 +20,9 @@ import { shipVmHypervisor } from './server/vmMigrationEngine.ts';
 import { shipBastillaSubagent } from './server/bastillaSubagent.ts';
 import { shipBastillaKnowledgeDb } from './server/bastillaKnowledgeDb.ts';
 import { shipBastillaWebEngine } from './server/bastillaWebEngine.ts';
+import { probeGemini } from './server/providerRouter.ts';
+import { mountMcpHost, hasMcpOperatorAuthorization } from './server/mcpHost.ts';
+import { McpToolRegistry } from './server/mcpTools.ts';
 import { MitekLlmError, mitekLlmService } from './server/mitekLlm.ts';
 import {
   createSecurityHeadersMiddleware,
@@ -59,9 +62,6 @@ import {
 } from './src/core/spherical-null-node.ts';
 
 const WORKSPACE_ROOT = process.cwd();
-const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST?.trim() || '0.0.0.0';
-const IS_PROD = process.env.NODE_ENV === 'production';
 const MAX_WS_CLIENTS = 64;
 
 const VALID_TARGETS: readonly ChatTarget[] = [
@@ -78,9 +78,15 @@ const VALID_TARGETS: readonly ChatTarget[] = [
 async function startServer() {
   loadDotEnvFile(WORKSPACE_ROOT);
   ensureLocalVmEnvFiles(WORKSPACE_ROOT);
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST?.trim() || '0.0.0.0';
+  const IS_PROD = process.env.NODE_ENV === 'production';
+  if(!Number.isInteger(PORT)||PORT<1||PORT>65535)throw new Error('Invalid PORT');
+  // Feature defaults for new integration; existing host values override them.
+  for (const [k,v] of Object.entries({MCP_ENABLED:'true',MCP_TRANSPORT:'streamable-http',MCP_CLIENT_MODE:'local-api',MCP_SI_ASK_ENABLED:'true',AUTO_FALLBACK:'true',PRIMARY_PROVIDER:'gemini',FALLBACK_PROVIDER:'vllm',OPENAI_REQUIRED:'false',OPENAI_ENABLED:'false',VLLM_ENABLED:'true',MCP_ENABLE_SANDBOX:'true'})) if(!process.env[k]?.trim())process.env[k]=v;
 
   // Real check against Ship 2809 vLLM (127.0.0.1:8100) before serving requests
-  await mitekLlmService.checkAvailability().catch(() => undefined);
+  await Promise.allSettled([process.env.VLLM_ENABLED==='false'?Promise.resolve():mitekLlmService.checkAvailability(),probeGemini()]);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -97,6 +103,11 @@ async function startServer() {
       return;
     }
     standardJsonParser(req, res, next);
+  });
+
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if(req.path !== '/mcp') { next(err); return; }
+    res.status(err?.status===413?413:400).json({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid or oversized JSON'}});
   });
 
   const handshakeLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 60 });
@@ -273,6 +284,19 @@ async function startServer() {
 
     next();
   });
+
+  // Separate bearer-authenticated MCP transport; no legacy terminal/API bypass.
+  const mcpRegistry=new McpToolRegistry(WORKSPACE_ROOT,bastillaMitekEngine,fetch,async(question,context)=>{
+    // External assistant collaboration is separate from the GUI's private chat.
+    // No dispatch, host-control or recursive SI tool; use only pure math tools.
+    const tools=mcpRegistry.list(false).filter(t=>['ars360_relation','lambda_algebra97'].includes(t.name));
+    const worker=bastillaMitekWorker.getStatus();const daemon=bastillaSphericalDaemon.getStatus();
+    const deadline=AbortSignal.timeout(35_000);
+    const transport:typeof fetch=(input,init)=>fetch(input,{...init,signal:init?.signal?AbortSignal.any([deadline,init.signal]):deadline});
+    const report=await mitekLlmService.generateReply({transport,text:JSON.stringify({question,context:context||null}),target:'ship_2809',history:[],diagnostics:bastillaMitekEngine.runDiagnostics(),memoryEntries:[],workerRunning:worker.running,workerSucceeded:worker.tasksSucceeded,daemonRunning:daemon.running,daemonCycles:daemon.cyclesCompleted,tools:tools.map(t=>({type:'function',name:t.name,description:t.description,parameters:t.inputSchema})),executeTool:async(name,args)=>{if(!tools.some(t=>t.name===name))return {ok:false,error:'Not permitted'};return mcpRegistry.call(name,args,false);}});
+    return {reply:report.reply,provider:report.provider,model:report.modelId,latencyMs:report.latencyMs,fallbackReason:report.fallbackReason??null,toolsInvoked:report.toolsInvoked??[],source:'actual configured model response'};
+  });
+  mountMcpHost(app,mcpRegistry);
 
   // Minimal stealth health endpoint
   app.get('/api/health', (_req, res) => {
@@ -670,6 +694,7 @@ async function startServer() {
           vpnSeq: packet.seq,
           tunnel: vpn.getPublicState(session.tunnelId),
           store,
+          mcpOperatorAuthorized:hasMcpOperatorAuthorization(req),
         });
         responsePayload = {
           kind: 'chat_reply',

@@ -28,6 +28,8 @@ import { shipBastillaWebEngine } from './bastillaWebEngine.ts';
 import { shipCloudflareBridge } from './cloudflareBridge.ts';
 import { evaluateLocalCommunicationTurn, normalizePolishText } from './communicationAlgorithm.ts';
 import { shipDebianOs } from './debianOsEngine.ts';
+import { connectMcpConversation } from './mcpClient.ts';
+import { getProviderStatus, routingEnabled } from './providerRouter.ts';
 import { MITEK_LLM_MODEL, mitekLlmService } from './mitekLlm.ts';
 import { executeMitekTool, MITEK_ALL_TOOLS } from './mitekTools.ts';
 import { shipSphericalEngine } from './sphericalEngine.ts';
@@ -380,7 +382,7 @@ async function tryHandleMitekCommand(
         {
           label: 'Model czatu (jedyny)',
           value: `${mitekLlmService.getChatModelTelemetry().modelId}`,
-          delta: `vLLM Statku 2809: ${mitekLlmService.getChatModelTelemetry().status}`,
+          delta: `${mitekLlmService.getChatModelTelemetry().provider}: ${mitekLlmService.getChatModelTelemetry().status}`,
           tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber',
           progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25,
         },
@@ -525,7 +527,7 @@ function tryHandleDeterministicCommand(params: {
       handled: true,
       replyTarget: 'computer',
       shipTelemetry,
-      content: `Jedynym rozmówcą czatu w SYSTEM 2809 jest model **GPT-OSS 20B (\`${llm.modelId}\`)** obsługiwany wyłącznie przez **vLLM Statku 2809** (${llm.baseUrl}/v1, status: \`${llm.status}\`). Gemini, Ollama, Wolna Wola oraz płatne API są wyłączone.`,
+      content: routingEnabled() ? `Dostawcy czatu (ostatnie rzeczywiste pomiary): ${JSON.stringify(getProviderStatus())}` : `Jedynym rozmówcą czatu w SYSTEM 2809 jest model **GPT-OSS 20B (\`${llm.modelId}\`)** obsługiwany wyłącznie przez **vLLM Statku 2809** (${llm.baseUrl}/v1, status: \`${llm.status}\`). Gemini, Ollama, Wolna Wola oraz płatne API są wyłączone.`,
     };
   }
 
@@ -1163,7 +1165,7 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Kadłub', value: String(shipTelemetry.hullIntegrityPct), unit: '%', delta: 'Nominalny', tone: 'emerald', progressPct: shipTelemetry.hullIntegrityPct },
             { label: 'Osłony', value: String(shipTelemetry.shieldStrengthPct), unit: '%', delta: 'E2E Aktywne', tone: 'cyan', progressPct: shipTelemetry.shieldStrengthPct },
-            { label: 'Model czatu', value: mitekLlmService.getChatModelTelemetry().modelId, delta: `vLLM ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber', progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25 },
+            { label: 'Model czatu', value: mitekLlmService.getChatModelTelemetry().modelId, delta: `${mitekLlmService.getChatModelTelemetry().provider} ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber', progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25 },
             { label: 'Przyspieszenie Sfery', value: String(sphere.oneStepSpeedup), unit: '×', delta: 'O(N) → O(1)', tone: 'cyan', progressPct: 98 },
           ],
         }),
@@ -1273,6 +1275,7 @@ function tryHandleDeterministicCommand(params: {
     lower === 'model status' ||
     lower === 'gpt-oss status'
   ) {
+    if(routingEnabled()) return {handled:true,replyTarget:'computer',shipTelemetry,content:'**Dostawcy czatu (ostatnie rzeczywiste pomiary):**\n```json\n'+JSON.stringify(getProviderStatus(),null,2)+'\n```'};
     const diag = bastillaMitekEngine.runDiagnostics();
     const llm = mitekLlmService.getStatus();
     const vllm = getShipVllmTelemetry();
@@ -3109,6 +3112,7 @@ export async function processEncryptedShipTurn(params: {
   tunnel: VpnTunnelPublicState;
   store: ShipStateStore;
   useLlm?: boolean;
+  mcpOperatorAuthorized?:boolean;
 }): Promise<{
   messagesAppended: ShipMessage[];
   shipTelemetry: ShipTelemetry;
@@ -3269,32 +3273,37 @@ export async function processEncryptedShipTurn(params: {
             const workerStatus = bastillaMitekWorker.getStatus();
             const daemonStatus = bastillaSphericalDaemon.getStatus();
             const ghAutoStatus = bastillaGitHubAutoSync.getStatus();
-            const res = await mitekLlmService.generateReply({
-              text: cleanText,
-              target: params.target,
-              history: historyBeforeTurn,
-              shipTelemetry: nextShipTelemetry,
-              diagnostics: diag,
-              memoryEntries: bastillaMitekEngine.listMemory(25),
-              learnedFacts: evaluation.nextAlgorithmState.learnedFacts.map((f) => ({
-                key: f.key,
-                value: f.value,
-              })),
-              workerRunning: workerStatus.running,
-              workerSucceeded: workerStatus.tasksSucceeded,
-              daemonRunning: daemonStatus.running,
-              daemonCycles: daemonStatus.cyclesCompleted,
-              gitHubAutoSyncSummary: `${ghAutoStatus.running ? 'RUNNING' : 'STOPPED'} (enabled=${ghAutoStatus.enabled}, status=${ghAutoStatus.lastStatus ?? 'PENDING'}, cycles=${ghAutoStatus.ticksCompleted}, mode=${ghAutoStatus.mode})`,
-              operatorName: operatorFact,
-              attachmentsSummary: attachmentLines,
-              tools: MITEK_ALL_TOOLS,
-              executeToolWithTrace: (name, args) =>
-                executeMitekTool(name, args, {
-                  mitekEngine: bastillaMitekEngine,
-                  store: params.store,
-                }),
-            });
-            return { reply: res.reply, modelId: res.modelId };
+            const mcpEnabled = process.env.MCP_ENABLED === 'true';
+            const mcp = mcpEnabled ? await connectMcpConversation(params.mcpOperatorAuthorized===true).catch(() => null) : null;
+            try {
+              const res = await mitekLlmService.generateReply({
+                text: cleanText,
+                target: params.target,
+                history: historyBeforeTurn,
+                shipTelemetry: nextShipTelemetry,
+                diagnostics: diag,
+                memoryEntries: bastillaMitekEngine.listMemory(25),
+                learnedFacts: evaluation.nextAlgorithmState.learnedFacts.map((f) => ({
+                  key: f.key,
+                  value: f.value,
+                })),
+                workerRunning: workerStatus.running,
+                workerSucceeded: workerStatus.tasksSucceeded,
+                daemonRunning: daemonStatus.running,
+                daemonCycles: daemonStatus.cyclesCompleted,
+                gitHubAutoSyncSummary: `${ghAutoStatus.running ? 'RUNNING' : 'STOPPED'} (enabled=${ghAutoStatus.enabled}, status=${ghAutoStatus.lastStatus ?? 'PENDING'}, cycles=${ghAutoStatus.ticksCompleted}, mode=${ghAutoStatus.mode})`,
+                operatorName: operatorFact,
+                attachmentsSummary: attachmentLines,
+                // New providers receive only the scoped MCP catalog, never legacy unrestricted commands.
+                tools: mcpEnabled ? (mcp?.tools ?? []) : routingEnabled() ? [] : MITEK_ALL_TOOLS,
+                executeToolWithTrace: mcpEnabled ? mcp?.execute : routingEnabled() ? undefined : (name, args) =>
+                  executeMitekTool(name, args, {
+                    mitekEngine: bastillaMitekEngine,
+                    store: params.store,
+                  }),
+              });
+              return { reply: res.reply, modelId: res.modelId };
+            } finally { await mcp?.close().catch(()=>{}); }
           },
         }
       : {}),

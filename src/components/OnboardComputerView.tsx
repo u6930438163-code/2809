@@ -23,27 +23,27 @@ const CHAT_STATUS_META: Record<
   { label: string; badgeClass: string; textClass: string }
 > = {
   READY: {
-    label: '● READY (vLLM 2809)',
+    label: '● READY',
     badgeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-800/80',
     textClass: 'text-emerald-400',
   },
   GENERATING: {
-    label: '● GENERATING (vLLM)',
+    label: '● GENERATING',
     badgeClass: 'bg-cyan-950/80 text-cyan-300 border-cyan-800/80',
     textClass: 'text-cyan-300',
   },
   MISSING_MODEL: {
-    label: '▲ BRAK openai/gpt-oss-20b',
+    label: '▲ BRAK MODELU',
     badgeClass: 'bg-amber-950/80 text-amber-300 border-amber-800/80',
     textClass: 'text-amber-300',
   },
   OFFLINE: {
-    label: '■ vLLM OFFLINE',
+    label: '■ OFFLINE',
     badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-800/80',
     textClass: 'text-rose-400',
   },
   ERROR: {
-    label: '▲ BŁĄD vLLM',
+    label: '▲ BŁĄD',
     badgeClass: 'bg-rose-950/80 text-rose-300 border-rose-800/80',
     textClass: 'text-rose-400',
   },
@@ -241,13 +241,11 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
             <div className="flex items-center gap-2">
               <Zap className="w-5 h-5 text-cyan-400" />
               <h3 className="font-display text-base font-semibold text-slate-100">
-                Jedyny Silnik Rozmowy: GPT-OSS 20B (vLLM · Statek 2809)
+                {chatModel?.routing?'Silnik Rozmowy: Gemini / vLLM':'Jedyny Silnik Rozmowy: GPT-OSS 20B (vLLM · Statek 2809)'}
               </h3>
             </div>
             <p className="text-xs text-slate-400">
-              Czat w SYSTEM 2809 korzysta wyłącznie z modelu{' '}
-              <code className="font-mono text-cyan-300">{chatModel?.modelId || 'openai/gpt-oss-20b'}</code> przez{' '}
-              <code className="font-mono text-slate-200">{chatModel?.baseUrl || 'http://127.0.0.1:8100'}/v1</code> (vLLM Statku 2809) — bez Ollama, chmurowych API ani modeli zastępczych.
+              Model: <code className="font-mono text-cyan-300">{chatModel?.modelId || 'openai/gpt-oss-20b'}</code> · dostawca: <code className="font-mono text-slate-200">{chatModel?.provider || 'vllm-local'}</code>. {chatModel?.routing?'Gemini / vLLM zgodnie z konfiguracją serwera.':'Lokalny vLLM.'} Bez OpenAI API i Ollamy.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -267,12 +265,12 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
               <span className={statusMeta.textClass}>{chatModel?.status || 'UNVERIFIED'}</span>
             </div>
             <div className="text-sm text-slate-100 font-semibold">
-              OpenAI GPT-OSS 20B ({chatModel?.modelId || 'openai/gpt-oss-20b'})
+              {chatModel?.modelId || 'openai/gpt-oss-20b'}
             </div>
             <div className="text-slate-400 space-y-1 text-[11px]">
-              <div>Dostawca: <span className="text-slate-200">{chatModel?.provider || 'vllm-local'} (loopback)</span></div>
-              <div>Kontekst: <span className="text-slate-200">{(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tokenów</span></div>
-              <div>Gemini / Ollama / płatne API: <span className="text-emerald-400">WYŁĄCZONE (0)</span></div>
+              <div>Dostawca: <span className="text-slate-200">{chatModel?.provider || 'vllm-local'}{chatModel?.provider==='gemini'?'':' (loopback)'}</span></div>
+              <div>Kontekst: <span className="text-slate-200">{chatModel?.contextWindowTokens===0?'—':(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tokenów</span></div>
+              <div>OpenAI API / Ollama: <span className="text-emerald-400">WYŁĄCZONE</span></div>
             </div>
           </div>
 
@@ -306,8 +304,8 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
               {chatModel?.lastError
                 ? chatModel.lastError
                 : chatModel?.status === 'READY'
-                  ? `Serwer vLLM Statku 2809 odpowiada poprawnie i model ${chatModel?.modelId || 'openai/gpt-oss-20b'} jest gotowy do rozmowy.`
-                  : `Oczekiwanie na weryfikację serwera vLLM Statku 2809 pod adresem ${chatModel?.baseUrl || 'http://127.0.0.1:8100'}.`}
+                  ? `Dostawca ${chatModel?.provider || 'vllm-local'} odpowiedział poprawnie dla ${chatModel?.modelId || 'openai/gpt-oss-20b'}.`
+                  : `Oczekiwanie na potwierdzenie dostawcy ${chatModel?.provider || 'vllm-local'}.`}
             </div>
           </div>
         </div>

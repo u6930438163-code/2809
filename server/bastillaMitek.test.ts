@@ -211,8 +211,8 @@ describe('Bastilla Mitek integration suite', () => {
     engine.close();
   });
 
-  it('keeps SHIP_AI_TOOLS at 19 and dispatches mitek_diagnostics & mitek_github_check', async () => {
-    assert.equal(SHIP_AI_TOOLS.length, 19);
+  it('keeps SHIP_AI_TOOLS at 21 and dispatches mitek_diagnostics & mitek_github_check', async () => {
+    assert.equal(SHIP_AI_TOOLS.length, 21);
     const diagRes = (await executeShipAiTool('ship2809_dispatch_command', {
       action: 'mitek_diagnostics',
     })) as { ok: boolean; diagnostics: { softwareOnly: boolean; aiRemoved: boolean; activeLlmModel: string } };

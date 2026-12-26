@@ -30,4 +30,4 @@ RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 
 EXPOSE 8080
-CMD ["npx", "tsx", "server.ts"]
+CMD ["node", "--import", "tsx", "server.ts"]

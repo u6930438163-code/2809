@@ -1,3 +1,4 @@
+import { TurnProviderRouter, routingEnabled, recordCompletion, recordVllmState, getProviderStatus, redactConfiguredSecrets } from './providerRouter.ts';
 import type { MitekDiagnosticsReport, MitekMemoryEntry } from './bastillaMitek.ts';
 import {
   appendMissingPdfWidgets,
@@ -35,6 +36,7 @@ export interface MitekLlmToolDeclaration {
 export interface VllmToolCall {
   id?: string;
   type?: 'function';
+  extra_content?: unknown;
   function?: {
     index?: number;
     name?: string;
@@ -138,6 +140,8 @@ export interface MitekConversationResult {
   toolsInvoked?: string[];
   toolTraces?: ToolExecutionTrace[];
   verificationWarning?: boolean;
+  provider?: 'gemini' | 'vllm';
+  fallbackReason?: string | null;
 }
 
 export interface MitekLlmStatus {
@@ -271,7 +275,7 @@ function resolveSafeModelForLog(): string {
 function formatMitekError(err: unknown): MitekLlmError {
   if (err instanceof MitekLlmError) return err;
   const status = extractHttpStatus(err);
-  const rawMsg = err instanceof Error ? err.message : String(err);
+  const rawMsg = redactConfiguredSecrets(err instanceof Error ? err.message : String(err));
   const modelName = resolveSafeModelForLog();
 
   if (status === 404 || /model\s+.+(?:not found|does not exist)|not_found/i.test(rawMsg)) {
@@ -397,8 +401,6 @@ function buildVllmMessages(req: MitekConversationRequest, systemInstruction: str
     } else if (m.role === 'system') {
       msgs.push({ role: 'user', content: `Wynik systemowy (dane):\n${m.content.slice(0, 4000)}` });
     } else {
-      const eng = (m.engine || '').toLowerCase();
-      if (eng.includes('gemini')) continue;
       const cleaned = stripLeakedContextBlock(m.content);
       if (cleaned) {
         msgs.push({ role: 'assistant', content: cleaned.slice(0, 6000) });
@@ -441,9 +443,14 @@ export class MitekLlmService {
   }
 
   public getChatModelTelemetry(): ChatModelTelemetry {
+    const routes = getProviderStatus();
+    const gemini = routes.providers.find(p=>p.provider==='gemini');
+    const useGemini = routingEnabled() && gemini?.model && (routes.lastCompletion?.provider==='gemini' || (!routes.lastCompletion && gemini.state==='READY'));
+    if(useGemini && gemini) return {modelId:gemini.model!,provider:'gemini',routing:'gemini-vllm',status:this.pending>0?'GENERATING':gemini.state==='READY'?'READY':gemini.state==='ERROR'?'ERROR':'UNVERIFIED',totalCalls:this.totalCalls,lastLatencyMs:this.lastLatencyMs,tokensPerSecond:this.lastTokensPerSecond,contextWindowTokens:0,lastError:gemini.error};
     return {
       modelId: this.getActiveModelId(),
       provider: 'vllm-local',
+      ...(routingEnabled()?{routing:'gemini-vllm' as const}:{}),
       baseUrl: resolveSafeBaseUrlForLog(),
       status: this.pending > 0 ? 'GENERATING' : this.status,
       totalCalls: this.totalCalls,
@@ -529,6 +536,7 @@ export class MitekLlmService {
             : 'OFFLINE';
       this.lastError = formatted.message;
     }
+    recordVllmState(this.getActiveModelId(), this.status === 'READY' ? 'READY' : this.status === 'OFFLINE' ? 'OFFLINE' : this.status === 'MISSING_MODEL' ? 'MISSING_MODEL' : 'ERROR', this.status === 'READY' ? null : 'vLLM model probe failed', this.status === 'READY' ? 'models' : 'none');
     return this.getChatModelTelemetry();
   }
 
@@ -544,22 +552,9 @@ export class MitekLlmService {
           signal: AbortSignal.timeout(300_000),
         });
         if (!res.ok) {
-          const textBody = await res.text().catch(() => '');
-          let detail = textBody.slice(0, 180);
-          try {
-            const parsed = JSON.parse(textBody) as { error?: { message?: unknown } | unknown };
-            if (typeof parsed.error === 'string' && parsed.error.trim()) {
-              detail = parsed.error.trim().slice(0, 200);
-            } else if (
-              parsed.error &&
-              typeof parsed.error === 'object' &&
-              typeof (parsed.error as { message?: unknown }).message === 'string'
-            ) {
-              detail = String((parsed.error as { message: string }).message).trim().slice(0, 200);
-            }
-          } catch {
-            // keep plain text detail
-          }
+          // Don't propagate a raw upstream body that may echo credentials or prompts.
+          await res.body?.cancel().catch(()=>{});
+          const detail = `HTTP ${res.status}`;
           if (res.status === 401 && !(process.env.VLLM_API_KEY || '').trim()) {
             throw new MitekLlmError(
               `Brak serwera vLLM pod ${baseUrl} (HTTP 401 — w kontenerze AI Studio port 8000 zajmuje proces platformy; brak lokalnego GPU i procesu vllm).`,
@@ -619,9 +614,13 @@ export class MitekLlmService {
       this.activeServedModelId && isMatchingGptOssModel(this.activeServedModelId)
         ? this.activeServedModelId
         : configuredModel;
-    const client = req.clientOverride ?? this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride);
+    const fallbackClient = req.clientOverride ?? {chat:(params:VllmChatRequest)=>this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride).chat(params)};
+    const router = !req.clientOverride && routingEnabled() ? new TurnProviderRouter(fallbackClient, req.transport ?? globalThis.fetch) : null;
+    if (!router && !req.clientOverride && process.env.VLLM_ENABLED === 'false') throw new MitekLlmError('vLLM disabled',503,'VLLM_CONFIG');
+    const client = router ?? fallbackClient;
     const contextBlock = buildMitekContextBlock(req);
-    const systemInstruction = `${buildMitekSystemInstruction(req.operatorName)}\n\n${contextBlock}`;
+    const baseInstruction = buildMitekSystemInstruction(req.operatorName);
+    const systemInstruction = `${router ? baseInstruction.replace(/Jesteś[^\n]*\nNie korzystasz[^\n]*/, 'Jesteś rozmówcą aplikacji 2809. Model jest wybierany przez konfigurację Gemini/vLLM; nie twierdź, że jesteś konkretnym modelem ani że wykonałeś akcję bez dowodu. Nie korzystasz z api.openai.com ani Ollamy.') : baseInstruction}\n\n${router ? contextBlock.replace(/Model konwersacyjny:[^\n]*/, 'Model konwersacyjny: Gemini / vLLM (rzeczywisty dostawca jest raportowany po odpowiedzi)') : contextBlock}`;
     const messages = buildVllmMessages(req, systemInstruction);
 
     const toolExecutor = req.executeToolWithTrace ?? req.executeTool;
@@ -642,6 +641,9 @@ export class MitekLlmService {
     const toolsInvoked: string[] = [];
     const toolTraces: ToolExecutionTrace[] = [];
     const collectedPdfWidgets: string[] = [];
+    const completedToolCalls = new Map<string, unknown>();
+    const safeMcp = process.env.MCP_ENABLED === 'true' || Boolean(router);
+    const canonical = (v: unknown): string => Array.isArray(v) ? '[' + v.map(canonical).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical((v as Record<string,unknown>)[k])).join(',') + '}' : JSON.stringify(v) ?? 'null';
 
     try {
       let lastRes: VllmChatResponse | null = null;
@@ -664,6 +666,7 @@ export class MitekLlmService {
           break;
         }
 
+        if(safeMcp && (toolCalls.length > 8 || toolsInvoked.length + toolCalls.length > 20)) throw new MitekLlmError('MCP tool call limit', 429, 'MCP_TOOL_LIMIT');
         const normalizedCalls: VllmToolCall[] = toolCalls.map((tc, idx) => {
           const rawArgs = tc.function?.arguments;
           const argStr =
@@ -675,6 +678,7 @@ export class MitekLlmService {
           return {
             id: tc.id || `call_2809_${round}_${idx}`,
             type: 'function',
+            ...(tc.extra_content!==undefined?{extra_content:tc.extra_content}:{}),
             function: {
               name: tc.function?.name || 'unknown_tool',
               arguments: argStr,
@@ -695,22 +699,29 @@ export class MitekLlmService {
           const callId = tc.id || `call_2809_${round}_${idx}`;
 
           let callArgs: Record<string, unknown> = {};
+          let validArgs = true;
           const rawArgs = tc.function?.arguments;
           if (typeof rawArgs === 'string') {
             try {
+              if(safeMcp && rawArgs.length>16000) throw new Error('Tool arguments too large');
               const parsed = JSON.parse(rawArgs);
               if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 callArgs = parsed as Record<string, unknown>;
-              }
+              } else validArgs = false;
             } catch {
-              callArgs = {};
+              validArgs = false;
             }
           }
 
           toolsInvoked.push(callName);
           let toolOutput: unknown;
           const callStarted = Date.now();
-          if (req.executeToolWithTrace) {
+          const callFingerprint = safeMcp && validArgs ? `${callName}:${canonical(callArgs)}` : '';
+          if (safeMcp && (!validArgs || !req.tools?.some(t => t.name === callName))) {
+            toolOutput = {ok:false,error:'Invalid or unauthorized MCP tool call'};
+          } else if (safeMcp && completedToolCalls.has(callFingerprint)) {
+            toolOutput = completedToolCalls.get(callFingerprint);
+          } else if (req.executeToolWithTrace) {
             try {
               const traced = await req.executeToolWithTrace(callName, callArgs);
               toolOutput = traced.result;
@@ -758,7 +769,8 @@ export class MitekLlmService {
             }
           }
 
-          const serialized = JSON.stringify(toolOutput);
+          if(safeMcp && validArgs && req.tools?.some(t => t.name === callName)) completedToolCalls.set(callFingerprint,toolOutput);
+          const serialized = JSON.stringify(toolOutput ?? null);
           messages.push({
             role: 'tool',
             tool_call_id: callId,
@@ -795,7 +807,7 @@ export class MitekLlmService {
       const reportedModel = typeof lastRes?.model === 'string' && lastRes.model.trim() ? lastRes.model.trim() : targetModel;
       if (
         !lastRes ||
-        !isMatchingGptOssModel(reportedModel) ||
+        (router?.provider === 'gemini' ? !router.model : !isMatchingGptOssModel(reportedModel)) ||
         finalChoice?.message?.role !== 'assistant' ||
         typeof finalChoice.message.content !== 'string'
       ) {
@@ -828,16 +840,18 @@ export class MitekLlmService {
 
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       const tps = measuredTokensPerSecond(lastRes.usage?.completion_tokens, latencyMs);
-      this.activeServedModelId = reportedModel;
+      if (!router || router.provider === 'vllm') this.activeServedModelId = reportedModel;
+      if(!req.clientOverride) recordCompletion(router?.provider ?? 'vllm', reportedModel);
       this.totalCalls += 1;
       this.lastLatencyMs = latencyMs;
       this.lastTokensPerSecond = tps;
-      this.status = 'READY';
-      this.lastError = null;
+      if (!router || router.provider === 'vllm') { this.status = 'READY'; this.lastError = null; }
 
       return {
         reply,
         modelId: reportedModel,
+        provider: router?.provider ?? 'vllm',
+        fallbackReason: router?.fallbackReason ?? null,
         latencyMs,
         tokensPerSecond: tps,
         ...(toolsInvoked.length > 0 ? { toolsInvoked } : {}),
@@ -846,13 +860,11 @@ export class MitekLlmService {
       };
     } catch (err) {
       const formatted = formatMitekError(err);
-      this.status =
-        formatted.code === 'VLLM_MODEL_MISSING'
-          ? 'MISSING_MODEL'
-          : formatted.code === 'VLLM_OFFLINE'
-            ? 'OFFLINE'
-            : 'ERROR';
-      this.lastError = formatted.message;
+      if(!router || router.provider==='vllm') {
+        this.status = formatted.code === 'VLLM_MODEL_MISSING' ? 'MISSING_MODEL' : formatted.code === 'VLLM_OFFLINE' ? 'OFFLINE' : 'ERROR';
+        this.lastError = formatted.message;
+        recordVllmState(targetModel,this.status==='OFFLINE'?'OFFLINE':this.status==='MISSING_MODEL'?'MISSING_MODEL':'ERROR','vLLM completion failed');
+      }
       this.lastLatencyMs = null;
       this.lastTokensPerSecond = null;
       throw formatted;
