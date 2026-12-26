@@ -25,7 +25,7 @@ function getShipBastillaAutonomyState(): AutonomyState {
     currentMood: 'Bastilla Mitek · vLLM 2809',
     activeSelfChosenFocus: 'Bastilla Mitek — openai/gpt-oss-20b (vLLM Statku 2809) + SQLite WAL',
     selfInitiatedCount: 0,
-    lastDecisionNote: 'Gemini, Ollama oraz Wolna Wola usunięte; czat Bastilla Mitek działa wyłącznie na modelu openai/gpt-oss-20b przez vLLM Statku 2809 (127.0.0.1:8000).',
+    lastDecisionNote: 'Gemini, Ollama oraz Wolna Wola usunięte; czat Bastilla Mitek działa wyłącznie na modelu openai/gpt-oss-20b przez vLLM Statku 2809 (127.0.0.1:8100).',
     updatedAt: new Date().toISOString(),
   };
 }
@@ -114,7 +114,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'vllm-h200-inference.service',
-      description: 'Silnik inferencyjny vLLM Statku 2809 PagedAttention v2 (openai/gpt-oss-20b · 127.0.0.1:8000)',
+      description: 'Silnik inferencyjny vLLM Statku 2809 PagedAttention v2 (openai/gpt-oss-20b · 127.0.0.1:8100)',
       subsystem: 'gpu-ai',
       critical: true,
       status: 'active',
@@ -126,7 +126,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'vllm-gpt-oss.service',
-      description: 'Brama vLLM OpenAI API dla modelu GPT-OSS 20B (openai/gpt-oss-20b · 127.0.0.1:8000/v1)',
+      description: 'Brama vLLM OpenAI API dla modelu GPT-OSS 20B (openai/gpt-oss-20b · 127.0.0.1:8100/v1)',
       subsystem: 'ai-core',
       critical: true,
       status: 'active',

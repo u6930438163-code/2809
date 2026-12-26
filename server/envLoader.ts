@@ -120,6 +120,10 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
       ? 'ship-2809-edge'
       : rawWorkerName;
 
+  const rawVllmBaseUrl = pick('VLLM_BASE_URL', 'http://127.0.0.1:8100');
+  const normalizedVllmBaseUrl =
+    rawVllmBaseUrl === 'http://127.0.0.1:8000' ? 'http://127.0.0.1:8100' : rawVllmBaseUrl;
+
   const orderedEntries: Array<[string, string]> = [
     ['PORT', pick('PORT', '3000')],
     ['LOCAL_CF_WORKER_PORT', pick('LOCAL_CF_WORKER_PORT', String(DEFAULT_LOCAL_CF_WORKER_PORT))],
@@ -143,7 +147,7 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['GITHUB_TOKEN', pick('GITHUB_TOKEN')],
     ['GITHUB_REPOSITORY', pick('GITHUB_REPOSITORY', 'u6930438163-code/2809')],
     ['GITHUB_BRANCH', pick('GITHUB_BRANCH', 'main')],
-    ['VLLM_BASE_URL', pick('VLLM_BASE_URL', 'http://127.0.0.1:8000')],
+    ['VLLM_BASE_URL', normalizedVllmBaseUrl],
     ['VLLM_MODEL', pick('VLLM_MODEL', 'openai/gpt-oss-20b')],
     ['ALLOWED_ORIGINS', pick('ALLOWED_ORIGINS')],
   ];
@@ -180,9 +184,9 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
   fs.writeFileSync(devVarsPath, devVarsLines.join('\n'), { mode: 0o600 });
   fs.chmodSync(devVarsPath, 0o600);
 
-  // Sync generated tokens & defaults into active process.env if currently unset
+  // Sync generated tokens & migrated vLLM default into active process.env
   for (const [k, v] of orderedEntries) {
-    if (v && !(process.env[k] || '').trim()) {
+    if (v && (!(process.env[k] || '').trim() || (k === 'VLLM_BASE_URL' && process.env[k] === 'http://127.0.0.1:8000'))) {
       process.env[k] = v;
     }
   }

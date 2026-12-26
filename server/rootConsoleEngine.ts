@@ -1702,7 +1702,7 @@ export class RootConsoleEngine {
           ? [
               'Netid  State   Recv-Q  Send-Q   Local Address:Port     Peer Address:Port  Process',
               'udp    UNCONN  0       0        10.28.9.2:51820        0.0.0.0:*          wg2809 (VPN E2E)',
-              'tcp    LISTEN  0       512      127.0.0.1:8000         0.0.0.0:*          vllm-h200-inference',
+              'tcp    LISTEN  0       512      127.0.0.1:8100         0.0.0.0:*          vllm-h200-inference',
               'tcp    LISTEN  0       128      10.28.9.2:2809         0.0.0.0:*          ship2809-ai-daemon',
             ].join('\n')
           : [

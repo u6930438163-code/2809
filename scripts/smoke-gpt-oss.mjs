@@ -35,7 +35,7 @@ const ALLOWED_MODELS = new Set([
   'gpt-oss-20b',
 ]);
 
-const baseUrl = assertLoopbackHttpUrl(readEnvValue('VLLM_BASE_URL', 'http://127.0.0.1:8000'));
+const baseUrl = assertLoopbackHttpUrl(readEnvValue('VLLM_BASE_URL', 'http://127.0.0.1:8100'));
 const requestedModel = readEnvValue('VLLM_MODEL', 'openai/gpt-oss-20b');
 const apiKey = readEnvValue('VLLM_API_KEY', '');
 const headers = { 'Content-Type': 'application/json' };

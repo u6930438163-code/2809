@@ -9,7 +9,7 @@ import type { ChatModelTelemetry, ShipMessage, ShipTelemetry, ToolExecutionTrace
 
 export const MITEK_LLM_MODEL = 'openai/gpt-oss-20b' as const;
 export const MITEK_LLM_ENGINE_LABEL = 'GPT-OSS 20B (vLLM · Statek 2809)' as const;
-const DEFAULT_VLLM_BASE_URL = 'http://127.0.0.1:8000';
+const DEFAULT_VLLM_BASE_URL = 'http://127.0.0.1:8100';
 const CONTEXT_TOKENS = 32768;
 const MAX_OUTPUT_TOKENS = 8192;
 
@@ -193,7 +193,7 @@ export function resolveLocalVllmBaseUrl(raw?: string): string {
     parsed.pathname !== '/'
   ) {
     throw new MitekLlmError(
-      'VLLM_BASE_URL musi wskazywać wyłącznie lokalny host loopback HTTP (domyślnie http://127.0.0.1:8000).',
+      'VLLM_BASE_URL musi wskazywać wyłącznie lokalny host loopback HTTP (domyślnie http://127.0.0.1:8100).',
       500,
       'VLLM_CONFIG'
     );
@@ -276,14 +276,14 @@ function formatMitekError(err: unknown): MitekLlmError {
 
   if (status === 404 || /model\s+.+(?:not found|does not exist)|not_found/i.test(rawMsg)) {
     return new MitekLlmError(
-      `Serwer vLLM Statku 2809 nie udostępnia modelu ${modelName}. Uruchom: vllm serve ${modelName} --host 127.0.0.1 --port 8000. Szczegół: ${rawMsg.slice(0, 200)}`,
+      `Serwer vLLM Statku 2809 nie udostępnia modelu ${modelName}. Uruchom: vllm serve ${modelName} --host 127.0.0.1 --port 8100. Szczegół: ${rawMsg.slice(0, 200)}`,
       404,
       'VLLM_MODEL_MISSING'
     );
   }
   if (/econnrefused|fetch failed|connect|econnreset|etimedout|timeout|aborted/i.test(rawMsg)) {
     return new MitekLlmError(
-      `Serwer vLLM Statku 2809 (${resolveSafeBaseUrlForLog()}) dla modelu ${modelName} jest niedostępny (OFFLINE): ${rawMsg.slice(0, 200)}`,
+      `Brak aktywnego serwera vLLM Statku 2809 pod ${resolveSafeBaseUrlForLog()} dla modelu ${modelName} (OFFLINE: ${rawMsg.slice(0, 120)}). Uruchom „npm run model:setup” na serwerze Linux z GPU (>= 16–24 GB VRAM) lub przekieruj tunel na port 8100.`,
       503,
       'VLLM_OFFLINE'
     );
@@ -513,7 +513,7 @@ export class MitekLlmService {
       if (!matched?.id) {
         this.activeServedModelId = null;
         this.status = 'MISSING_MODEL';
-        this.lastError = `Serwer vLLM nie udostępnia modelu ${configuredModel}. Uruchom: vllm serve ${configuredModel} --host 127.0.0.1 --port 8000`;
+        this.lastError = `Serwer vLLM nie udostępnia modelu ${configuredModel}. Uruchom: vllm serve ${configuredModel} --host 127.0.0.1 --port 8100`;
       } else {
         this.activeServedModelId = matched.id.trim();
         this.status = 'READY';
@@ -569,7 +569,7 @@ export class MitekLlmService {
           }
           if (res.status === 404) {
             throw new MitekLlmError(
-              `Serwer vLLM nie znalazł modelu ${params.model}. Uruchom: vllm serve ${resolveSafeModelForLog()} --host 127.0.0.1 --port 8000. Szczegół: ${detail}`,
+              `Serwer vLLM nie znalazł modelu ${params.model}. Uruchom: vllm serve ${resolveSafeModelForLog()} --host 127.0.0.1 --port 8100. Szczegół: ${detail}`,
               404,
               'VLLM_MODEL_MISSING'
             );

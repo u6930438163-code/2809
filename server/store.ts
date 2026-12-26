@@ -46,7 +46,7 @@ export function createInitialMessages(nowIso = new Date().toISOString()): ShipMe
       role: 'ship',
       senderName: 'Bastilla Mitek',
       content:
-        'Cześć! Jestem **Bastilla Mitek** — główny moduł zarządzający **Statkiem Kosmicznym 2809**. Swobodną rozmowę prowadzi wyłącznie model **`openai/gpt-oss-20b` (GPT-OSS 20B przez vLLM Statku 2809 · `127.0.0.1:8000`)**, a polecenia systemowe, pamięć trwałą SQLite WAL, kolejkę `bastilla-mitek-worker` oraz `bastilla-spherical-daemon` wykonuję lokalnie. Możesz pisać naturalnie albo wpisać `bastilla mitek`, `vllm status`, `mitek kolejka`, `uda-0`, `mitek github` czy `help`.',
+        'Cześć! Jestem **Bastilla Mitek** — główny moduł zarządzający **Statkiem Kosmicznym 2809**. Swobodną rozmowę prowadzi wyłącznie model **`openai/gpt-oss-20b` (GPT-OSS 20B przez vLLM Statku 2809 · `127.0.0.1:8100`)**, a polecenia systemowe, pamięć trwałą SQLite WAL, kolejkę `bastilla-mitek-worker` oraz `bastilla-spherical-daemon` wykonuję lokalnie. Możesz pisać naturalnie albo wpisać `bastilla mitek`, `vllm status`, `mitek kolejka`, `uda-0`, `mitek github` czy `help`.',
       ts: nowIso,
       vpnSeq: 0,
       tunnelId: 'system-init',

@@ -79,7 +79,7 @@ async function startServer() {
   loadDotEnvFile(WORKSPACE_ROOT);
   ensureLocalVmEnvFiles(WORKSPACE_ROOT);
 
-  // Real check against Ship 2809 vLLM (127.0.0.1:8000) before serving requests
+  // Real check against Ship 2809 vLLM (127.0.0.1:8100) before serving requests
   await mitekLlmService.checkAvailability().catch(() => undefined);
 
   const app = express();

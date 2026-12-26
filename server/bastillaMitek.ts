@@ -1077,7 +1077,7 @@ export class BastillaMitekEngine {
     const ghCfg = resolveGitHubConfig();
     const hasLocalGitRepo = fs.existsSync(path.join(this.workspaceRoot, '.git'));
 
-    const rawVllm = (process.env.VLLM_BASE_URL || 'http://127.0.0.1:8000').trim();
+    const rawVllm = (process.env.VLLM_BASE_URL || 'http://127.0.0.1:8100').trim();
     const rawModel = (process.env.VLLM_MODEL || 'openai/gpt-oss-20b').trim() || 'openai/gpt-oss-20b';
     let vllmConfigured = false;
     try {

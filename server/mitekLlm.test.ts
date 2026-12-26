@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { ensureLocalVmEnvFiles } from './envLoader.ts';
 import {
   MITEK_LLM_MODEL,
   MitekLlmError,
@@ -10,6 +15,9 @@ import {
   type MitekConversationRequest,
   type VllmChatRequest,
 } from './mitekLlm.ts';
+import { processEncryptedShipTurn } from './shipComputer.ts';
+import { ShipStateStore } from './store.ts';
+import { VpnEndToEndGateway } from './vpnTunnel.ts';
 
 function makeBaseReq(text: string): MitekConversationRequest {
   return {
@@ -55,10 +63,10 @@ function makeBaseReq(text: string): MitekConversationRequest {
 
 describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
   it('enforces loopback HTTP VLLM_BASE_URL and sole GPT-OSS 20B model', () => {
-    assert.equal(resolveLocalVllmBaseUrl('http://127.0.0.1:8000'), 'http://127.0.0.1:8000');
-    assert.equal(resolveLocalVllmBaseUrl('http://localhost:8000'), 'http://localhost:8000');
+    assert.equal(resolveLocalVllmBaseUrl('http://127.0.0.1:8100'), 'http://127.0.0.1:8100');
+    assert.equal(resolveLocalVllmBaseUrl('http://localhost:8100'), 'http://localhost:8100');
     assert.throws(() => resolveLocalVllmBaseUrl('https://api.example.com'), MitekLlmError);
-    assert.throws(() => resolveLocalVllmBaseUrl('http://192.168.1.50:8000'), MitekLlmError);
+    assert.throws(() => resolveLocalVllmBaseUrl('http://192.168.1.50:8100'), MitekLlmError);
 
     assert.equal(resolveConfiguredVllmModel('openai/gpt-oss-20b'), 'openai/gpt-oss-20b');
     assert.equal(resolveConfiguredVllmModel('gpt-oss:20b'), 'gpt-oss:20b');
@@ -69,24 +77,25 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
     const svc = new MitekLlmService();
 
     const ready = await svc.checkAvailability(async (url) => {
-      assert.equal(String(url), 'http://127.0.0.1:8000/v1/models');
+      assert.equal(String(url), 'http://127.0.0.1:8100/v1/models');
       return new Response(JSON.stringify({ data: [{ id: 'openai/gpt-oss-20b' }] }), { status: 200 });
-    });
+    }, 'http://127.0.0.1:8100');
     assert.equal(ready.status, 'READY');
     assert.equal(ready.provider, 'vllm-local');
     assert.equal(ready.modelId, 'openai/gpt-oss-20b');
 
-    const missing = await svc.checkAvailability(async () =>
-      new Response(JSON.stringify({ data: [{ id: 'meta-llama/Llama-3-8B' }] }), { status: 200 })
+    const missing = await svc.checkAvailability(
+      async () => new Response(JSON.stringify({ data: [{ id: 'meta-llama/Llama-3-8B' }] }), { status: 200 }),
+      'http://127.0.0.1:8100'
     );
     assert.equal(missing.status, 'MISSING_MODEL');
     assert.match(missing.lastError ?? '', /vllm serve openai\/gpt-oss-20b/);
 
     const offline = await svc.checkAvailability(async () => {
       throw new Error('fetch failed ECONNREFUSED');
-    });
+    }, 'http://127.0.0.1:8100');
     assert.equal(offline.status, 'OFFLINE');
-    assert.match(offline.lastError ?? '', /OFFLINE|niedostępny/i);
+    assert.match(offline.lastError ?? '', /OFFLINE|niedostępny|Brak aktywnego serwera/i);
   });
 
   it('calls Ship 2809 vLLM /v1/chat/completions with openai/gpt-oss-20b and measured tok/s', async () => {
@@ -95,6 +104,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
 
     const res = await svc.generateReply({
       ...makeBaseReq('Jaką kawę lubię?'),
+      baseUrlOverride: 'http://127.0.0.1:8100',
       history: [
         {
           id: 'u1',
@@ -120,7 +130,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
         },
       ],
       transport: async (url, init) => {
-        assert.equal(String(url), 'http://127.0.0.1:8000/v1/chat/completions');
+        assert.equal(String(url), 'http://127.0.0.1:8100/v1/chat/completions');
         captured.push(JSON.parse(String(init?.body)) as VllmChatRequest);
         return new Response(
           JSON.stringify({
@@ -344,5 +354,81 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
     // Runda syntezy musi być bez narzędzi
     assert.equal(captured[2].tools, undefined);
     assert.equal(captured[2].tool_choice, undefined);
+  });
+
+  it('migrates colliding legacy port 8000 to 8100 in envLoader and routes free-form chat end-to-end over loopback HTTP', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mitek-vllm-e2e-'));
+    const prevBase = process.env.VLLM_BASE_URL;
+    try {
+      fs.writeFileSync(path.join(tmpRoot, '.env'), 'VLLM_BASE_URL=http://127.0.0.1:8000\n', { mode: 0o600 });
+      delete process.env.VLLM_BASE_URL;
+      ensureLocalVmEnvFiles(tmpRoot);
+      assert.equal(process.env.VLLM_BASE_URL, 'http://127.0.0.1:8100');
+      assert.match(fs.readFileSync(path.join(tmpRoot, '.env'), 'utf8'), /VLLM_BASE_URL=http:\/\/127\.0\.0\.1:8100/);
+
+      const receivedPayloads: VllmChatRequest[] = [];
+      const mockLoopbackServer = http.createServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/v1/models') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'openai/gpt-oss-20b' }] }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+          const chunks: Buffer[] = [];
+          req.on('data', (c) => chunks.push(Buffer.from(c)));
+          req.on('end', () => {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as VllmChatRequest;
+            receivedPayloads.push(parsed);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                model: 'openai/gpt-oss-20b',
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: 'assistant',
+                      content: 'Napęd ION_CRUISE działa stabilnie, reaktor generuje 480 MW.',
+                    },
+                    finish_reason: 'stop',
+                  },
+                ],
+                usage: { prompt_tokens: 90, completion_tokens: 18, total_tokens: 108 },
+              })
+            );
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      });
+
+      await new Promise<void>((resolve) => mockLoopbackServer.listen(0, '127.0.0.1', () => resolve()));
+      const addr = mockLoopbackServer.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected ephemeral TCP port');
+      process.env.VLLM_BASE_URL = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        const store = new ShipStateStore(tmpRoot);
+        const gateway = new VpnEndToEndGateway();
+        const turn = await processEncryptedShipTurn({
+          text: 'Cześć Bastilla, jak tam dzisiaj nasz napęd i o czym możemy porozmawiać?',
+          target: 'ship_2809',
+          vpnSeq: 1,
+          tunnel: gateway.getPublicState(),
+          store,
+          useLlm: true,
+        });
+        assert.equal(receivedPayloads.length, 1);
+        assert.equal(turn.messagesAppended.length, 2);
+        assert.equal(turn.messagesAppended[1].engine, 'Bastilla Mitek · openai/gpt-oss-20b');
+        assert.match(turn.messagesAppended[1].content, /ION_CRUISE/);
+      } finally {
+        await new Promise<void>((resolve) => mockLoopbackServer.close(() => resolve()));
+      }
+    } finally {
+      if (prevBase === undefined) delete process.env.VLLM_BASE_URL;
+      else process.env.VLLM_BASE_URL = prevBase;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

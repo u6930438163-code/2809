@@ -123,7 +123,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
               <button
                 type="button"
                 disabled={!isConnected || busy}
-                onClick={() => void triggerCommand('vllm status', 'Sprawdzono stan serwera vLLM Statku 2809 (127.0.0.1:8000).')}
+                onClick={() => void triggerCommand('vllm status', `Sprawdzono stan serwera vLLM Statku 2809 (${chatModel?.baseUrl || 'http://127.0.0.1:8100'}).`)}
                 className="px-3 py-1.5 text-xs font-medium border border-cyan-800 text-cyan-300 hover:border-cyan-600 disabled:opacity-40 cursor-pointer"
               >
                 Status vLLM
@@ -247,7 +247,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
             <p className="text-xs text-slate-400">
               Czat w SYSTEM 2809 korzysta wyłącznie z modelu{' '}
               <code className="font-mono text-cyan-300">{chatModel?.modelId || 'openai/gpt-oss-20b'}</code> przez{' '}
-              <code className="font-mono text-slate-200">{chatModel?.baseUrl || 'http://127.0.0.1:8000'}/v1</code> (vLLM Statku 2809) — bez Ollama, chmurowych API ani modeli zastępczych.
+              <code className="font-mono text-slate-200">{chatModel?.baseUrl || 'http://127.0.0.1:8100'}/v1</code> (vLLM Statku 2809) — bez Ollama, chmurowych API ani modeli zastępczych.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -307,7 +307,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
                 ? chatModel.lastError
                 : chatModel?.status === 'READY'
                   ? `Serwer vLLM Statku 2809 odpowiada poprawnie i model ${chatModel?.modelId || 'openai/gpt-oss-20b'} jest gotowy do rozmowy.`
-                  : 'Oczekiwanie na weryfikację serwera vLLM Statku 2809 pod adresem 127.0.0.1:8000.'}
+                  : `Oczekiwanie na weryfikację serwera vLLM Statku 2809 pod adresem ${chatModel?.baseUrl || 'http://127.0.0.1:8100'}.`}
             </div>
           </div>
         </div>
@@ -321,7 +321,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
               <code className="text-slate-200">npm run model:smoke</code>
             </span>
           </div>
-          <span className="text-cyan-300">Tylko localhost (127.0.0.1:8000/v1) · Tunel VPN E2E</span>
+          <span className="text-cyan-300">Tylko localhost ({chatModel?.baseUrl || 'http://127.0.0.1:8100'}/v1) · Tunel VPN E2E</span>
         </div>
       </div>
 

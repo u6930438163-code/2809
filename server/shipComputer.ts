@@ -473,7 +473,7 @@ function tryHandleDeterministicCommand(params: {
         '- `internet <zapytanie>` / `web <zapytanie>` / `url <https://...>` — wyszukiwanie na żywo w internecie (Wikipedia PL/EN + DuckDuckGo + SSRF Guard) z zapisem do SQLite',
         '- `bastilla os` / `bastilla` / `omega test` — pełny status **Bastilla_OS Orbital Core** (SSP nad VPN E2E, BHR 4π sr, Mesh MOS, Protokół Omega OVR-2809)',
         '- `subagent status` / `subagent typecheck` / `subagent test` / `subagent build` / `subagent szukaj <fraza>` / `subagent pliki [katalog]` / `subagent czytaj <plik>` / `subagent rollback <id>` — narzędzia diagnostyczne projektu',
-        '- `vllm` / `vllm status` / `engine status` / `model status` — live status jedynego modelu rozmowy **GPT-OSS 20B (`openai/gpt-oss-20b`)** przez **vLLM Statku 2809** (`127.0.0.1:8000`)',
+        '- `vllm` / `vllm status` / `engine status` / `model status` — live status jedynego modelu rozmowy **GPT-OSS 20B (`openai/gpt-oss-20b`)** przez **vLLM Statku 2809** (`127.0.0.1:8100`)',
         '- `sphere` / `sphere bench [N]` / `sphere fold <N>` — test Sferycznego Silnika 1-Krokowego (O(N) -> O(1))',
         '- `sphere render` — skan 360° omnidirectional („sfera widzi każdą stronę naraz”)',
         '- `sphere code` — wypisuje pełny kod źródłowy silnika sferycznego bezpośrednio w terminalu',
@@ -1218,7 +1218,7 @@ function tryHandleDeterministicCommand(params: {
           rows: [
             { profil: 'Model', vram: 'openai/gpt-oss-20b', tempo: 'FP8 / BF16 / MXFP4', jakosc: 'Jedyny rozmówca' },
             { profil: 'Okno kontekstu', vram: '32768 tok', tempo: 'max_tokens 8192', jakosc: 'vLLM /v1/chat/completions' },
-            { profil: 'Serwer Statku 2809', vram: '127.0.0.1:8000', tempo: 'GPU >= 16-24 GB VRAM', jakosc: 'Zero chmury / bez Ollama' },
+            { profil: 'Serwer Statku 2809', vram: '127.0.0.1:8100', tempo: 'GPU >= 16-24 GB VRAM', jakosc: 'Zero chmury / bez Ollama' },
           ],
         }),
         '```',
@@ -1318,7 +1318,7 @@ function tryHandleDeterministicCommand(params: {
         `- CPU: ${params.comp.cpuCores} × ${params.comp.cpuModel} · load: \`${params.comp.loadAvg.join(' / ')}\``,
         `- Pamięć RAM: **${params.comp.memUsedPct}%** (${formatGib(params.comp.memUsedBytes)} / ${formatGib(params.comp.memTotalBytes)})`,
         `- Interfejsy sieciowe: ${ifaces}`,
-        `- Silnik rozmowy: **Lokalny algorytm adaptacyjny bez API** (${params.comp.algorithmAnalyzedMessages} analizowanych wiadomości · ${params.comp.algorithmVocabSize} słów · ${params.comp.algorithmLearnedFactsCount} wyuczonych faktów)`,
+        `- Silnik rozmowy: **GPT-OSS 20B (\`${mitekLlmService.getActiveModelId()}\` · vLLM Statku 2809 @ ${mitekLlmService.getBaseUrl()})** · analizator pamięci: ${params.comp.algorithmAnalyzedMessages} wiadomości · ${params.comp.algorithmVocabSize} słów · ${params.comp.algorithmLearnedFactsCount} faktów`,
       ].join('\n'),
     };
   }
@@ -2971,7 +2971,7 @@ async function tryHandleBastillaMaxCommand(
           body:
             customTopic && !isExactQuickCmd
               ? `Dokument „${customTopic}” został wygenerowany lokalnie z szablonu Bastilla Mitek. Zawiera ustrukturyzowaną matrycę architektury, wymagań bezpieczeństwa, tabel ryzyk i kamieni milowych.`
-              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek: jedynym modelem rozmowy jest GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809 @ 127.0.0.1:8000), a komendy systemowe, kolejka zadań i pamięć SQLite WAL działają lokalnie. Gemini, Ollama i Wolna Wola są wyłączone.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów i ochroną przed ruchem jawnym.`,
+              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek: jedynym modelem rozmowy jest GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809 @ 127.0.0.1:8100), a komendy systemowe, kolejka zadań i pamięć SQLite WAL działają lokalnie. Gemini, Ollama i Wolna Wola są wyłączone.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów i ochroną przed ruchem jawnym.`,
           bullets: [
             'Szyfrowany tunel VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) z blokadą ruchu jawnego (HTTP 403).',
             'Konwersacja wyłącznie przez model openai/gpt-oss-20b (vLLM /v1/chat/completions) bez chmurowych ani płatnych API.',
@@ -2986,7 +2986,7 @@ async function tryHandleBastillaMaxCommand(
             'Zintegrowane silniki obliczeniowe: UDA-0, ARS-360, Algebra 97, Ouroboros 360°, MSR (E+K=1).',
             'Procesy tła w procesie Node: bastilla-mitek-worker (kolejka zadań) oraz bastilla-spherical-daemon (cykliczny audyt).',
             'Bezpieczny silnik Internet Live z ochroną SSRF (Wikipedia PL/EN + DuckDuckGo Instant, bez Gemini Grounding).',
-            'Gotowy pakiet wdrożeniowy dla serwera GPU Linux z vLLM (VLLM_BASE_URL=http://127.0.0.1:8000).',
+            'Gotowy pakiet wdrożeniowy dla serwera GPU Linux z vLLM (VLLM_BASE_URL=http://127.0.0.1:8100).',
           ],
         },
         {
@@ -3003,7 +3003,7 @@ async function tryHandleBastillaMaxCommand(
           heading: '4. Architektura wdrożenia i skalowania',
           body: 'System działa lokalnie w procesie Node.js/Express z zamontowanym środowiskiem Vite w trybie dev oraz obsługą plików statycznych w produkcji. Obraz kontenera opiera się na lekkim Node 22 slim działającym na nieuprzywilejowanym użytkowniku node.',
           bullets: [
-            'Adresacja lokalna vLLM (VLLM_BASE_URL=http://127.0.0.1:8000) ograniczona do pętli zwrotnej.',
+            'Adresacja lokalna vLLM (VLLM_BASE_URL=http://127.0.0.1:8100) ograniczona do pętli zwrotnej.',
             'Kopie zapasowe archiwalnych modułów zachowano w data/backups/.',
             'Dwukierunkowa synchronizacja GitHub na gałęzi main przez GITHUB_TOKEN (bez force push).',
           ],
@@ -3051,7 +3051,7 @@ async function tryHandleBastillaMaxCommand(
             'service: bastilla-os-orbital-core',
             'chat_engine: openai/gpt-oss-20b',
             'provider: vllm-local',
-            'vllm_base_url: http://127.0.0.1:8000',
+            'vllm_base_url: http://127.0.0.1:8100',
             'security:',
             '  vpn_e2e: ECDH-P256 + HKDF-SHA256 + AES-256-GCM',
             '  block_cleartext: true',

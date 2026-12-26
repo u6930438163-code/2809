@@ -20,5 +20,5 @@ Co 60 sekund proces pobiera main, scala zgodne commity i wysyła lokalne commity
 
 ## Silnik rozmowy GPT-OSS 20B przez vLLM Statku 2809
 
-Jedynym modelem konwersacji czatu jest `openai/gpt-oss-20b` uruchamiany przez lokalny serwer OpenAI-compatible **vLLM** (`VLLM_BASE_URL=http://127.0.0.1:8000`, `VLLM_MODEL=openai/gpt-oss-20b`). Wymaga serwera Linux z GPU CUDA/ROCm (`>= 16–24 GB VRAM`). Na hoście GPU uruchom `npm run model:setup` (lub `vllm serve openai/gpt-oss-20b --host 127.0.0.1 --port 8000 --max-model-len 32768 --async-scheduling`), a następnie zweryfikuj endpoint przez `npm run model:smoke`.
+Jedynym modelem konwersacji czatu jest `openai/gpt-oss-20b` uruchamiany przez lokalny serwer OpenAI-compatible **vLLM** (`VLLM_BASE_URL=http://127.0.0.1:8100`, `VLLM_MODEL=openai/gpt-oss-20b`). Wymaga serwera Linux z GPU CUDA/ROCm (`>= 16–24 GB VRAM`). Na hoście GPU uruchom `npm run model:setup` (lub `vllm serve openai/gpt-oss-20b --host 127.0.0.1 --port 8100 --max-model-len 32768 --async-scheduling`), a następnie zweryfikuj endpoint przez `npm run model:smoke`.
 
