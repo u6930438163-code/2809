@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { initializeSqliteWal } from './sqliteWal.ts';
 import type { ShipStateStore } from './store.ts';
 import type {
   BastillaDatabaseTelemetry,
@@ -168,11 +169,7 @@ export class BastillaKnowledgeDatabase {
   }
 
   private initializeSchema(): void {
-    // Multiple server/test processes may open the WAL simultaneously. Wait for
-    // a bounded writer lock instead of failing schema/seed initialization.
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA synchronous = NORMAL;');
+    initializeSqliteWal(this.db);
     this.db.exec('PRAGMA foreign_keys = ON;');
 
     this.db.exec(`

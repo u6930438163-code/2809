@@ -18,6 +18,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { initializeSqliteWal } from './sqliteWal.ts';
 import { promisify } from 'node:util';
 import { SILambdaBastillaEngine } from '../src/core/bastilla-os.ts';
 import { runUda0 } from '../src/core/uda-0.ts';
@@ -222,10 +223,8 @@ export class BastillaMitekEngine {
   }
 
   private initSchema(): void {
+    initializeSqliteWal(this.db);
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS mitek_tasks (
         id TEXT PRIMARY KEY,
