@@ -1,3 +1,4 @@
+import { PreviewRelayCoordinator } from './previewRelay';
 import type { CfDurableObjectState, CfWebSocket, ShipWorkerEnv } from './types';
 
 export interface CoordinatorStateSnapshot {
@@ -12,11 +13,13 @@ export interface CoordinatorStateSnapshot {
 export class ShipAgentCoordinatorDO {
   private readonly state: CfDurableObjectState;
   private readonly env: ShipWorkerEnv;
+  private readonly previewRelay: PreviewRelayCoordinator;
   private readonly rateHits = new Map<string, number[]>();
 
   constructor(state: CfDurableObjectState, env: ShipWorkerEnv) {
     this.state = state;
     this.env = env;
+    this.previewRelay = new PreviewRelayCoordinator(state.storage);
   }
 
   private async loadSnapshot(): Promise<CoordinatorStateSnapshot> {
@@ -36,6 +39,8 @@ export class ShipAgentCoordinatorDO {
 
   public async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith('/do/relay/')) return this.previewRelay.fetch(request);
 
     // WebSocket upgrade path
     if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
@@ -160,6 +165,8 @@ export class ShipAgentCoordinatorDO {
 
     return Response.json({ ok: false, error: 'Nieznana ścieżka Durable Object.' }, { status: 404 });
   }
+
+  public async alarm(): Promise<void> { await this.previewRelay.alarm(); }
 
   public async webSocketMessage(ws: CfWebSocket, message: string | ArrayBuffer): Promise<void> {
     const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);

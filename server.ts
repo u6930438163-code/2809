@@ -1,3 +1,4 @@
+import { createPreviewRelayAgent } from './server/previewRelay.ts';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
@@ -297,6 +298,7 @@ async function startServer() {
     return {reply:report.reply,provider:report.provider,model:report.modelId,latencyMs:report.latencyMs,fallbackReason:report.fallbackReason??null,toolsInvoked:report.toolsInvoked??[],source:'actual configured model response'};
   });
   mountMcpHost(app,mcpRegistry);
+  const previewRelay=process.env.RELAY_ENABLED==='true'&&process.env.MCP_SI_ASK_ENABLED==='true'&&process.env.MCP_ENABLED==='true'?createPreviewRelayAgent((question,context)=>mcpRegistry.call('si_ask',{question,context},false)):undefined;
 
   // Minimal stealth health endpoint
   app.get('/api/health', (_req, res) => {
@@ -777,6 +779,7 @@ async function startServer() {
   }
 
   server.on('close', () => {
+    previewRelay?.stop();
     bastillaMitekWorker.stop();
     bastillaSphericalDaemon.stop();
     bastillaGitHubAutoSync.stop();
@@ -785,6 +788,7 @@ async function startServer() {
 
   const startupId = crypto.randomBytes(3).toString('hex');
   server.listen(PORT, HOST, () => {
+    previewRelay?.start();
     console.log(`[SYSTEM 2809 · VPN E2E · #${startupId}] Listening on http://${HOST}:${PORT}`);
   });
 }

@@ -65,6 +65,7 @@ export interface CfDurableObjectStorage {
   get<T = unknown>(key: string): Promise<T | undefined>;
   put<T = unknown>(key: string, value: T): Promise<void>;
   delete(key: string): Promise<boolean>;
+  setAlarm?(scheduledTime: number): Promise<void>;
   list<T = unknown>(options?: { prefix?: string; limit?: number }): Promise<Map<string, T>>;
 }
 
@@ -108,6 +109,7 @@ export interface ShipWorkerEnv {
   MCP_AUTH_TOKEN?: string;
   MCP_ALLOW_WRITES?: string;
   MCP_WRITE_TOKEN?: string;
+  RELAY_AGENT_TOKEN?: string;
   ORIGIN_2809_URL?: string;
   ORIGIN_2809_ALLOWED_HOST?: string;
   ORIGIN_2809_TOKEN?: string;

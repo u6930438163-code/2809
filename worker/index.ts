@@ -1,3 +1,4 @@
+import { forwardPreviewRelay, isPreviewRelayPath } from './previewRelay';
 import { forwardOriginApi, isOriginApiPath } from './originApi';
 import { ShipAgentCoordinatorDO } from './durableObject';
 import { executeMcpTool, handleMcpStreamableHttpRequest } from './mcpServer';
@@ -54,6 +55,8 @@ export default {
         { status: 405, headers: corsHeaders }
       );
     }
+
+    if (isPreviewRelayPath(url.pathname)) return forwardPreviewRelay(request,env);
 
     if (isOriginApiPath(url.pathname)) {
       if(request.method==='OPTIONS')return forwardOriginApi(request,env);

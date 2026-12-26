@@ -101,6 +101,12 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     preservedKeys.push('MCP_AUTH_TOKEN');
   }
 
+  let relayToken = pick('RELAY_AGENT_TOKEN');
+  if (pick('RELAY_ENABLED') === 'true' && !relayToken) {
+    relayToken = crypto.randomBytes(32).toString('base64url');
+    generatedKeys.push('RELAY_AGENT_TOKEN');
+  }
+
   let vaultKey = pick('SHIP_2809_VAULT_KEY');
   if (vaultKey.length < 16) {
     vaultKey = crypto.randomBytes(48).toString('base64url');
@@ -142,6 +148,8 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['MCP_SERVER_URL', pick('MCP_SERVER_URL')],
     ['MCP_AUTH_TOKEN', mcpToken],
     ['BACKEND_AUTH_TOKEN', backendToken],
+    ['RELAY_ENABLED', pick('RELAY_ENABLED', 'false')],
+    ['RELAY_AGENT_TOKEN', relayToken],
     ['SHIP_2809_VAULT_KEY', vaultKey],
     ['SHIP_2809_VAULT_EPOCH', vaultEpoch],
     ['GITHUB_TOKEN', pick('GITHUB_TOKEN')],
