@@ -26,3 +26,17 @@ python tools/ars360_fast_copy.py artifact.bin installed.bin --expected-sha256 <t
 ```
 Tries Linux copy-on-write FICLONE when supported; uses SEEK_DATA/SEEK_HOLE to copy only allocated extents in sparse files; otherwise falls back to shutil.copyfile. Default integrity verification uses SHA-256 for dense files, exact union-of-data-extents comparison for sparse files (holes read as zero). A trusted digest enables verification and reuse of an already-installed file. This is a local artifact cache mechanism, not a package manager or automated installer. No overwrite by default. Symbolic/sparse speedups do not apply to arbitrary dense data; no claim of durable disk speed since timing excludes fsync. In the ext4 test FICLONE was not supported. The 1 TB test file contained three 1 MiB random extents and logical zeros elsewhere; an arbitrary dense 1 TB file was not tested.
 Run 14 Python unit tests, including 4 fast-copy tests: `python -m unittest discover -s tools -p 'test_ars360_*.py' -v`.
+
+## Sparse Archive and adaptive compression
+```sh
+python tools/ars360_sparse_archive.py compress source.bin file.zip --strategy adaptive
+python tools/ars360_sparse_archive.py decompress file.zip restored.bin
+```
+The ZIP contains a manifest and independently checksummed extents. Holes are rebuilt using sparse writes. Adaptive strategy compares compression of a 16 KiB sample from three positions, choosing STORE (no compression) if sample ratio is >= 0.99; otherwise level-1 DEFLATE. This is a heuristic trading ratio for speed, not an optimal compressibility theorem. Limits: 8 GiB materialized extent data, 8192 entries, 4 MiB chunks; never overwrite existing outputs. A logical 1 TB sparse file and dense 1 GB/5 GB random files were tested; whole-file random compression may expand.
+
+## Digital Reasoner: input rules and principles
+```sh
+python tools/ars360_digital_reasoner.py --principles compression
+python tools/ars360_digital_reasoner.py '{"bytes":"1000000000000","bytes_per_second":"1000000000"}'
+```
+Principles-only mode queries a declared knowledge base with no observation, file read or web lookup. Analysis mode applies exact rational arithmetic with premises and provenance, flags contradictions and marks empirical claims HOLD. Limited to the explicitly defined digital rules, not a universal discovery oracle. 24 Python unit tests + 39 previous TypeScript unit tests.
