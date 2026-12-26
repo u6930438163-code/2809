@@ -217,36 +217,47 @@ describe('GitHub safe sync, auto-sync daemon & Bastilla Mitek function calling',
     const fakeClient = {
       chat: async (params: { model: string; stream: boolean; tools?: unknown[]; messages: unknown[] }) => {
         callCount += 1;
-        assert.equal(params.model, 'gpt-oss:20b');
+        assert.equal(params.model, 'openai/gpt-oss-20b');
         assert.equal(params.stream, false);
         assert.ok(Array.isArray(params.tools) && params.tools.length === 13);
         if (callCount === 1) {
           return {
-            model: 'gpt-oss:20b',
-            done: true,
-            message: {
-              role: 'assistant' as const,
-              content: '',
-              tool_calls: [
-                {
-                  type: 'function',
-                  function: {
-                    name: 'github_list_commits',
-                    arguments: { limit: 1 },
-                  },
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant' as const,
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_gh_1',
+                      type: 'function' as const,
+                      function: {
+                        name: 'github_list_commits',
+                        arguments: JSON.stringify({ limit: 1 }),
+                      },
+                    },
+                  ],
                 },
-              ],
-            },
+                finish_reason: 'tool_calls',
+              },
+            ],
           };
         }
         assert.ok(Array.isArray(params.messages) && params.messages.length >= 4);
         return {
-          model: 'gpt-oss:20b',
-          done: true,
-          message: {
-            role: 'assistant' as const,
-            content: 'Ostatni commit to c92b6e14: Initial sync.',
-          },
+          model: 'openai/gpt-oss-20b',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant' as const,
+                content: 'Ostatni commit to c92b6e14: Initial sync.',
+              },
+              finish_reason: 'stop',
+            },
+          ],
         };
       },
     };

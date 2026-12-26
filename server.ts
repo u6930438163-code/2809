@@ -79,7 +79,7 @@ async function startServer() {
   loadDotEnvFile(WORKSPACE_ROOT);
   ensureLocalVmEnvFiles(WORKSPACE_ROOT);
 
-  // Real check against local Ollama (127.0.0.1:11434) before serving requests
+  // Real check against Ship 2809 vLLM (127.0.0.1:8000) before serving requests
   await mitekLlmService.checkAvailability().catch(() => undefined);
 
   const app = express();
@@ -283,7 +283,7 @@ async function startServer() {
         : {
             ok: true,
             version: '2.0.0',
-            system: 'SYSTEM 2809 · Bastilla Mitek · GPT-OSS 20B (Ollama) · VPN E2E',
+            system: 'SYSTEM 2809 · Bastilla Mitek · GPT-OSS 20B (vLLM 2809) · VPN E2E',
             onlyVpnAllowed: true,
           }
     );

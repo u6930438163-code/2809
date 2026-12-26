@@ -14,44 +14,56 @@ import type {
 } from './types.ts';
 import { shipVmEncryption } from './vmEncryptionEngine.ts';
 import { shipVmHypervisor } from './vmMigrationEngine.ts';
+import { mitekLlmService } from './mitekLlm.ts';
 
-function getRemovedAiAutonomyStub(): AutonomyState {
+function getShipBastillaAutonomyState(): AutonomyState {
   return {
     mode: 'DISCIPLINED_BRIDGE',
     freeWillIndexPct: 0,
     autonomousInitiativeEnabled: false,
     spontaneousPulseIntervalSec: 0,
-    currentMood: 'Deterministyczny (bez AI)',
-    activeSelfChosenFocus: 'Bastilla Mitek — gpt-oss:20b (Ollama) + SQLite WAL',
+    currentMood: 'Bastilla Mitek · vLLM 2809',
+    activeSelfChosenFocus: 'Bastilla Mitek — openai/gpt-oss-20b (vLLM Statku 2809) + SQLite WAL',
     selfInitiatedCount: 0,
-    lastDecisionNote: 'Gemini/vLLM/Wolna Wola usunięte; czat Bastilla Mitek działa wyłącznie na lokalnym gpt-oss:20b (Ollama).',
+    lastDecisionNote: 'Gemini, Ollama oraz Wolna Wola usunięte; czat Bastilla Mitek działa wyłącznie na modelu openai/gpt-oss-20b przez vLLM Statku 2809 (127.0.0.1:8000).',
     updatedAt: new Date().toISOString(),
   };
 }
 
-function getRemovedVllmStub(): VllmEngineTelemetry {
+function getShipVllmTelemetry(): VllmEngineTelemetry {
+  const llm = mitekLlmService.getStatus();
+  const vm = shipVmHypervisor.getState();
+  const status: VllmEngineTelemetry['status'] =
+    llm.status === 'READY'
+      ? 'OPTIMAL_ONLINE'
+      : llm.status === 'GENERATING'
+        ? 'REQUANTIZING'
+        : llm.status === 'UNVERIFIED'
+          ? 'STANDBY'
+          : 'OFFLINE';
+
   return {
-    modelId: 'NONE (vLLM removed)',
-    modelName: 'vLLM usunięte · jedyny model czatu: gpt-oss:20b (Ollama)',
+    modelId: llm.modelId,
+    modelName: `GPT-OSS 20B · vLLM Statku 2809 (${llm.baseUrl})`,
     isUncensored: false,
     refusalFilterActive: false,
-    quantization: 'INT8',
-    quantizationInfo: 'Czat: GPT-OSS 20B (gpt-oss:20b lokalnie w Ollama) · komendy SQLite WAL',
-    computeMode: 'CPU_ONLY',
-    status: 'OFFLINE',
-    gpuDeviceName: 'N/A (vLLM usunięte)',
-    gpuVramTotalMb: 0,
-    gpuVramAllocatedMb: 0,
-    gpuComputeUtilPct: 0,
-    cpuCoresAllocated: 0,
-    cpuComputeUtilPct: 0,
-    tokensPerSecond: 0,
+    quantization: 'BF16',
+    quantizationInfo: `vLLM OpenAI API (${llm.baseUrl}/v1) · status: ${llm.status} · kolejka SQLite WAL`,
+    computeMode: vm.gpu.assigned ? 'GPU_DEDICATED' : 'CPU_ONLY',
+    status,
+    gpuDeviceName: vm.gpu.assigned ? vm.gpu.deviceName : 'Brak GPU (kontener CPU-only)',
+    gpuVramTotalMb: vm.gpu.assigned ? vm.gpu.vramTotalGb * 1024 : 0,
+    gpuVramAllocatedMb: llm.status === 'READY' || llm.status === 'GENERATING' ? vm.gpu.vramAllocatedGb * 1024 : 0,
+    gpuComputeUtilPct: llm.status === 'GENERATING' ? vm.gpu.smUtilPct : 0,
+    cpuCoresAllocated: vm.resources.vcpuAllocated,
+    cpuComputeUtilPct: vm.resources.vcpuLoadPct,
+    tokensPerSecond: llm.tokensPerSecond ?? 0,
     kvCacheUsagePct: 0,
-    pagedAttentionBlockSize: 0,
-    contextWindowTokens: 0,
-    temperature: 0,
-    topP: 0,
-    lastInferenceLatencyMs: 0,
+    pagedAttentionBlockSize: 16,
+    contextWindowTokens: llm.contextWindowTokens,
+    temperature: 0.7,
+    topP: 0.92,
+    lastInferenceLatencyMs: llm.lastLatencyMs ?? 0,
     abliterationVectorCount: 0,
   };
 }
@@ -102,7 +114,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'vllm-h200-inference.service',
-      description: 'Silnik inferencyjny vLLM PagedAttention v2 (GPU H200 VFIO)',
+      description: 'Silnik inferencyjny vLLM Statku 2809 PagedAttention v2 (openai/gpt-oss-20b · 127.0.0.1:8000)',
       subsystem: 'gpu-ai',
       critical: true,
       status: 'active',
@@ -113,8 +125,8 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
       lastChangedAt: nowIso,
     },
     {
-      unit: 'ollama-gpt-oss.service',
-      description: 'Lokalny serwer Ollama dla modelu GPT-OSS 20B (gpt-oss:20b · 127.0.0.1:11434)',
+      unit: 'vllm-gpt-oss.service',
+      description: 'Brama vLLM OpenAI API dla modelu GPT-OSS 20B (openai/gpt-oss-20b · 127.0.0.1:8000/v1)',
       subsystem: 'ai-core',
       critical: true,
       status: 'active',
@@ -287,9 +299,9 @@ export class Debian12OsEngine {
       getEncryptionState: () => shipVmEncryption.getState(),
       verifyEncryptionIntegrity: () => shipVmEncryption.verifyIntegrity(),
       getDefenseOverview: () => shipDefenseSystem.getOverview(),
-      getAutonomyState: () => getRemovedAiAutonomyStub(),
+      getAutonomyState: () => getShipBastillaAutonomyState(),
       getSphericalSnapshot: () => shipSphericalEngine.getSnapshot(),
-      getVllmTelemetry: () => getRemovedVllmStub(),
+      getVllmTelemetry: () => getShipVllmTelemetry(),
       controlService: (unit, cmd) => {
         this.controlService(unit, cmd);
       },
@@ -347,9 +359,9 @@ export class Debian12OsEngine {
       getEncryptionState: () => shipVmEncryption.getState(),
       verifyEncryptionIntegrity: () => shipVmEncryption.verifyIntegrity(),
       getDefenseOverview: () => shipDefenseSystem.getOverview(),
-      getAutonomyState: () => getRemovedAiAutonomyStub(),
+      getAutonomyState: () => getShipBastillaAutonomyState(),
       getSphericalSnapshot: () => shipSphericalEngine.getSnapshot(),
-      getVllmTelemetry: () => getRemovedVllmStub(),
+      getVllmTelemetry: () => getShipVllmTelemetry(),
       controlService: (unit, cmd) => {
         this.controlService(unit, cmd);
       },
@@ -601,7 +613,7 @@ export class Debian12OsEngine {
       this.pushAutonomousAction(cycle, trigger, 'anti-sphere', msg, 'ok');
     } else {
       const activeCount = this.services.filter((s) => s.status === 'active').length;
-      const msg = `Synchronizacja Bastilla Mitek z usługami (${activeCount}/${this.services.length} active): czat gpt-oss:20b (Ollama) + SQLite WAL.`;
+      const msg = `Synchronizacja Bastilla Mitek z usługami (${activeCount}/${this.services.length} active): czat openai/gpt-oss-20b (vLLM Statku 2809) + SQLite WAL.`;
       this.pushJournal('bastilla-core', 'INFO', msg);
       this.pushAutonomousAction(cycle, trigger, 'mitek-core', msg, 'ok');
     }

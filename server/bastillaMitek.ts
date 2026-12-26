@@ -119,7 +119,7 @@ export interface MitekDiagnosticsReport {
   uptimeSec: number;
   rssMb: number;
   activeLlmModel: string;
-  ollamaConfigured: boolean;
+  vllmConfigured: boolean;
   githubTokenConfigured: boolean;
   hasLocalGitRepo: boolean;
   systemdAvailable: false;
@@ -1077,28 +1077,33 @@ export class BastillaMitekEngine {
     const ghCfg = resolveGitHubConfig();
     const hasLocalGitRepo = fs.existsSync(path.join(this.workspaceRoot, '.git'));
 
-    const rawOllama = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim();
-    let ollamaConfigured = false;
+    const rawVllm = (process.env.VLLM_BASE_URL || 'http://127.0.0.1:8000').trim();
+    const rawModel = (process.env.VLLM_MODEL || 'openai/gpt-oss-20b').trim() || 'openai/gpt-oss-20b';
+    let vllmConfigured = false;
     try {
-      const u = new URL(rawOllama);
-      ollamaConfigured =
-        u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname.toLowerCase());
+      const u = new URL(rawVllm);
+      vllmConfigured =
+        u.protocol === 'http:' &&
+        ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname.toLowerCase()) &&
+        ['openai/gpt-oss-20b', 'openai/gpt-oss-20b:latest', 'gpt-oss:20b', 'gpt-oss:20b:latest', 'gpt-oss-20b'].includes(
+          rawModel.toLowerCase()
+        );
     } catch {
-      ollamaConfigured = false;
+      vllmConfigured = false;
     }
 
     return {
       moduleName: 'Bastilla Mitek',
       softwareOnly: true,
-      aiRemoved: !ollamaConfigured,
+      aiRemoved: !vllmConfigured,
       pid: process.pid,
       nodeVersion: process.version,
       uptimeSec: Math.round(process.uptime()),
       rssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
-      activeLlmModel: ollamaConfigured
-        ? 'gpt-oss:20b (GPT-OSS 20B · Ollama lokalnie)'
-        : 'NONE (invalid OLLAMA_BASE_URL)',
-      ollamaConfigured,
+      activeLlmModel: vllmConfigured
+        ? `${rawModel} (GPT-OSS 20B · vLLM Statku 2809)`
+        : 'NONE (invalid VLLM_BASE_URL or VLLM_MODEL)',
+      vllmConfigured,
       githubTokenConfigured: ghCfg.tokenPresent,
       hasLocalGitRepo,
       systemdAvailable: false,

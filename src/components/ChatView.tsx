@@ -50,7 +50,7 @@ const QUICK_PROMPTS_BY_CHANNEL: Record<ChatTarget, string[]> = {
     'obrona',
     'uda-0',
     'github status',
-    'ollama status',
+    'vllm status',
     'ui demo',
     'Przeanalizuj aktualną telemetrię Statku 2809',
   ],
@@ -77,17 +77,17 @@ function getModelBadge(model?: ChatModelTelemetry): {
   const status = model?.status ?? 'UNVERIFIED';
   switch (status) {
     case 'READY':
-      return { label: 'GPT-OSS 20B · READY', toneClass: 'text-emerald-400' };
+      return { label: 'GPT-OSS 20B · vLLM READY', toneClass: 'text-emerald-400' };
     case 'GENERATING':
-      return { label: 'GPT-OSS 20B · GENERATING', toneClass: 'text-cyan-300' };
+      return { label: 'GPT-OSS 20B · vLLM GENERATING', toneClass: 'text-cyan-300' };
     case 'MISSING_MODEL':
-      return { label: 'GPT-OSS 20B · BRAK MODELU', toneClass: 'text-amber-300' };
+      return { label: 'GPT-OSS 20B · vLLM BRAK MODELU', toneClass: 'text-amber-300' };
     case 'OFFLINE':
-      return { label: 'GPT-OSS 20B · OFFLINE', toneClass: 'text-rose-400' };
+      return { label: 'GPT-OSS 20B · vLLM OFFLINE', toneClass: 'text-rose-400' };
     case 'ERROR':
-      return { label: 'GPT-OSS 20B · BŁĄD', toneClass: 'text-rose-400' };
+      return { label: 'GPT-OSS 20B · vLLM BŁĄD', toneClass: 'text-rose-400' };
     default:
-      return { label: 'GPT-OSS 20B · SPRAWDZANIE', toneClass: 'text-slate-400' };
+      return { label: 'GPT-OSS 20B · vLLM SPRAWDZANIE', toneClass: 'text-slate-400' };
   }
 }
 
@@ -222,7 +222,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             <span
               className={`hidden md:inline text-xs font-mono truncate ${modelBadge.toneClass}`}
-              title={chatModel?.lastError || 'Lokalny model GPT-OSS 20B (gpt-oss:20b) w Ollama'}
+              title={chatModel?.lastError || 'Model GPT-OSS 20B (openai/gpt-oss-20b) w vLLM Statku 2809'}
             >
               {modelBadge.label}
             </span>
@@ -351,7 +351,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Wpisz polecenie deterministyczne (np. <code className="text-slate-300">diag</code>,{' '}
                 <code className="text-slate-300">null-node</code>,{' '}
                 <code className="text-slate-300">github status</code>) lub porozmawiaj z{' '}
-                <span className="text-cyan-300">gpt-oss:20b</span> (Ollama).
+                <span className="text-cyan-300">openai/gpt-oss-20b</span> (vLLM Statku 2809).
               </p>
             </div>
           ) : (
@@ -492,7 +492,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <section className="border border-cyan-900/70 bg-[#081018] p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-semibold text-cyan-300">
-                  Jedyny Model Rozmowy · Ollama
+                  Jedyny Model · vLLM Statku 2809
                 </h3>
                 <span className={`font-semibold ${modelBadge.toneClass}`}>
                   {chatModel?.status ?? 'UNVERIFIED'}
@@ -500,7 +500,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Model ID</span>
-                <span className="text-slate-100">{chatModel?.modelId ?? 'gpt-oss:20b'}</span>
+                <span className="text-slate-100">{chatModel?.modelId ?? 'openai/gpt-oss-20b'}</span>
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Szybkość / Opóźnienie</span>

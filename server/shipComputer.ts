@@ -43,30 +43,40 @@ import type {
 import { shipVmHypervisor } from './vmMigrationEngine.ts';
 import { detectHostInterfaces } from './vpnTunnel.ts';
 
-function getRemovedAiVllmTelemetry(): VllmEngineTelemetry {
+function getShipVllmTelemetry(): VllmEngineTelemetry {
   const llm = mitekLlmService.getStatus();
+  const vm = shipVmHypervisor.getState();
+  const status: VllmEngineTelemetry['status'] =
+    llm.status === 'READY'
+      ? 'OPTIMAL_ONLINE'
+      : llm.status === 'GENERATING'
+        ? 'REQUANTIZING'
+        : llm.status === 'UNVERIFIED'
+          ? 'STANDBY'
+          : 'OFFLINE';
+
   return {
-    modelId: `NONE (vLLM removed; sole model: ${llm.modelId})`,
-    modelName: `vLLM usunięte · jedyny rozmówca czatu: GPT-OSS 20B (${llm.modelId})`,
+    modelId: llm.modelId,
+    modelName: `GPT-OSS 20B · vLLM Statku 2809 (${llm.baseUrl})`,
     isUncensored: false,
     refusalFilterActive: false,
-    quantization: 'INT8',
-    quantizationInfo: `Czat: ${llm.modelId} (Ollama ${llm.baseUrl}, status: ${llm.status}) · komendy lokalne SQLite WAL`,
-    computeMode: 'CPU_ONLY',
-    gpuDeviceName: 'N/A (vLLM usunięte)',
-    gpuVramTotalMb: 0,
-    gpuVramAllocatedMb: 0,
-    gpuComputeUtilPct: 0,
-    cpuCoresAllocated: 0,
-    cpuComputeUtilPct: 0,
-    tokensPerSecond: 0,
+    quantization: 'BF16',
+    quantizationInfo: `vLLM OpenAI API (${llm.baseUrl}/v1/chat/completions) · status: ${llm.status} · kolejka SQLite WAL`,
+    computeMode: vm.gpu.assigned ? 'GPU_DEDICATED' : 'CPU_ONLY',
+    gpuDeviceName: vm.gpu.assigned ? vm.gpu.deviceName : 'Brak GPU (kontener CPU-only)',
+    gpuVramTotalMb: vm.gpu.assigned ? vm.gpu.vramTotalGb * 1024 : 0,
+    gpuVramAllocatedMb: llm.status === 'READY' || llm.status === 'GENERATING' ? vm.gpu.vramAllocatedGb * 1024 : 0,
+    gpuComputeUtilPct: llm.status === 'GENERATING' ? vm.gpu.smUtilPct : 0,
+    cpuCoresAllocated: vm.resources.vcpuAllocated,
+    cpuComputeUtilPct: vm.resources.vcpuLoadPct,
+    tokensPerSecond: llm.tokensPerSecond ?? 0,
     kvCacheUsagePct: 0,
-    pagedAttentionBlockSize: 0,
-    contextWindowTokens: 0,
-    temperature: 0,
-    topP: 0,
-    lastInferenceLatencyMs: 0,
-    status: 'OFFLINE',
+    pagedAttentionBlockSize: 16,
+    contextWindowTokens: llm.contextWindowTokens,
+    temperature: 0.7,
+    topP: 0.92,
+    lastInferenceLatencyMs: llm.lastLatencyMs ?? 0,
+    status,
     abliterationVectorCount: 0,
   };
 }
@@ -127,7 +137,7 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     algorithmLastIntent: algo?.lastIntent ?? null,
     algorithmLastConfidence: algo?.lastConfidence ?? 0,
     hostInterfaces: detectHostInterfaces(),
-    vllmEngine: getRemovedAiVllmTelemetry(),
+    vllmEngine: getShipVllmTelemetry(),
     chatModel: mitekLlmService.getChatModelTelemetry(),
     sphericalEngine: shipSphericalEngine.getSnapshot(),
     defenseState: shipDefenseSystem.getOverview(),
@@ -367,7 +377,7 @@ async function tryHandleMitekCommand(
         {
           label: 'Model czatu (jedyny)',
           value: `${mitekLlmService.getChatModelTelemetry().modelId}`,
-          delta: `Ollama status: ${mitekLlmService.getChatModelTelemetry().status}`,
+          delta: `vLLM Statku 2809: ${mitekLlmService.getChatModelTelemetry().status}`,
           tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber',
           progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25,
         },
@@ -456,14 +466,14 @@ function tryHandleDeterministicCommand(params: {
       content: [
         'GitHub 2809 — wpisz `gh`, `gh verify`, `gh status`, `gh sync`, `gh diff`, `gh auto [status|on|off|now]` lub `gh commits`.',
         '**Dostępne polecenia Bastilla_OS Orbital Core MAX (dowództwo Statku 2809 · tunel VPN E2E + SSP/1.0):**',
-        '- `bastilla mitek` / `mitek kolejka` / `mitek github [auto on|off|now|status | push <plik>]` / `mitek zapamietaj klucz = wartość` / `mitek pamiec` — główny silnik **Bastilla Mitek** (`gpt-oss:20b` przez Ollama + narzędzia GitHub + SQLite WAL)',
+        '- `bastilla mitek` / `mitek kolejka` / `mitek github [auto on|off|now|status | push <plik>]` / `mitek zapamietaj klucz = wartość` / `mitek pamiec` — główny silnik **Bastilla Mitek** (`openai/gpt-oss-20b` przez vLLM Statku 2809 + narzędzia GitHub + SQLite WAL)',
         '- `projekt pdf` / `raport pdf` / `pdf demo` — generuje wielostronicowy dokument projektowy **PDF A4 (UTF-8 PL)** z rzeczywistą telemetrią do natychmiastowego pobrania na czacie',
         '- `bastilla max` / `pełna wersja` — pełny pulpit **Bastilla_OS MAX** (Bazy Danych + Internet Live + narzędzia lokalne + Statek 2809 + Obrona)',
         '- `baza status` / `baza lista` / `baza szukaj <fraza>` / `baza zapisz <tytuł> = <treść>` / `baza sync` — bezpośrednie operacje na naszych bazach (SQLite WAL + D1 + KV + Sejf Dual-AEAD)',
         '- `internet <zapytanie>` / `web <zapytanie>` / `url <https://...>` — wyszukiwanie na żywo w internecie (Wikipedia PL/EN + DuckDuckGo + SSRF Guard) z zapisem do SQLite',
         '- `bastilla os` / `bastilla` / `omega test` — pełny status **Bastilla_OS Orbital Core** (SSP nad VPN E2E, BHR 4π sr, Mesh MOS, Protokół Omega OVR-2809)',
         '- `subagent status` / `subagent typecheck` / `subagent test` / `subagent build` / `subagent szukaj <fraza>` / `subagent pliki [katalog]` / `subagent czytaj <plik>` / `subagent rollback <id>` — narzędzia diagnostyczne projektu',
-        '- `engine status` / `ollama status` / `model status` — live status jedynego modelu rozmowy **GPT-OSS 20B (`gpt-oss:20b`)** przez lokalne Ollama (`127.0.0.1:11434`)',
+        '- `vllm` / `vllm status` / `engine status` / `model status` — live status jedynego modelu rozmowy **GPT-OSS 20B (`openai/gpt-oss-20b`)** przez **vLLM Statku 2809** (`127.0.0.1:8000`)',
         '- `sphere` / `sphere bench [N]` / `sphere fold <N>` — test Sferycznego Silnika 1-Krokowego (O(N) -> O(1))',
         '- `sphere render` — skan 360° omnidirectional („sfera widzi każdą stronę naraz”)',
         '- `sphere code` — wypisuje pełny kod źródłowy silnika sferycznego bezpośrednio w terminalu',
@@ -503,7 +513,7 @@ function tryHandleDeterministicCommand(params: {
       handled: true,
       replyTarget: 'computer',
       shipTelemetry,
-      content: `Jedynym rozmówcą czatu w SYSTEM 2809 jest lokalny model **GPT-OSS 20B (\`${llm.modelId}\`)** przez Ollama (${llm.baseUrl}, status: \`${llm.status}\`). Gemini, vLLM, Wolna Wola oraz płatne API pozostają wyłączone.`,
+      content: `Jedynym rozmówcą czatu w SYSTEM 2809 jest model **GPT-OSS 20B (\`${llm.modelId}\`)** obsługiwany wyłącznie przez **vLLM Statku 2809** (${llm.baseUrl}/v1, status: \`${llm.status}\`). Gemini, Ollama, Wolna Wola oraz płatne API są wyłączone.`,
     };
   }
 
@@ -942,7 +952,7 @@ function tryHandleDeterministicCommand(params: {
         items: [
           {
             id: 'mitek-llm',
-            label: `Bastilla Mitek + ${llm.modelId} (Ollama ${llm.status} · worker=${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}, daemon=${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}, pamięć=${mitekDiag.memoryEntriesCount})`,
+            label: `Bastilla Mitek + ${llm.modelId} (vLLM 2809 ${llm.status} · worker=${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}, daemon=${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}, pamięć=${mitekDiag.memoryEntriesCount})`,
             done: llm.status === 'READY' && bastillaMitekWorker.getStatus().running && bastillaSphericalDaemon.getStatus().running,
           },
           {
@@ -1132,7 +1142,7 @@ function tryHandleDeterministicCommand(params: {
       replyTarget: 'ship',
       shipTelemetry,
       content: [
-        'Oto aktywna **Biblioteka Elementów Interaktywnych** na czacie Statku 2809 (jedyny model rozmowy: **GPT-OSS 20B · `gpt-oss:20b`**). Każdy moduł poniżej działa bezpośrednio w zaszyfrowanym tunelu VPN E2E:',
+        'Oto aktywna **Biblioteka Elementów Interaktywnych** na czacie Statku 2809 (jedyny model rozmowy: **GPT-OSS 20B · `openai/gpt-oss-20b` przez vLLM Statku 2809**). Każdy moduł poniżej działa bezpośrednio w zaszyfrowanym tunelu VPN E2E:',
         '',
         '```2809-ui',
         JSON.stringify({
@@ -1141,7 +1151,7 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Kadłub', value: String(shipTelemetry.hullIntegrityPct), unit: '%', delta: 'Nominalny', tone: 'emerald', progressPct: shipTelemetry.hullIntegrityPct },
             { label: 'Osłony', value: String(shipTelemetry.shieldStrengthPct), unit: '%', delta: 'E2E Aktywne', tone: 'cyan', progressPct: shipTelemetry.shieldStrengthPct },
-            { label: 'Model czatu', value: 'gpt-oss:20b', delta: `Ollama ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: 'emerald', progressPct: 100 },
+            { label: 'Model czatu', value: mitekLlmService.getChatModelTelemetry().modelId, delta: `vLLM ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber', progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25 },
             { label: 'Przyspieszenie Sfery', value: String(sphere.oneStepSpeedup), unit: '×', delta: 'O(N) → O(1)', tone: 'cyan', progressPct: 98 },
           ],
         }),
@@ -1198,7 +1208,7 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'table',
-          title: 'Parametry lokalnego modelu GPT-OSS 20B (Ollama)',
+          title: 'Parametry modelu GPT-OSS 20B (vLLM Statku 2809)',
           columns: [
             { key: 'profil', label: 'Parametr' },
             { key: 'vram', label: 'Wartość' },
@@ -1206,9 +1216,9 @@ function tryHandleDeterministicCommand(params: {
             { key: 'jakosc', label: 'Uwagi' },
           ],
           rows: [
-            { profil: 'Model', vram: 'gpt-oss:20b', tempo: '14 GB dysk', jakosc: 'Jedyny rozmówca' },
-            { profil: 'Okno kontekstu', vram: '32768 tok', tempo: 'num_predict 8192', jakosc: 'Ollama /api/chat' },
-            { profil: 'Serwer lokalny', vram: '127.0.0.1:11434', tempo: '>= 24 GB RAM / 16 GB VRAM', jakosc: 'Zero chmury' },
+            { profil: 'Model', vram: 'openai/gpt-oss-20b', tempo: 'FP8 / BF16 / MXFP4', jakosc: 'Jedyny rozmówca' },
+            { profil: 'Okno kontekstu', vram: '32768 tok', tempo: 'max_tokens 8192', jakosc: 'vLLM /v1/chat/completions' },
+            { profil: 'Serwer Statku 2809', vram: '127.0.0.1:8000', tempo: 'GPU >= 16-24 GB VRAM', jakosc: 'Zero chmury / bez Ollama' },
           ],
         }),
         '```',
@@ -1231,7 +1241,7 @@ function tryHandleDeterministicCommand(params: {
           title: 'Szybkie akcje z pokładu 2809',
           items: [
             { label: 'Benchmark Sfery 25 000', prompt: 'sphere fold 25000', tone: 'primary' },
-            { label: 'Status GPT-OSS 20B / Ollama', prompt: 'engine status', tone: 'secondary' },
+            { label: 'Status GPT-OSS 20B / vLLM', prompt: 'vllm status', tone: 'secondary' },
             { label: 'Wykres baterii iPhone (SI)', prompt: 'Pokaż interaktywny wykres i symulator zużycia baterii oraz RAM na iPhonie dla Silnika Sferycznego 2809', tone: 'secondary' },
           ],
         }),
@@ -1244,22 +1254,29 @@ function tryHandleDeterministicCommand(params: {
     lower === 'gemini' ||
     lower === 'gemini status' ||
     lower === 'engine status' ||
+    lower === 'vllm' ||
+    lower === 'vllm status' ||
+    lower === 'vllm info' ||
     lower === 'ollama status' ||
     lower === 'model status' ||
     lower === 'gpt-oss status'
   ) {
     const diag = bastillaMitekEngine.runDiagnostics();
     const llm = mitekLlmService.getStatus();
+    const vllm = getShipVllmTelemetry();
+    const deb = shipDebianOs.getState();
+    const vllmUnit = deb.services.find((s) => s.unit === 'vllm-h200-inference.service');
     return {
       handled: true,
       replyTarget: 'computer',
       shipTelemetry,
       content: [
-        '**Status jedynego modelu rozmowy 2809 (GPT-OSS 20B / Ollama):**',
+        '**Status jedynego modelu rozmowy 2809 (GPT-OSS 20B · vLLM Statku 2809):**',
         `- Model konwersacji: **\`${llm.modelId}\`** (${llm.sdk} @ \`${llm.baseUrl}\`, stan: \`${llm.status}\`, okno: \`${llm.contextWindowTokens}\`)`,
+        `- Usługa VM: \`vllm-h200-inference.service\` (\`${vllmUnit?.status ?? 'active'}\`) · profil: \`${vllm.gpuDeviceName}\` · status telemetrii: \`${vllm.status}\``,
         `- Wywołania w tej sesji: \`${llm.totalCalls}\`${llm.lastLatencyMs !== null ? ` · opóźnienie: \`${llm.lastLatencyMs} ms\`` : ''}${llm.tokensPerSecond !== null ? ` · tempo: \`${llm.tokensPerSecond} tok/s\`` : ''}`,
-        llm.lastError ? `- Ostatni komunikat diagnostyczny: \`${llm.lastError}\`` : '- Brak błędów po stronie modelu.',
-        '- Gemini, inne modele zastępcze, vLLM, Wolna Wola i płatne API są wyłączone.',
+        llm.lastError ? `- Ostatni komunikat diagnostyczny: \`${llm.lastError}\`` : '- Brak błędów po stronie vLLM.',
+        '- Gemini, Ollama, inne modele zastępcze, Wolna Wola i płatne API są wyłączone.',
         `- Worker kolejki: \`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\` | Demon sferyczny: \`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\``,
         `- Kolejka SQLite: PENDING=${diag.queueCounts.PENDING} · DONE=${diag.queueCounts.COMPLETED} · FAIL=${diag.queueCounts.FAILED}`,
       ].join('\n'),
@@ -2895,7 +2912,7 @@ async function tryHandleBastillaMaxCommand(
       handled: true,
       content: [
         '**Syntetyczne kanały Triumwiratu AI (Aethelgard / Kaelen / Lyra / syntheticChannelsEngine) zostały usunięte z systemu.**',
-        `- **Aktywny silnik czatu:** \`Bastilla Mitek · gpt-oss:20b (Ollama lokalnie) + SQLite WAL\``,
+        `- **Aktywny silnik czatu:** \`Bastilla Mitek · openai/gpt-oss-20b (vLLM Statku 2809) + SQLite WAL\``,
         `- **Model LLM:** \`${diag.activeLlmModel}\``,
         `- **Moduły aktywne:** UDA-0, ARS-360, Algebra 97, Ouroboros 360°, MSR (E+K=1), \`bastilla-mitek-worker\`, \`bastilla-spherical-daemon\`.`,
         `- Pisz swobodnie albo użyj \`bastilla mitek\`, \`mitek kolejka\` lub \`mitek pamiec\`.`,
@@ -2925,22 +2942,22 @@ async function tryHandleBastillaMaxCommand(
       subtitle:
         customTopic && !isExactQuickCmd
           ? 'Wielostronicowa dokumentacja projektowa wygenerowana przez Bastilla Mitek'
-          : 'Architektura operacyjna, łączność VPN E2E, silnik Bastilla Mitek (gpt-oss:20b), bazy danych i plan wdrożenia',
+          : 'Architektura operacyjna, łączność VPN E2E, silnik Bastilla Mitek (vLLM 2809), bazy danych i plan wdrożenia',
       filename:
         customTopic && !isExactQuickCmd
           ? `${customTopic.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'projekt'}.pdf`
           : 'bastilla-os-projekt-statku-2809.pdf',
-      author: 'Bastilla Mitek · gpt-oss:20b (Ollama)',
+      author: 'Bastilla Mitek · openai/gpt-oss-20b (vLLM 2809)',
       category: 'Dokumentacja Projektowa',
-      version: 'v3.1',
+      version: 'v3.2',
       timestamp: nowIso,
       summary:
         customTopic && !isExactQuickCmd
           ? `Wielostronicowy dokument szablonowy przygotowany lokalnie przez Bastilla Mitek dla tematu „${customTopic}”.`
-          : `Kompleksowy projekt rdzenia Bastilla_OS Orbital Core zarządzającego Statkiem Kosmicznym 2809 na orbicie ${shipTel.orbitVector}. Swobodną rozmowę prowadzi wyłącznie lokalny model \`gpt-oss:20b\` (GPT-OSS 20B przez Ollama), natomiast Gemini, vLLM, Wolna Wola i płatne API są wyłączone. Polecenia systemowe wykonują lokalnie \`bastilla-mitek-worker\` oraz \`bastilla-spherical-daemon\` z pamięcią SQLite WAL.`,
+          : `Kompleksowy projekt rdzenia Bastilla_OS Orbital Core zarządzającego Statkiem Kosmicznym 2809 na orbicie ${shipTel.orbitVector}. Swobodną rozmowę prowadzi wyłącznie model \`openai/gpt-oss-20b\` (GPT-OSS 20B przez vLLM Statku 2809), natomiast Gemini, Ollama, Wolna Wola i płatne API są wyłączone. Polecenia systemowe wykonują lokalnie \`bastilla-mitek-worker\` oraz \`bastilla-spherical-daemon\` z pamięcią SQLite WAL.`,
       metrics: [
         { label: 'Kadłub / Osłony', value: `${shipTel.hullIntegrityPct}% / ${shipTel.shieldStrengthPct}%`, note: `Napęd ${shipTel.propulsionMode}` },
-        { label: 'Silnik czatu', value: 'GPT-OSS 20B', note: 'gpt-oss:20b (Ollama)' },
+        { label: 'Silnik czatu', value: 'GPT-OSS 20B', note: 'openai/gpt-oss-20b (vLLM)' },
         { label: 'Bazy danych', value: `${dbTel.knowledgeEntriesCount} KB · ${dbTel.d1Database.totalRows} D1`, note: `KV: ${dbTel.kvStore.keysCount} kluczy` },
         { label: 'Pamięć Mitek', value: `${mitekDiag.memoryEntriesCount} wpisów`, note: 'SQLite WAL' },
         { label: 'Reaktor główny', value: `${shipTel.reactorOutputMw} MW`, note: 'Rezerwa stabilna' },
@@ -2954,10 +2971,10 @@ async function tryHandleBastillaMaxCommand(
           body:
             customTopic && !isExactQuickCmd
               ? `Dokument „${customTopic}” został wygenerowany lokalnie z szablonu Bastilla Mitek. Zawiera ustrukturyzowaną matrycę architektury, wymagań bezpieczeństwa, tabel ryzyk i kamieni milowych.`
-              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek: jedynym modelem rozmowy jest lokalny GPT-OSS 20B (gpt-oss:20b w Ollama @ 127.0.0.1:11434), a komendy systemowe, kolejka zadań i pamięć SQLite WAL działają lokalnie. Gemini, vLLM i Wolna Wola są usunięte.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów i ochroną przed ruchem jawnym.`,
+              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek: jedynym modelem rozmowy jest GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809 @ 127.0.0.1:8000), a komendy systemowe, kolejka zadań i pamięć SQLite WAL działają lokalnie. Gemini, Ollama i Wolna Wola są wyłączone.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów i ochroną przed ruchem jawnym.`,
           bullets: [
             'Szyfrowany tunel VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) z blokadą ruchu jawnego (HTTP 403).',
-            'Konwersacja wyłącznie przez lokalny model gpt-oss:20b (Ollama /api/chat) bez chmurowych ani płatnych API.',
+            'Konwersacja wyłącznie przez model openai/gpt-oss-20b (vLLM /v1/chat/completions) bez chmurowych ani płatnych API.',
             `Obrona aktywna: ${bastillaSnap.bhr.activeTrapsDeployed} pułapek Pierścienia Honeypota BHR (${bastillaSnap.bhr.coverage}) oraz Protokół Omega (${bastillaSnap.omega.protocolCode}).`,
             'Wielostronicowy generator PDF A4 bez limitu stron z pełną obsługą polskich znaków UTF-8 (Liberation Sans / Mono).',
           ],
@@ -2969,7 +2986,7 @@ async function tryHandleBastillaMaxCommand(
             'Zintegrowane silniki obliczeniowe: UDA-0, ARS-360, Algebra 97, Ouroboros 360°, MSR (E+K=1).',
             'Procesy tła w procesie Node: bastilla-mitek-worker (kolejka zadań) oraz bastilla-spherical-daemon (cykliczny audyt).',
             'Bezpieczny silnik Internet Live z ochroną SSRF (Wikipedia PL/EN + DuckDuckGo Instant, bez Gemini Grounding).',
-            'Gotowy pakiet wdrożeniowy dla Google Cloud Run (Dockerfile, cloudbuild.yaml, skrypt migracyjny).',
+            'Gotowy pakiet wdrożeniowy dla serwera GPU Linux z vLLM (VLLM_BASE_URL=http://127.0.0.1:8000).',
           ],
         },
         {
@@ -2986,7 +3003,7 @@ async function tryHandleBastillaMaxCommand(
           heading: '4. Architektura wdrożenia i skalowania',
           body: 'System działa lokalnie w procesie Node.js/Express z zamontowanym środowiskiem Vite w trybie dev oraz obsługą plików statycznych w produkcji. Obraz kontenera opiera się na lekkim Node 22 slim działającym na nieuprzywilejowanym użytkowniku node.',
           bullets: [
-            'Adresacja lokalna Ollama (OLLAMA_BASE_URL=http://127.0.0.1:11434) ograniczona do pętli zwrotnej.',
+            'Adresacja lokalna vLLM (VLLM_BASE_URL=http://127.0.0.1:8000) ograniczona do pętli zwrotnej.',
             'Kopie zapasowe archiwalnych modułów zachowano w data/backups/.',
             'Dwukierunkowa synchronizacja GitHub na gałęzi main przez GITHUB_TOKEN (bez force push).',
           ],
@@ -2998,8 +3015,8 @@ async function tryHandleBastillaMaxCommand(
           columns: ['Komponent', 'Technologia', 'Status', 'Uwagi'],
           rows: [
             ['Rdzeń komunikacji', 'VPN E2E · AES-256-GCM', 'AKTYWNY', 'Blokada cleartext 403'],
-            ['Silnik czatu', 'GPT-OSS 20B (Ollama)', mitekLlmService.getChatModelTelemetry().status, 'gpt-oss:20b + SQLite WAL'],
-            ['Moduły archiwalne', 'Gemini / vLLM / Wolna Wola', 'USUNIĘTE', 'Wyłączone'],
+            ['Silnik czatu', 'GPT-OSS 20B (vLLM 2809)', mitekLlmService.getChatModelTelemetry().status, 'openai/gpt-oss-20b + SQLite WAL'],
+            ['Moduły archiwalne', 'Gemini / Ollama / Wolna Wola', 'WYŁĄCZONE', 'Usunięte z czatu'],
             ['Bazy danych', 'SQLite WAL + D1 + KV', 'ONLINE', `${dbTel.knowledgeEntriesCount} KB / ${dbTel.d1Database.totalRows} D1`],
             ['Generator PDF', 'pdf-lib + fontkit UTF-8', 'GOTOWY', 'A4, nieograniczona liczba stron'],
             ['Procesy tła', 'worker + spherical-daemon', 'RUNNING', 'IN_PROCESS_NODE_SERVICE'],
@@ -3009,7 +3026,7 @@ async function tryHandleBastillaMaxCommand(
           title: 'Analiza ryzyk projektowych i plan mitygacji',
           columns: ['Obszar ryzyka', 'Poziom', 'Skutek', 'Środek zaradczy'],
           rows: [
-            ['Dostępność lokalnego Ollama', 'Średni', 'Brak odpowiedzi czatu bez RAM/Ollama', 'Jawny błąd GPT_OSS_OFFLINE zamiast halucynacji'],
+            ['Dostępność serwera vLLM', 'Średni', 'Brak odpowiedzi czatu bez GPU/vLLM', 'Jawny błąd VLLM_OFFLINE zamiast halucynacji'],
             ['Długie dokumenty PDF', 'Niski', 'Ucięcie tekstu przy sztywnych limitach', 'Dynamiczna paginacja tabel, sekcji i kodu bez limitu stron'],
             ['Bezpieczeństwo sekretów', 'Krytyczny', 'Wyciek kluczy API / tokenów', 'Przechowywanie wyłącznie po stronie serwera (.env 0600)'],
             ['Spójność zmian w kodzie', 'Średni', 'Regresja po edycji plików', 'Snapshot rollback przed zapisem oraz testy npm test'],
@@ -3020,21 +3037,21 @@ async function tryHandleBastillaMaxCommand(
         title: 'Kamienie milowe projektu',
         items: [
           { label: 'Faza 1: Rdzeń VPN E2E, Bastilla_OS i bazy SQLite/D1/KV', detail: 'Zaimplementowane i pokryte testami automatycznymi.', done: true },
-          { label: 'Faza 2: Usunięcie Gemini, vLLM, Wolnej Woli i kanałów Triumwiratu', detail: 'Zastąpione jednym lokalnym modelem gpt-oss:20b.', done: true },
-          { label: 'Faza 3: Bastilla Mitek + gpt-oss:20b (Ollama) + SQLite WAL', detail: 'Rozmowa przez lokalne Ollama oraz kolejka, worker i daemon.', done: true },
+          { label: 'Faza 2: Usunięcie Gemini, Ollama, Wolnej Woli i kanałów Triumwiratu', detail: 'Zastąpione jednym modelem openai/gpt-oss-20b przez vLLM.', done: true },
+          { label: 'Faza 3: Bastilla Mitek + openai/gpt-oss-20b (vLLM 2809) + SQLite WAL', detail: 'Rozmowa przez vLLM OpenAI API oraz kolejka, worker i daemon.', done: true },
           { label: 'Faza 4: Wielostronicowy generator projektów PDF A4 (UTF-8 PL)', detail: 'Pełna paginacja bez limitu stron i karta pobierania.', done: true },
           { label: 'Faza 5: Dwukierunkowa synchronizacja GitHub na gałęzi main', detail: 'Aktywna po podłączeniu .git i GITHUB_TOKEN.', done: true },
         ],
       },
       codeBlocks: [
         {
-          title: 'Konfiguracja Bastilla Mitek (gpt-oss:20b · Ollama)',
+          title: 'Konfiguracja Bastilla Mitek (openai/gpt-oss-20b · vLLM 2809)',
           language: 'yaml',
           code: [
             'service: bastilla-os-orbital-core',
-            'chat_engine: gpt-oss:20b',
-            'provider: ollama-local',
-            'ollama_base_url: http://127.0.0.1:11434',
+            'chat_engine: openai/gpt-oss-20b',
+            'provider: vllm-local',
+            'vllm_base_url: http://127.0.0.1:8000',
             'security:',
             '  vpn_e2e: ECDH-P256 + HKDF-SHA256 + AES-256-GCM',
             '  block_cleartext: true',
@@ -3344,7 +3361,7 @@ export async function processAutonomousPulse(params: {
     target: params.target,
     role: params.target === 'onboard_computer' ? 'computer' : 'ship',
     senderName: 'Bastilla Mitek',
-    content: `**Bastilla Mitek:** autonomiczne impulsy tła pozostają wyłączone. Jedyny model rozmowy to \`${llm.modelId}\` (status Ollama: \`${llm.status}\`), a usługi: worker=\`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, demon=\`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, kolejka DONE=\`${diag.queueCounts.COMPLETED}\`.`,
+    content: `**Bastilla Mitek:** autonomiczne impulsy tła pozostają wyłączone. Jedyny model rozmowy to \`${llm.modelId}\` (status vLLM Statku 2809: \`${llm.status}\`), a usługi: worker=\`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, demon=\`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, kolejka DONE=\`${diag.queueCounts.COMPLETED}\`.`,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
     engine: 'Bastilla Mitek · deterministic',

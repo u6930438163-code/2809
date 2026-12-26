@@ -17,3 +17,8 @@ Na jednym zaufanym hoście z Node 22+, Git 2.38+ i pełnym klonem main ustaw ori
 Alternatywnie uruchom osobno `node scripts/sync-2809.mjs` z GITHUB_TOKEN lub dodaj --once dla jednego cyklu. Nie uruchamiaj dwóch synchronizatorów w tym samym katalogu. Log 2809 OK zawiera SHA.
 
 Co 60 sekund proces pobiera main, scala zgodne commity i wysyła lokalne commity bez force push. SI musi zatwierdzić wybrane pliki przez git commit. Niezatwierdzone zmiany, konflikty i odrzucenie push wymagają sprawdzenia lokalnego git status oraz historii. Proces ponawia próbę co minutę. Synchronizacja nie przebudowuje produkcji ani nie restartuje serwera.
+
+## Silnik rozmowy GPT-OSS 20B przez vLLM Statku 2809
+
+Jedynym modelem konwersacji czatu jest `openai/gpt-oss-20b` uruchamiany przez lokalny serwer OpenAI-compatible **vLLM** (`VLLM_BASE_URL=http://127.0.0.1:8000`, `VLLM_MODEL=openai/gpt-oss-20b`). Wymaga serwera Linux z GPU CUDA/ROCm (`>= 16–24 GB VRAM`). Na hoście GPU uruchom `npm run model:setup` (lub `vllm serve openai/gpt-oss-20b --host 127.0.0.1 --port 8000 --max-model-len 32768 --async-scheduling`), a następnie zweryfikuj endpoint przez `npm run model:smoke`.
+

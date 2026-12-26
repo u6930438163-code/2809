@@ -154,8 +154,9 @@ export type VllmComputeMode = 'HYBRID_GPU_CPU' | 'GPU_DEDICATED' | 'CPU_ONLY';
 export type ChatEngineMode = 'GEMINI_VLLM_HYBRID' | 'LOCAL_VLLM_ONLY';
 
 export interface ChatModelTelemetry {
-  modelId: 'gpt-oss:20b';
-  provider: 'ollama-local';
+  modelId: string;
+  provider: 'vllm-local';
+  baseUrl?: string;
   status: 'UNVERIFIED' | 'READY' | 'GENERATING' | 'MISSING_MODEL' | 'OFFLINE' | 'ERROR';
   totalCalls: number;
   lastLatencyMs: number | null;

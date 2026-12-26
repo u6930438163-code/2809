@@ -179,12 +179,17 @@ describe('mitekTools & anti-hallucination guard', () => {
           executeMitekTool(name, args, { mitekEngine: engine }),
         clientOverride: {
           chat: async () => ({
-            model: 'gpt-oss:20b',
-            done: true,
-            message: {
-              role: 'assistant',
-              content: 'Moduł Bastilla_Mitek_SI został pomyślnie zintegrowany w systemie.',
-            },
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'Moduł Bastilla_Mitek_SI został pomyślnie zintegrowany w systemie.',
+                },
+                finish_reason: 'stop',
+              },
+            ],
           }),
         },
       });

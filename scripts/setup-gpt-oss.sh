@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Install the genuine 20B model on the app server (not into the Git repo).
+# Start the genuine GPT-OSS 20B model via Ship 2809's OpenAI-compatible vLLM server (not into the Git repo).
 set -euo pipefail
-export OLLAMA_HOST=127.0.0.1:11434
-export OLLAMA_NO_CLOUD=1
-if ! command -v ollama >/dev/null 2>&1; then
-  printf '%s\n' 'Install Ollama on this host from https://ollama.com/download first.' >&2
+export VLLM_BASE_URL="${VLLM_BASE_URL:-http://127.0.0.1:8000}"
+export VLLM_MODEL="${VLLM_MODEL:-openai/gpt-oss-20b}"
+export HF_HUB_DISABLE_TELEMETRY=1
+
+if ! command -v vllm >/dev/null 2>&1; then
+  printf '%s\n' 'vLLM is not installed in this environment. On a Linux GPU host (>= 16-24 GB VRAM), install vllm (pip install "vllm>=0.10.2") first.' >&2
   exit 1
 fi
-if ! ollama list >/dev/null 2>&1; then
-  printf '%s\n' 'Start the local Ollama daemon in a separate terminal:' \
-    'OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve' >&2
+
+if command -v nvidia-smi >/dev/null 2>&1 && ! nvidia-smi >/dev/null 2>&1; then
+  printf '%s\n' 'No NVIDIA GPU detected by nvidia-smi. GPT-OSS 20B via vLLM requires a CUDA/ROCm GPU host.' >&2
   exit 1
 fi
-ollama pull gpt-oss:20b
-ollama show gpt-oss:20b
-printf '%s\n' 'GPT-OSS 20B installed. Run npm run model:smoke, then npm run dev.'
+
+printf '%s\n' "Starting vLLM (${VLLM_MODEL}) on ${VLLM_BASE_URL}..."
+exec vllm serve "${VLLM_MODEL}" \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --max-model-len 32768 \
+  --async-scheduling

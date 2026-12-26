@@ -143,13 +143,14 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['GITHUB_TOKEN', pick('GITHUB_TOKEN')],
     ['GITHUB_REPOSITORY', pick('GITHUB_REPOSITORY', 'u6930438163-code/2809')],
     ['GITHUB_BRANCH', pick('GITHUB_BRANCH', 'main')],
-    ['OLLAMA_BASE_URL', pick('OLLAMA_BASE_URL', 'http://127.0.0.1:11434')],
+    ['VLLM_BASE_URL', pick('VLLM_BASE_URL', 'http://127.0.0.1:8000')],
+    ['VLLM_MODEL', pick('VLLM_MODEL', 'openai/gpt-oss-20b')],
     ['ALLOWED_ORIGINS', pick('ALLOWED_ORIGINS')],
   ];
 
   const knownKeys = new Set(orderedEntries.map(([k]) => k));
   for (const [k, v] of Object.entries(existing)) {
-    if (!knownKeys.has(k)) {
+    if (!knownKeys.has(k) && k !== 'OLLAMA_BASE_URL') {
       orderedEntries.push([k, v]);
     }
   }

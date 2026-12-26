@@ -203,9 +203,9 @@ describe('Bastilla Mitek integration suite', () => {
     assert.equal(diag.softwareOnly, true);
     assert.equal(diag.systemdAvailable, false);
     assert.equal(diag.executionMode, 'IN_PROCESS_NODE_SERVICE');
-    assert.equal(diag.ollamaConfigured, true);
+    assert.equal(diag.vllmConfigured, true);
     assert.equal(diag.aiRemoved, false);
-    assert.equal(diag.activeLlmModel, 'gpt-oss:20b (GPT-OSS 20B · Ollama lokalnie)');
+    assert.equal(diag.activeLlmModel, 'openai/gpt-oss-20b (GPT-OSS 20B · vLLM Statku 2809)');
     assert.equal(diag.pid, process.pid);
     assert.ok(diag.rssMb > 0);
     engine.close();
@@ -219,7 +219,7 @@ describe('Bastilla Mitek integration suite', () => {
     assert.equal(diagRes.ok, true);
     assert.equal(diagRes.diagnostics.softwareOnly, true);
     assert.equal(diagRes.diagnostics.aiRemoved, false);
-    assert.equal(diagRes.diagnostics.activeLlmModel, 'gpt-oss:20b (GPT-OSS 20B · Ollama lokalnie)');
+    assert.equal(diagRes.diagnostics.activeLlmModel, 'openai/gpt-oss-20b (GPT-OSS 20B · vLLM Statku 2809)');
 
     const ghRes = (await executeShipAiTool('ship2809_dispatch_command', {
       action: 'mitek_github_check',

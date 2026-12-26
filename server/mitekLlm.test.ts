@@ -4,10 +4,11 @@ import {
   MITEK_LLM_MODEL,
   MitekLlmError,
   MitekLlmService,
-  resolveLocalOllamaBaseUrl,
+  resolveConfiguredVllmModel,
+  resolveLocalVllmBaseUrl,
   stripLeakedContextBlock,
   type MitekConversationRequest,
-  type OllamaChatRequest,
+  type VllmChatRequest,
 } from './mitekLlm.ts';
 
 function makeBaseReq(text: string): MitekConversationRequest {
@@ -23,8 +24,8 @@ function makeBaseReq(text: string): MitekConversationRequest {
       nodeVersion: process.version,
       uptimeSec: 12,
       rssMb: 64,
-      activeLlmModel: `${MITEK_LLM_MODEL} (Ollama lokalnie)`,
-      ollamaConfigured: true,
+      activeLlmModel: `${MITEK_LLM_MODEL} (GPT-OSS 20B · vLLM Statku 2809)`,
+      vllmConfigured: true,
       githubTokenConfigured: false,
       hasLocalGitRepo: false,
       systemdAvailable: false,
@@ -52,28 +53,34 @@ function makeBaseReq(text: string): MitekConversationRequest {
   };
 }
 
-describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
-  it('enforces loopback HTTP OLLAMA_BASE_URL and rejects non-local hosts', () => {
-    assert.equal(resolveLocalOllamaBaseUrl('http://127.0.0.1:11434'), 'http://127.0.0.1:11434');
-    assert.equal(resolveLocalOllamaBaseUrl('http://localhost:11434'), 'http://localhost:11434');
-    assert.throws(() => resolveLocalOllamaBaseUrl('https://api.example.com'), MitekLlmError);
-    assert.throws(() => resolveLocalOllamaBaseUrl('http://192.168.1.50:11434'), MitekLlmError);
+describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
+  it('enforces loopback HTTP VLLM_BASE_URL and sole GPT-OSS 20B model', () => {
+    assert.equal(resolveLocalVllmBaseUrl('http://127.0.0.1:8000'), 'http://127.0.0.1:8000');
+    assert.equal(resolveLocalVllmBaseUrl('http://localhost:8000'), 'http://localhost:8000');
+    assert.throws(() => resolveLocalVllmBaseUrl('https://api.example.com'), MitekLlmError);
+    assert.throws(() => resolveLocalVllmBaseUrl('http://192.168.1.50:8000'), MitekLlmError);
+
+    assert.equal(resolveConfiguredVllmModel('openai/gpt-oss-20b'), 'openai/gpt-oss-20b');
+    assert.equal(resolveConfiguredVllmModel('gpt-oss:20b'), 'gpt-oss:20b');
+    assert.throws(() => resolveConfiguredVllmModel('gemini-2.5-flash'), MitekLlmError);
   });
 
-  it('reports honest READY / MISSING_MODEL / OFFLINE statuses via /api/tags', async () => {
+  it('reports honest READY / MISSING_MODEL / OFFLINE statuses via /v1/models', async () => {
     const svc = new MitekLlmService();
 
-    const ready = await svc.checkAvailability(async () =>
-      new Response(JSON.stringify({ models: [{ name: 'gpt-oss:20b' }] }), { status: 200 })
-    );
+    const ready = await svc.checkAvailability(async (url) => {
+      assert.equal(String(url), 'http://127.0.0.1:8000/v1/models');
+      return new Response(JSON.stringify({ data: [{ id: 'openai/gpt-oss-20b' }] }), { status: 200 });
+    });
     assert.equal(ready.status, 'READY');
-    assert.equal(ready.modelId, 'gpt-oss:20b');
+    assert.equal(ready.provider, 'vllm-local');
+    assert.equal(ready.modelId, 'openai/gpt-oss-20b');
 
     const missing = await svc.checkAvailability(async () =>
-      new Response(JSON.stringify({ models: [{ name: 'llama3:8b' }] }), { status: 200 })
+      new Response(JSON.stringify({ data: [{ id: 'meta-llama/Llama-3-8B' }] }), { status: 200 })
     );
     assert.equal(missing.status, 'MISSING_MODEL');
-    assert.match(missing.lastError ?? '', /ollama pull gpt-oss:20b/);
+    assert.match(missing.lastError ?? '', /vllm serve openai\/gpt-oss-20b/);
 
     const offline = await svc.checkAvailability(async () => {
       throw new Error('fetch failed ECONNREFUSED');
@@ -82,8 +89,8 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
     assert.match(offline.lastError ?? '', /OFFLINE|niedostępny/i);
   });
 
-  it('calls Ollama /api/chat with gpt-oss:20b, num_ctx=32768, medium think, and measured tok/s', async () => {
-    const captured: OllamaChatRequest[] = [];
+  it('calls Ship 2809 vLLM /v1/chat/completions with openai/gpt-oss-20b and measured tok/s', async () => {
+    const captured: VllmChatRequest[] = [];
     const svc = new MitekLlmService();
 
     const res = await svc.generateReply({
@@ -113,37 +120,40 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
         },
       ],
       transport: async (url, init) => {
-        assert.equal(String(url), 'http://127.0.0.1:11434/api/chat');
-        captured.push(JSON.parse(String(init?.body)) as OllamaChatRequest);
+        assert.equal(String(url), 'http://127.0.0.1:8000/v1/chat/completions');
+        captured.push(JSON.parse(String(init?.body)) as VllmChatRequest);
         return new Response(
           JSON.stringify({
-            model: 'gpt-oss:20b',
-            done: true,
-            eval_count: 100,
-            eval_duration: 2_000_000_000,
-            message: { role: 'assistant', content: 'Lubisz czarną kawę bez cukru.' },
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'Lubisz czarną kawę bez cukru.' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 },
           }),
           { status: 200 }
         );
       },
     });
 
-    assert.equal(MITEK_LLM_MODEL, 'gpt-oss:20b');
-    assert.equal(res.modelId, 'gpt-oss:20b');
+    assert.equal(MITEK_LLM_MODEL, 'openai/gpt-oss-20b');
+    assert.equal(res.modelId, 'openai/gpt-oss-20b');
     assert.equal(res.reply, 'Lubisz czarną kawę bez cukru.');
-    assert.equal(res.tokensPerSecond, 50);
+    assert.ok(typeof res.tokensPerSecond === 'number' && res.tokensPerSecond > 0);
     assert.equal(captured.length, 1);
-    assert.equal(captured[0].model, 'gpt-oss:20b');
+    assert.equal(captured[0].model, 'openai/gpt-oss-20b');
     assert.equal(captured[0].stream, false);
-    assert.equal(captured[0].think, 'medium');
-    assert.equal(captured[0].options?.num_ctx, 32768);
-    assert.equal(captured[0].keep_alive, '5m');
+    assert.equal(captured[0].max_tokens, 8192);
     assert.equal(captured[0].messages[0].role, 'system');
-    assert.match(captured[0].messages[0].content, /GPT-OSS 20B/);
-    assert.match(captured[0].messages[0].content, /czarna bez cukru/);
-    assert.match(captured[0].messages[0].content, /ION_CRUISE/);
-    assert.match(captured[0].messages[1].content, /Cześć Bastilla!/);
+    assert.match(String(captured[0].messages[0].content), /vLLM Statku 2809/);
+    assert.match(String(captured[0].messages[0].content), /czarna bez cukru/);
+    assert.match(String(captured[0].messages[0].content), /ION_CRUISE/);
+    assert.match(String(captured[0].messages[1].content), /Cześć Bastilla!/);
     assert.equal(svc.getChatModelTelemetry().status, 'READY');
+    assert.equal(svc.getChatModelTelemetry().provider, 'vllm-local');
   });
 
   it('strips leaked [KONTEKST BASTILLA MITEK] blocks from replies', async () => {
@@ -156,19 +166,24 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
       ...makeBaseReq('Test'),
       clientOverride: {
         chat: async () => ({
-          model: 'gpt-oss:20b',
-          done: true,
-          message: {
-            role: 'assistant',
-            content: '[KONTEKST BASTILLA MITEK]\ntajne=1\n[/KONTEKST BASTILLA MITEK]\nOK.',
-          },
+          model: 'openai/gpt-oss-20b',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: '[KONTEKST BASTILLA MITEK]\ntajne=1\n[/KONTEKST BASTILLA MITEK]\nOK.',
+              },
+              finish_reason: 'stop',
+            },
+          ],
         }),
       },
     });
     assert.equal(res.reply, 'OK.');
   });
 
-  it('retries transient 503 errors and propagates OFFLINE / 404 without fake fallback', async () => {
+  it('retries transient 503 errors and propagates VLLM_OFFLINE / 404 without fake fallback', async () => {
     let attempts = 0;
     const svc = new MitekLlmService();
     const res = await svc.generateReply({
@@ -182,9 +197,14 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
             throw err;
           }
           return {
-            model: 'gpt-oss:20b',
-            done: true,
-            message: { role: 'assistant', content: 'OK po ponowieniu.' },
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'OK po ponowieniu.' },
+                finish_reason: 'stop',
+              },
+            ],
           };
         },
       },
@@ -200,7 +220,7 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
             throw new Error('fetch failed ECONNREFUSED');
           },
         }),
-      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 503 && err.code === 'GPT_OSS_OFFLINE'
+      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 503 && err.code === 'VLLM_OFFLINE'
     );
     assert.equal(svc.getChatModelTelemetry().status, 'OFFLINE');
 
@@ -208,15 +228,15 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
       () =>
         svc.generateReply({
           ...makeBaseReq('Hello'),
-          transport: async () => new Response('model not found', { status: 404 }),
+          transport: async () => new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 }),
         }),
-      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 404 && err.code === 'GPT_OSS_MODEL_MISSING'
+      (err: unknown) => err instanceof MitekLlmError && err.statusCode === 404 && err.code === 'VLLM_MODEL_MISSING'
     );
     assert.equal(svc.getChatModelTelemetry().status, 'MISSING_MODEL');
   });
 
-  it('isolates per-channel history, strips <think>/Harmony tokens, and synthesizes reply if post-tool content is empty', async () => {
-    const captured: OllamaChatRequest[] = [];
+  it('isolates per-channel history, strips <think>/Harmony tokens, handles tool_call_id, and synthesizes empty post-tool reply', async () => {
+    const captured: VllmChatRequest[] = [];
     let round = 0;
     const svc = new MitekLlmService();
 
@@ -259,33 +279,47 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
       clientOverride: {
         chat: async (params) => {
           round += 1;
-          captured.push(params);
+          captured.push(JSON.parse(JSON.stringify(params)) as VllmChatRequest);
           if (round === 1) {
             return {
-              model: 'gpt-oss:20b:latest',
-              done: true,
-              message: {
-                role: 'assistant',
-                content: '',
-                tool_calls: [{ type: 'function', function: { name: 'ship_status', arguments: {} } }],
-              },
+              model: 'openai/gpt-oss-20b',
+              choices: [
+                {
+                  index: 0,
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [{ id: 'call_ship_1', type: 'function', function: { name: 'ship_status', arguments: '{}' } }],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
             };
           }
           if (round === 2) {
-            // Symulacja znanej sytuacji w Ollama: pusta treść po rundzie narzędzia
             return {
-              model: 'gpt-oss:20b',
-              done: true,
-              message: { role: 'assistant', content: '' },
+              model: 'openai/gpt-oss-20b',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: '' },
+                  finish_reason: 'stop',
+                },
+              ],
             };
           }
           return {
-            model: 'gpt-oss:20b:latest',
-            done: true,
-            message: {
-              role: 'assistant',
-              content: '<think>wewnętrzne rozważania</think><|channel|>final<|message|>Reaktor działa na 480 MW.',
-            },
+            model: 'openai/gpt-oss-20b',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: '<think>wewnętrzne rozważania</think><|channel|>final<|message|>Reaktor działa na 480 MW.',
+                },
+                finish_reason: 'stop',
+              },
+            ],
           };
         },
       },
@@ -296,16 +330,19 @@ describe('MitekLlmService (gpt-oss:20b via local Ollama)', () => {
     assert.deepEqual(res.toolsInvoked, ['ship_status']);
     // Kanał chan_8ball nie powinien wyciec do historii ship_2809
     assert.equal(
-      captured[0].messages.some((m) => m.content.includes('Sekret z kanału 8Ball')),
+      captured[0].messages.some((m) => String(m.content || '').includes('Sekret z kanału 8Ball')),
       false
     );
     assert.equal(
-      captured[0].messages.some((m) => m.content.includes('Wiadomość z głównego kanału')),
+      captured[0].messages.some((m) => String(m.content || '').includes('Wiadomość z głównego kanału')),
       true
     );
-    // Runda syntezy musi być bez narzędzi i z think=low
+    // Runda 2 zawiera odpowiedź tool z tool_call_id
+    const toolMsg = captured[1].messages.find((m) => m.role === 'tool');
+    assert.equal(toolMsg?.tool_call_id, 'call_ship_1');
+    assert.equal(toolMsg?.name, 'ship_status');
+    // Runda syntezy musi być bez narzędzi
     assert.equal(captured[2].tools, undefined);
-    assert.equal(captured[2].think, 'low');
+    assert.equal(captured[2].tool_choice, undefined);
   });
 });
-

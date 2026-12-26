@@ -29,7 +29,7 @@ export function createInitialTelemetry(nowIso = new Date().toISOString()): ShipT
     activeDirectives: [
       'Wyłączny kanał łączności: VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) + warstwa SSP/1.0',
       'Blokada wszystkich połączeń nieszyfrowanych oraz zewnętrznych bez tunelu (HTTP 403)',
-      'Aktywny silnik czatu: Bastilla Mitek · GPT-OSS 20B (gpt-oss:20b przez Ollama) + lokalne komendy SQLite WAL',
+      'Aktywny silnik czatu: Bastilla Mitek · GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809) + lokalne komendy SQLite WAL',
       'Sferyczny Silnik 1-Krokowy O(N)->O(1) + rendering 360° SH',
       'Silnik Uniwersalny ARS-360 (R = 0 · 360°÷24h=15) + Pierścień Honeypota BHR 4π sr + Dual-AEAD v2 (rotacja 15 min)',
       'Bastilla Mitek Worker (5 s) + Bastilla Spherical Daemon (30 s) + SQLite WAL',
@@ -46,11 +46,11 @@ export function createInitialMessages(nowIso = new Date().toISOString()): ShipMe
       role: 'ship',
       senderName: 'Bastilla Mitek',
       content:
-        'Cześć! Jestem **Bastilla Mitek** — główny moduł zarządzający **Statkiem Kosmicznym 2809**. Swobodną rozmowę prowadzi wyłącznie lokalny model **`gpt-oss:20b` (GPT-OSS 20B przez Ollama)**, a polecenia systemowe, pamięć trwałą SQLite WAL, kolejkę `bastilla-mitek-worker` oraz `bastilla-spherical-daemon` wykonuję lokalnie. Możesz pisać naturalnie albo wpisać `bastilla mitek`, `mitek kolejka`, `uda-0`, `mitek github` czy `help`.',
+        'Cześć! Jestem **Bastilla Mitek** — główny moduł zarządzający **Statkiem Kosmicznym 2809**. Swobodną rozmowę prowadzi wyłącznie model **`openai/gpt-oss-20b` (GPT-OSS 20B przez vLLM Statku 2809 · `127.0.0.1:8000`)**, a polecenia systemowe, pamięć trwałą SQLite WAL, kolejkę `bastilla-mitek-worker` oraz `bastilla-spherical-daemon` wykonuję lokalnie. Możesz pisać naturalnie albo wpisać `bastilla mitek`, `vllm status`, `mitek kolejka`, `uda-0`, `mitek github` czy `help`.',
       ts: nowIso,
       vpnSeq: 0,
       tunnelId: 'system-init',
-      engine: 'Bastilla Mitek · gpt-oss:20b',
+      engine: 'Bastilla Mitek · openai/gpt-oss-20b (vLLM)',
     },
   ];
 }
