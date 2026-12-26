@@ -1,3 +1,4 @@
+import { discoverSphericalRelations, parseDiscoveryInputJson } from '../src/utils/ars360-discovery.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { shipBastillaKnowledgeDb } from './bastillaKnowledgeDb.ts';
@@ -49,6 +50,14 @@ export interface ShipAiToolDeclaration {
 }
 
 export const SHIP_AI_TOOLS: ShipAiToolDeclaration[] = [
+  {
+    type: 'function',
+    name: 'ars360_discover',
+    description: 'Samodzielnie generuje i sprawdza hipotezy logiczne w skończonej przestrzeni sferycznej, również bez danych operatora. Zwraca dowody w postaci modeli, kontrprzykłady, równoważności, stany KNOWN/EXCLUDED/HOLD/CONFLICT i następną użyteczną obserwację. Nie przedstawiaj hipotez ani tautologii jako odkryć empirycznych.',
+    parameters: { type:'object', properties: {
+      inputJson:{type:'string', description:'Opcjonalny JSON: {"variables":["A","B"],"clauses":[["!A","B"]]}. Bez argumentu uruchom tryb ZERO_OPERATOR_DATA.'}
+    }},
+  },
   {
     type: 'function',
     name: 'github_repo_overview',
@@ -617,6 +626,9 @@ export async function executeShipAiTool(
 
   try {
     switch (name) {
+      case 'ars360_discover':
+        return discoverSphericalRelations(parseDiscoveryInputJson(args.inputJson ?? ''));
+
       case 'github_repo_overview': {
         const out = await getGitHubRepoOverview(reqFetch);
         shipBastillaSubagent.recordExecution({

@@ -6,6 +6,16 @@ import { describe, it } from 'node:test';
 import { executeShipAiTool, listWorkspaceFilesSafe, readWorkspaceFileSafe, SHIP_AI_TOOLS } from './aiTools.ts';
 
 describe('SI 2809 Authorized Project, GitHub & Workspace Tools', () => {
+  it('runs ARS-360 discovery without user input or a network call', async () => {
+    const noFetch: typeof fetch = async () => { throw new Error('Network forbidden'); };
+    const r = await executeShipAiTool('ars360_discover', {}, {fetchImpl:noFetch}) as {
+      ok:boolean; mode:string; empiricalFactsDiscovered:number; equivalentExpressions:string[][];
+    };
+    assert.equal(r.ok,true);
+    assert.equal(r.mode,'ZERO_OPERATOR_DATA');
+    assert.equal(r.empiricalFactsDiscovered,0);
+    assert.ok(r.equivalentExpressions.some(g=>g.includes('P => Q')&&g.includes('!Q => !P')));
+  });
   it('declares valid JSON Schema tools with lowercase types', () => {
     assert.ok(SHIP_AI_TOOLS.length >= 6);
     for (const tool of SHIP_AI_TOOLS) {

@@ -1,3 +1,4 @@
+import { tryDiscoveryCommand } from '../src/utils/ars360-discovery.ts';
 import { githubCommand, isSafeSyncPath, writeGitHubFile } from './github.ts';
 import { bastillaGitHubAutoSync } from './githubAutoSync.ts';
 import crypto from 'node:crypto';
@@ -458,6 +459,12 @@ function tryHandleDeterministicCommand(params: {
   const lower = trimmed.toLowerCase();
   let shipTelemetry = params.store.getState().shipTelemetry;
 
+  const discoveryReport = tryDiscoveryCommand(trimmed);
+  if (discoveryReport !== null) {
+    return { handled: true, replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer',
+      content: discoveryReport, shipTelemetry };
+  }
+
   if (lower === 'help' || lower === 'pomoc' || lower === '/help') {
     return {
       handled: true,
@@ -466,6 +473,7 @@ function tryHandleDeterministicCommand(params: {
       content: [
         'GitHub 2809 — wpisz `gh`, `gh verify`, `gh status`, `gh sync`, `gh diff`, `gh auto [status|on|off|now]` lub `gh commits`.',
         '**Dostępne polecenia Bastilla_OS Orbital Core MAX (dowództwo Statku 2809 · tunel VPN E2E + SSP/1.0):**',
+        '- `ars odkryj` — samodzielna eksploracja logiczna bez danych operatora; opcjonalny JSON z variables i clauses.',
         '- `bastilla mitek` / `mitek kolejka` / `mitek github [auto on|off|now|status | push <plik>]` / `mitek zapamietaj klucz = wartość` / `mitek pamiec` — główny silnik **Bastilla Mitek** (`openai/gpt-oss-20b` przez vLLM Statku 2809 + narzędzia GitHub + SQLite WAL)',
         '- `projekt pdf` / `raport pdf` / `pdf demo` — generuje wielostronicowy dokument projektowy **PDF A4 (UTF-8 PL)** z rzeczywistą telemetrią do natychmiastowego pobrania na czacie',
         '- `bastilla max` / `pełna wersja` — pełny pulpit **Bastilla_OS MAX** (Bazy Danych + Internet Live + narzędzia lokalne + Statek 2809 + Obrona)',

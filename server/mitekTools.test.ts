@@ -35,18 +35,19 @@ afterEach(() => {
 });
 
 describe('mitekTools & anti-hallucination guard', () => {
-  it('merges all 13 GitHub tools, 17 unique SHIP_AI_TOOLS, and 6 direct tools with zero duplicates', () => {
+  it('merges all 13 GitHub tools, 18 unique SHIP_AI_TOOLS, and 6 direct tools with zero duplicates', () => {
     assert.equal(MITEK_GITHUB_TOOLS.length, 13);
-    assert.equal(SHIP_AI_TOOLS.length, 19);
+    assert.equal(SHIP_AI_TOOLS.length, 20);
     const names = MITEK_ALL_TOOLS.map((t) => t.name);
     assert.equal(new Set(names).size, names.length);
-    assert.equal(MITEK_ALL_TOOLS.length, 36);
+    assert.equal(MITEK_ALL_TOOLS.length, 37);
     assert.ok(names.includes('workspace_write_file'));
     assert.ok(names.includes('project_run_check'));
     assert.ok(names.includes('pdf_generate_project'));
     assert.ok(names.includes('mitek_enqueue_task'));
     assert.ok(names.includes('ship_set_telemetry'));
     assert.ok(names.includes('null_node_run_eval'));
+    assert.ok(names.includes('ars360_discover'));
     assert.ok(names.includes('github_verify_and_status'));
   });
 
