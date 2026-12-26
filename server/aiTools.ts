@@ -1,3 +1,4 @@
+import { discoverDualSphere } from '../src/utils/ars360-dual-sphere.ts';
 import { discoverSphericalRelations, parseDiscoveryInputJson } from '../src/utils/ars360-discovery.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,6 +51,14 @@ export interface ShipAiToolDeclaration {
 }
 
 export const SHIP_AI_TOOLS: ShipAiToolDeclaration[] = [
+  {
+    type: 'function',
+    name: 'ars360_dual_sphere',
+    description: 'Mapuje lewą i prawą stronę formuły logicznej na wspólną sferę modeli, syntetyzuje brakującą stronę, rozróżnia równoważność globalną i warunkową oraz zwraca kontrprzykłady. Nie używa sieci ani LLM.',
+    parameters: { type:'object', properties: {
+      inputJson:{type:'string', description:'Opcjonalny JSON: {"variables":["P","Q"],"left":"P => Q","right":"!Q => !P","clauses":[]}. Pomiń jedną stronę, aby ją odtworzyć.'}
+    }},
+  },
   {
     type: 'function',
     name: 'ars360_discover',
@@ -626,6 +635,9 @@ export async function executeShipAiTool(
 
   try {
     switch (name) {
+      case 'ars360_dual_sphere':
+        return discoverDualSphere(parseDiscoveryInputJson(args.inputJson ?? ''));
+
       case 'ars360_discover':
         return discoverSphericalRelations(parseDiscoveryInputJson(args.inputJson ?? ''));
 

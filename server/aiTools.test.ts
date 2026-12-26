@@ -6,6 +6,15 @@ import { describe, it } from 'node:test';
 import { executeShipAiTool, listWorkspaceFilesSafe, readWorkspaceFileSafe, SHIP_AI_TOOLS } from './aiTools.ts';
 
 describe('SI 2809 Authorized Project, GitHub & Workspace Tools', () => {
+  it('synthesizes a missing logical side without network access', async () => {
+    const noFetch: typeof fetch = async () => { throw new Error('Network forbidden'); };
+    const r = await executeShipAiTool('ars360_dual_sphere', {inputJson:'{"left":"P => Q"}'}, {fetchImpl:noFetch}) as {
+      ok:boolean; globalEquivalent:boolean; right:string;
+    };
+    assert.equal(r.ok,true);
+    assert.equal(r.globalEquivalent,true);
+    assert.equal(r.right,'!Q => !P');
+  });
   it('runs ARS-360 discovery without user input or a network call', async () => {
     const noFetch: typeof fetch = async () => { throw new Error('Network forbidden'); };
     const r = await executeShipAiTool('ars360_discover', {}, {fetchImpl:noFetch}) as {

@@ -161,7 +161,7 @@ export const MITEK_DIRECT_TOOLS: MitekLlmToolDeclaration[] = [
   },
 ];
 
-// Deduplicated union: 13 MITEK_GITHUB_TOOLS + 18 unique SHIP_AI_TOOLS + 6 MITEK_DIRECT_TOOLS = 37 real tools
+// Deduplicated union: 13 MITEK_GITHUB_TOOLS + 19 unique SHIP_AI_TOOLS + 6 MITEK_DIRECT_TOOLS = 38 real tools
 const shipAiUniqueTools: MitekLlmToolDeclaration[] = SHIP_AI_TOOLS.filter(
   (t) => !GITHUB_TOOL_NAMES.has(t.name)
 ).map((t) => ({

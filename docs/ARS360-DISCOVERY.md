@@ -15,3 +15,9 @@ Klauzule: tablica OR wewnątrz zewnętrznego AND. `!A` to negacja A. Puste zewn�
 ## Testy
 
 `node --test src/utils/ars360-discovery.test.ts` (Node 24) lub `npm test` w środowisku projektu. Testy obejmują 256 kombinacji ukrytego stanu i maski obserwacji — nierozstrzygalne wartości pozostają HOLD. Własności formalne nie oznaczają odkrycia fizycznego ani autonomicznej inteligencji ogólnej.
+
+## Dual Sphere — dwie strony i pełna przestrzeń modeli
+
+Komenda `ars dual` odtwarza brakującą stronę formuły P => Q. Komenda `ars dual {"left":"P => Q"}` wyszukuje równoważny zapis. Podaj tylko right, aby odtworzyć lewą stronę, albo obie strony, aby niezależnie porównać ich wartości w każdej interpretacji. Unicode ¬, ⇒, ∧, ∨, ⊕, ≡ są obsługiwane. Narzędzie GPT-OSS/Mitek: `ars360_dual_sphere`.
+
+Cała sfera to wszystkie 2^n interpretacji. Cztery sektory TT, TF, FT, FF rozróżniają zgodność i różnicę stron. Silnik zwraca równoważności z ograniczonej biblioteki wzorców, pełną kanoniczną DNF, świadków różnic oraz informację, czy równoważność jest globalna, czy wynika jedynie z klauzul. Nie tworzy faktów empirycznych i nie rozwiązuje jeszcze dowolnych równań algebraicznych. 10 nowych testów obejmuje m.in. wszystkie 16 funkcji boolowskich dwóch zmiennych i odtwarzanie w obu kierunkach.
