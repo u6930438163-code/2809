@@ -1,3 +1,5 @@
+import { Ars360TrianglePanel } from './components/Ars360TrianglePanel';
+import type { evaluateTriangle } from './utils/ars-360-triangle';
 import { followRevision } from './utils/liveSync';
 import { useLiveRelease } from './useLiveRelease';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -52,6 +54,7 @@ function InnerApp() {
   const [messages, setMessages] = useState<ShipMessage[]>([]);
   const [auditLog, setAuditLog] = useState<VpnPacketLogEntry[]>([]);
 
+  const [triangle, setTriangle] = useState<ReturnType<typeof evaluateTriangle> | null>(null);
   const [booting, setBooting] = useState(true);
   const [busy, setBusy] = useState(false);
   const [bootError, setBootError] = useState('');
@@ -68,6 +71,7 @@ function InnerApp() {
       const snapshot = await vpn.sendEncryptedAction('bridge', { kind: 'sync_snapshot' });
       if (disposed || vpn.isManuallyDisconnected() || snapshot.tunnel.tunnelId !== vpn.getTunnelId()) return;
       if (!Array.isArray(snapshot.allMessages)) throw new Error('Missing snapshot');
+      setTriangle(snapshot.ars360Triangle ?? null);
       setMessages(snapshot.allMessages);
       setTunnel(snapshot.tunnel);
       setComputerTelemetry(snapshot.computerTelemetry);
@@ -96,6 +100,17 @@ function InnerApp() {
       window.removeEventListener('online', probe);
       document.removeEventListener('visibilitychange', probe);
     };
+  }, [connected]);
+
+  useEffect(() => {
+    if (!connected) { setTriangle(null); return; }
+    let disposed = false;
+    const vpn = vpnRef.current;
+    const id = vpn.getTunnelId();
+    void vpn.sendEncryptedAction('bridge', { kind: 'sync_snapshot' }).then(snapshot => {
+      if (!disposed && id === vpn.getTunnelId() && !vpn.isManuallyDisconnected()) setTriangle(snapshot.ars360Triangle ?? null);
+    }).catch(() => { if (!disposed) setTriangle(null); });
+    return () => { disposed = true; };
   }, [connected]);
 
   const connectVpn = useCallback(async () => {
@@ -585,6 +600,7 @@ function InnerApp() {
         )}
 
         <React.Suspense fallback={<div role="status">Ładowanie widoku…</div>}>
+          {!chatFullscreen && <Ars360TrianglePanel status={triangle}/>}
           {booting && !tunnel ? (
             <div className="border border-slate-800 bg-[#0d1118] p-8 text-sm text-slate-300 font-mono m-4">
               Zestawianie tunelu VPN End-to-End i uzbrajanie Tarczy Antysferycznej 2809…
