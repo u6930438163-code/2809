@@ -110,6 +110,7 @@ export interface ShipWorkerEnv {
   MCP_ALLOW_WRITES?: string;
   MCP_WRITE_TOKEN?: string;
   RELAY_AGENT_TOKEN?: string;
+  RELAY_CHATGPT_TOKEN?: string;
   ORIGIN_2809_URL?: string;
   ORIGIN_2809_ALLOWED_HOST?: string;
   ORIGIN_2809_TOKEN?: string;
