@@ -1,3 +1,4 @@
+import { NODE0_OPERATOR_ALLOWED } from './node0-coordinator.ts';
 import type { McpTool, McpToolRegistry } from './mcpTools.ts';
 import type { MitekLlmToolDeclaration } from './mitekLlm.ts';
 import type { ToolExecutionTrace, LinuxTerminalTrace } from './types.ts';
@@ -44,7 +45,7 @@ export function makeMcpTrace(name:string,value:unknown,passed:boolean,durationMs
 }
 let localRegistry:McpToolRegistry|null=null;
 export function registerLocalMcpRegistry(registry:McpToolRegistry){localRegistry=registry;}
-const allowed=new Set(['system_diagnostics','linux_terminal_info','files_list','files_read','memory_read','memory_list','tasks_status','github_main_head','ars360_relation','lambda_algebra97','python_eval','javascript_eval']);
+const allowed=NODE0_OPERATOR_ALLOWED;
 const basicAllowed=new Set(['system_diagnostics','linux_terminal_info','tasks_status','github_main_head','ars360_relation','lambda_algebra97']);
 export async function connectMcpConversation(operatorAuthorized=false):Promise<{tools:MitekLlmToolDeclaration[];execute:(name:string,args:Record<string,unknown>)=>Promise<{result:unknown;trace:ToolExecutionTrace}>;close:()=>Promise<void>}> {
   const permitted=operatorAuthorized?allowed:basicAllowed;
