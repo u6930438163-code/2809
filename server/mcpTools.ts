@@ -1,5 +1,4 @@
 import { collectGlobalSphereTelemetry } from './ars360GlobalTelemetry.ts';
-import { collectGlobalSphereTelemetry } from './ars360GlobalTelemetry.ts';
 import fs from 'node:fs/promises';
 import { node0Capabilities, node0Hash, node0Run, node0GoalPlan, node0FastPlan, node0LearnCost, type Node0Edge } from './node0-coordinator.ts';
 import { constants as F } from 'node:fs';
