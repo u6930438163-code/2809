@@ -1,21 +1,21 @@
 # Stage 1: Build frontend assets
-FROM node:22-bookworm-slim AS builder
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS builder
 WORKDIR /app
-COPY package.json package-lock.json* bun.lock* ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --no-audit --no-fund
 COPY . .
 RUN npm run build
 
 # Stage 2: Production runtime for Bastilla_OS / Statek 2809
-FROM node:22-bookworm-slim AS runner
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=8080
 ENV HOST=0.0.0.0
 
-COPY package.json package-lock.json* bun.lock* ./
-RUN npm install --no-audit --no-fund && npm cache clean --force
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --no-audit --no-fund && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY server.ts ./server.ts
