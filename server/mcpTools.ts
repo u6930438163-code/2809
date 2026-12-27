@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { node0Capabilities, node0Hash, node0Run } from './node0-coordinator.ts';
+import { node0Capabilities, node0Hash, node0Run, node0GoalPlan, node0FastPlan, type Node0Edge } from './node0-coordinator.ts';
 import { constants as F } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -33,6 +33,8 @@ const readTools=[
   descriptor('lambda_algebra97','Run existing Lambda SI Algebra 97 on two finite scalar inputs.',{x:num,sum:num},['x','sum']),
 ];
 const node0Tools=[
+  descriptor('node0_compose_fast','Find a bounded, minimum-estimated-cost read-only tool route and optionally execute it. source/target are catalog names; argsJson is per-tool base arguments; edgesJson can propose from,to,outputPath,inputKey,costMs hypotheses; mode plan or execute. No writes or elevated access.',{source:str(90),target:str(90),argsJson:str(12000),edgesJson:str(12000),maxHops:num,mode:{type:'string',enum:['plan','execute']}},['source','target']),
+  descriptor('node0_goal_plan','Generate a measured experiment and improvement instructions from a goal (e.g. improve GPT-OSS-20B task success by 10% relative). Maps known tools, untested hypotheses, excluded actions, conflicts and stopping rules. Does not change the model or claim improvement.',{goal:str(2000),targetPct:num,targetValue:num,metric:str(120),unit:str(40),direction:{type:'string',enum:['increase','decrease']},baseline:num,metricMin:num,metricMax:num,maxIterations:num},['goal']),
   descriptor('node0_capabilities','Show before/after counts, newly registered functions, reviewed composable tools and unverified flow candidates. No extra permissions.'),
   descriptor('node0_sha256','Compute SHA-256 of provided UTF-8 text locally; returns actual digest and byte length.',{text:str(MAX_FILE)},['text']),
   descriptor('node0_run_readonly','Execute a 1–6 step read-only MCP plan and return verified tool-to-tool flows. Call node0_capabilities first. planJson: {"steps":[{"id":"a","tool":"system_diagnostics","args":{}},{"id":"b","tool":"node0_sha256","args":{"text":{"$from":"a","path":["architecture"]}}}]}. Only reviewed read primitives, no writes, code execution or recursive model calls.',{planJson:str(12000)},['planJson']),
@@ -67,6 +69,7 @@ export class McpToolRegistry {
   private sandbox:{python:boolean;javascript:boolean;checkedAt:string|null}={python:false,javascript:false,checkedAt:null};
   private sandboxPending=false;
   private readonly node0Evidence=new Set<string>();
+  private readonly node0Routes=new Map<string,Node0Edge>();
   constructor(private readonly root:string,private readonly memory:McpMemory,private readonly transport:typeof fetch=fetch,private readonly askModel?:(question:string,context:string)=>Promise<unknown>) {}
   async probeSandbox(){
     if(process.env.MCP_ENABLE_SANDBOX!=='true') return this.sandbox;
@@ -92,11 +95,28 @@ export class McpToolRegistry {
   async call(name:string,args:ToolArgs,write=false):Promise<unknown>{
     const d=this.list(write).find(t=>t.name===name);if(!d)throw new Error('Tool not available or permission denied');validate(d,args);
     switch(name){
+      case 'node0_goal_plan':return node0GoalPlan({goal:redact(String(args.goal)),...(typeof args.targetPct==='number'?{targetPct:args.targetPct}:{}),...(typeof args.targetValue==='number'?{targetValue:args.targetValue}:{}),...(typeof args.unit==='string'?{unit:args.unit}:{}),...(typeof args.direction==='string'?{direction:args.direction}:{}),...(typeof args.metricMin==='number'?{metricMin:args.metricMin}:{}),...(typeof args.metricMax==='number'?{metricMax:args.metricMax}:{}),...(typeof args.metric==='string'?{metric:redact(args.metric)}:{}),...(typeof args.baseline==='number'?{baseline:args.baseline}:{}),...(typeof args.maxIterations==='number'?{maxIterations:args.maxIterations}:{})},this.list(false),this.node0Evidence);
       case 'node0_capabilities':return node0Capabilities(this.list(false),this.node0Evidence);
       case 'node0_sha256':{const text=String(args.text);if(redact(text)!==text)throw new Error('Secret-like content rejected');return node0Hash(text);}
+      case 'node0_compose_fast':{
+        const plan=node0FastPlan({source:String(args.source),target:String(args.target),...(typeof args.argsJson==='string'?{argsJson:args.argsJson}:{}),...(typeof args.edgesJson==='string'?{edgesJson:args.edgesJson}:{}),...(typeof args.maxHops==='number'?{maxHops:args.maxHops}:{})},this.list(false),[...this.node0Routes.values()]);
+        if(!plan.ok||args.mode!=='execute'||!plan.planJson)return plan;
+        const execution=await this.call('node0_run_readonly',{planJson:plan.planJson},false);
+        return {...plan,ok:Boolean((execution as {ok?:boolean}).ok),execution};
+      }
       case 'node0_run_readonly':{
         const report=await node0Run(String(args.planJson),this.list(false),(n,a)=>this.call(n,a,false));
-        for(const flow of report.flows){if(flow.state!=='VERIFIED')continue;const from=report.steps.find(s=>s.id===flow.from)?.tool,to=report.steps.find(s=>s.id===flow.to)?.tool;if(from&&to&&from!==to)this.node0Evidence.add(JSON.stringify([from,to]));}
+        for(const flow of report.flows){
+          if(flow.state!=='VERIFIED')continue;
+          const from=report.steps.find(s=>s.id===flow.from)?.tool,toStep=report.steps.find(s=>s.id===flow.to),to=toStep?.tool;
+          if(from&&to&&from!==to){
+            this.node0Evidence.add(JSON.stringify([from,to]));
+            if(flow.inputPath.length===1&&typeof flow.inputPath[0]==='string'&&this.node0Routes.size<256){
+              const key=JSON.stringify([from,to,flow.path,flow.inputPath[0]]);
+              this.node0Routes.set(key,{from,to,outputPath:flow.path as (string|number)[],inputKey:flow.inputPath[0],costMs:Math.max(1,toStep?.durationMs??1),measured:true});
+            }
+          }
+        }
         return report;
       }
       case 'si_ask':{if(!this.askModel||!String(args.question).trim())throw new Error('Model query unavailable');return this.askModel(redact(String(args.question)),redact(String(args.context??'')));}
