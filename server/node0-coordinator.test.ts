@@ -105,3 +105,26 @@ test('A* matches brute-force bounded optimal cost on deterministic random graphs
     if(best===Infinity)assert.equal(plan.state,'HOLD_NO_ROUTE');else assert.equal(plan.estimatedCostWithUncertaintyPenalty,best);
   }
 });
+
+test('bounded parallel execution preserves dependencies and result ordering',async()=>{
+  let active=0,peak=0;const done=new Set<string>();
+  const r=await node0Run(JSON.stringify({parallelism:2,steps:[
+    {id:'a',tool:'system_diagnostics',args:{}},
+    {id:'b',tool:'tasks_status',args:{}},
+    {id:'c',tool:'node0_sha256',args:{text:{$from:'a',path:['text']}}},
+    {id:'d',tool:'memory_list',args:{}}
+  ]}),cat,async(n,a)=>{
+    if(n==='node0_sha256')assert.ok(done.has('system_diagnostics'));
+    active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,5));active--;done.add(n);
+    return n==='system_diagnostics'?{text:'abc'}:n==='node0_sha256'?node0Hash(String(a.text)):{ok:true};
+  });
+  assert.equal(r.ok,true);assert.equal(peak,2);assert.equal(r.parallelism,2);assert.deepEqual(r.steps.map(s=>s.id),['a','b','c','d']);
+  await assert.rejects(node0Run(JSON.stringify({parallelism:4,steps:[{id:'a',tool:'system_diagnostics'}]}),cat,async()=>({ok:true})));
+});
+test('automatic verification instruction is targeted, opt-out and no extra tool grant',async()=>{
+  const {node0VerificationInstruction}=await import('./node0-coordinator.ts');
+  assert.equal(node0VerificationInstruction('Cześć, jak się masz?','auto'),'');
+  assert.match(node0VerificationInstruction('Oblicz 17*23, sprawdź wynik','auto'),/WERYFIKACJA NODE0/);
+  assert.equal(node0VerificationInstruction('Oblicz 17*23','off'),'');
+  assert.match(node0VerificationInstruction('Cześć','always'),/WERYFIKACJA NODE0/);
+});
