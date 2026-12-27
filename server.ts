@@ -84,7 +84,7 @@ async function startServer() {
   const IS_PROD = process.env.NODE_ENV === 'production';
   if(!Number.isInteger(PORT)||PORT<1||PORT>65535)throw new Error('Invalid PORT');
   // Feature defaults for new integration; existing host values override them.
-  for (const [k,v] of Object.entries({MCP_ENABLED:'true',MCP_TRANSPORT:'streamable-http',MCP_CLIENT_MODE:'local-api',MCP_SI_ASK_ENABLED:'true',AUTO_FALLBACK:'true',PRIMARY_PROVIDER:'gemini',FALLBACK_PROVIDER:'vllm',OPENAI_REQUIRED:'false',OPENAI_ENABLED:'false',VLLM_ENABLED:'true',MCP_ENABLE_SANDBOX:'true'})) if(!process.env[k]?.trim())process.env[k]=v;
+  for (const [k,v] of Object.entries({MCP_ENABLED:'true',MCP_TRANSPORT:'streamable-http',MCP_CLIENT_MODE:'local-api',MCP_SI_ASK_ENABLED:'true',AUTO_FALLBACK:'false',PRIMARY_PROVIDER:'vllm',VLLM_MODEL:'openai/gpt-oss-20b',OPENAI_REQUIRED:'false',OPENAI_ENABLED:'false',VLLM_ENABLED:'true',MCP_ENABLE_SANDBOX:'true'})) if(!process.env[k]?.trim())process.env[k]=v;
 
   // Real check against Ship 2809 vLLM (127.0.0.1:8100) before serving requests
   await Promise.allSettled([process.env.VLLM_ENABLED==='false'?Promise.resolve():mitekLlmService.checkAvailability(),probeGemini()]);
