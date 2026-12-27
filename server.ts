@@ -1,4 +1,5 @@
 import { createPreviewRelayAgent } from './server/previewRelay.ts';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
@@ -127,9 +128,21 @@ async function startServer() {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const wsClients = new Set<WebSocket>();
 
+  // The store replaces its message array on append and clear. Never put history on /ws.
+  let history = store.getState().messages;
+  let revision = crypto.randomUUID();
+  function currentRevision() {
+    const next = store.getState().messages;
+    if (history !== next) {
+      history = next;
+      revision = crypto.randomUUID();
+    }
+    return revision;
+  }
+
   function broadcastTelemetry() {
     const payload = JSON.stringify({
-      type: 'telemetry',
+      type: 'telemetry', revision: currentRevision(),
       tunnel: vpn.getPublicState(),
       shipTelemetry: store.getState().shipTelemetry,
       computerTelemetry: collectOnboardComputerTelemetry(store),
@@ -184,7 +197,7 @@ async function startServer() {
     wsClients.add(ws);
     ws.send(
       JSON.stringify({
-        type: 'telemetry',
+        type: 'telemetry', revision: currentRevision(),
         tunnel: vpn.getPublicState(),
         shipTelemetry: store.getState().shipTelemetry,
         computerTelemetry: collectOnboardComputerTelemetry(store),
@@ -317,6 +330,10 @@ async function startServer() {
 
   // Public status endpoint NEVER leaks private chat messages and masks host metadata when stealth cloaking is active
   app.get('/api/vpn/status', async (_req, res) => {
+    if (_req.query.revision === '1') {
+      res.set('Cache-Control', 'no-store').json({ revision: currentRevision() });
+      return;
+    }
     if (mitekLlmService.getStatus().status === 'UNVERIFIED') {
       await mitekLlmService.checkAvailability().catch(() => undefined);
     }
@@ -435,7 +452,15 @@ async function startServer() {
       const { payload, session } = await vpn.decryptPacket<DecryptedVpnAction>(packet);
 
       let responsePayload: VpnDecryptedResponsePayload;
-      if (payload.kind === 'ping') {
+      if (payload.kind === 'sync_snapshot') {
+        // Same visibility and encrypted transport as handshake bootstrap.
+        responsePayload = {
+          kind: 'synced', ok: true, tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [], allMessages: store.getState().messages,
+        };
+      } else if (payload.kind === 'ping') {
         await mitekLlmService.checkAvailability().catch(() => undefined);
         const latencyMs = Math.max(0.1, Number((Date.now() - Number(payload.clientSentAtMs || Date.now())).toFixed(1)));
         responsePayload = {
@@ -709,7 +734,13 @@ async function startServer() {
       }
 
       const encryptedReply = await vpn.encryptReply(session.tunnelId, packet.target, responsePayload);
-      broadcastTelemetry();
+      if (payload.kind !== 'sync_snapshot') {
+        // A control operation can update telemetry without appending chat.
+        if (payload.kind !== 'ping' && payload.kind !== 'upload_chunk') {
+          revision = crypto.randomUUID();
+        }
+        broadcastTelemetry();
+      }
       res.json({
         ok: true,
         packet: encryptedReply,
@@ -746,8 +777,22 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.join(WORKSPACE_ROOT, 'dist');
-    app.use(express.static(distDir));
+    const index = path.join(distDir, 'index.html');
+    const onRelease = (stat: fs.Stats) => {
+      if (!stat.size) return;
+      for (const ws of wsClients) {
+        if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"release"}');
+      }
+    };
+    fs.watchFile(index, { persistent: false, interval: 1000 }, onRelease);
+    server.once('close', () => fs.unwatchFile(index, onRelease));
+    app.use(express.static(distDir, {
+      setHeaders(res, file) {
+        if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
+      },
+    }));
     app.get('/{*splat}', (_req, res) => {
+      res.set('Cache-Control', 'no-store');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

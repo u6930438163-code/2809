@@ -140,7 +140,7 @@ export class BastillaGitHubAutoSync {
     return stdout.trim();
   }
 
-  private async executeBidirectionalGitSync(repository: string, token: string): Promise<void> {
+  private async executeBidirectionalGitSync(repository: string, token: string, committedOnly: boolean): Promise<void> {
     const remoteUrl = `https://github.com/${repository}.git`;
     const branch = await this.runGit(['branch', '--show-current']);
     if (branch !== 'main') {
@@ -156,6 +156,7 @@ export class BastillaGitHubAutoSync {
 
     // 1. Etap lokalny: zatwierdź wyłącznie bezpieczne pliki (bez .env, kluczy i baz danych)
     const statusOut = await this.runGit(['status', '--porcelain', '--untracked-files=normal']);
+    if (statusOut && committedOnly) throw new Error('Zapisz lokalne zmiany przed synchronizacją commitu.');
     if (statusOut) {
       const safeFiles: string[] = [];
       for (const line of statusOut.split('\n').filter(Boolean)) {
@@ -238,6 +239,25 @@ export class BastillaGitHubAutoSync {
     this.engine.logAudit('bastilla-github-auto-sync', 'GITHUB_BIDIRECTIONAL_SYNC_OK', true, this.lastDetail);
   }
 
+  // Wake on an existing local commit. Never stage a working tree from this trigger.
+  private readonly refChanged = (stat: fs.Stats) => {
+    if (!stat.size || !this.timer || !this.enabled) return;
+    const run = async () => {
+      if (this.inFlight) await this.inFlight;
+      if (!this.timer || !this.enabled || this.inFlight) return;
+      const upstream = await this.runGit(['rev-parse', '--verify', 'refs/remotes/origin/main']).catch(() => '');
+      if (upstream === await this.runGit(['rev-parse', 'refs/heads/main'])) return;
+      if (!this.timer || !this.enabled || this.inFlight) return;
+      this.inFlight = this.executeTick(true).finally(() => { this.inFlight = null; });
+      await this.inFlight;
+    };
+    void run().catch(() => { /* periodic sync will record persistent errors */ });
+  };
+
+  private mainRef() {
+    return path.join(this.cwd, '.git', 'refs', 'heads', 'main');
+  }
+
   public start(intervalMs?: number): void {
     if (typeof intervalMs === 'number') {
       this.intervalMs = this.clampInterval(intervalMs);
@@ -250,6 +270,9 @@ export class BastillaGitHubAutoSync {
     }
 
     const mode = this.hasLocalGitRepo() ? 'BIDIRECTIONAL_GIT_SYNC' : 'READ_ONLY_TREE_DIFF';
+    if (this.hasLocalGitRepo()) {
+      fs.watchFile(this.mainRef(), { persistent: false, interval: 750 }, this.refChanged);
+    }
     this.timer = setInterval(() => {
       void this.runNow();
     }, this.intervalMs);
@@ -267,6 +290,7 @@ export class BastillaGitHubAutoSync {
 
   public stop(): void {
     if (!this.timer) return;
+    fs.unwatchFile(this.mainRef(), this.refChanged);
     clearInterval(this.timer);
     this.timer = null;
     this.engine.logAudit('bastilla-github-auto-sync', 'AUTO_SYNC_STOPPED', true, 'Timer zatrzymany.');
@@ -280,6 +304,7 @@ export class BastillaGitHubAutoSync {
     this.persistPreferences();
 
     if (this.timer) {
+      fs.unwatchFile(this.mainRef(), this.refChanged);
       clearInterval(this.timer);
       this.timer = null;
     }
@@ -302,7 +327,7 @@ export class BastillaGitHubAutoSync {
     return this.inFlight;
   }
 
-  private async executeTick(): Promise<GitHubAutoSyncStatus> {
+  private async executeTick(committedOnly = false): Promise<GitHubAutoSyncStatus> {
     const cfg = resolveGitHubConfig();
     this.lastRunAt = new Date().toISOString();
 
@@ -319,7 +344,7 @@ export class BastillaGitHubAutoSync {
 
     if (this.hasLocalGitRepo()) {
       try {
-        await this.executeBidirectionalGitSync(cfg.repository, cfg.token);
+        await this.executeBidirectionalGitSync(cfg.repository, cfg.token, committedOnly);
         return this.getStatus();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

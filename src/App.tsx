@@ -1,3 +1,5 @@
+import { followRevision } from './utils/liveSync';
+import { useLiveRelease } from './useLiveRelease';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, Orbit, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
@@ -53,6 +55,48 @@ function InnerApp() {
   const [booting, setBooting] = useState(true);
   const [busy, setBusy] = useState(false);
   const [bootError, setBootError] = useState('');
+
+  const pendingRelease = useLiveRelease(busy || booting || view !== 'chat');
+  const notifyRevision = useRef<(value: unknown) => void>(() => {});
+  const connected = tunnel?.status === 'connected';
+  useEffect(() => {
+    if (!connected) return;
+    let disposed = false;
+    const vpn = vpnRef.current;
+    const sync = followRevision(async () => {
+      if (disposed || vpn.isManuallyDisconnected()) return;
+      const snapshot = await vpn.sendEncryptedAction('bridge', { kind: 'sync_snapshot' });
+      if (disposed || vpn.isManuallyDisconnected() || snapshot.tunnel.tunnelId !== vpn.getTunnelId()) return;
+      if (!Array.isArray(snapshot.allMessages)) throw new Error('Missing snapshot');
+      setMessages(snapshot.allMessages);
+      setTunnel(snapshot.tunnel);
+      setComputerTelemetry(snapshot.computerTelemetry);
+      setShipTelemetry(snapshot.shipTelemetry);
+    });
+    let polling = false;
+    const probe = async () => {
+      if (polling || document.hidden || disposed) return;
+      polling = true;
+      try {
+        const r = await fetch('/api/vpn/status?revision=1', {cache:'no-store', signal: AbortSignal.timeout(5000)});
+        if (r.ok) sync.notify((await r.json()).revision);
+      } catch { /* Recheck after reconnect. */ }
+      finally { polling = false; }
+    };
+    notifyRevision.current = sync.notify;
+    void probe();
+    const timer = window.setInterval(probe, 15000);
+    window.addEventListener('online', probe);
+    document.addEventListener('visibilitychange', probe);
+    return () => {
+      disposed = true;
+      sync.close();
+      notifyRevision.current = () => {};
+      clearInterval(timer);
+      window.removeEventListener('online', probe);
+      document.removeEventListener('visibilitychange', probe);
+    };
+  }, [connected]);
 
   const connectVpn = useCallback(async () => {
     setBusy(true);
@@ -125,13 +169,16 @@ function InnerApp() {
       ws = new WebSocket(`${proto}//${window.location.host}/ws`);
 
       ws.onopen = () => {
+        if (!disposed) window.dispatchEvent(new Event('ship-reconnected'));
         retryDelayMs = 250;
       };
       ws.onmessage = (evt) => {
         if (disposed) return;
         try {
           const frame = JSON.parse(evt.data);
+          if (frame.type === 'release') window.dispatchEvent(new Event('ship-reconnected'));
           if (frame.type === 'telemetry') {
+            notifyRevision.current(frame.revision);
             if (frame.tunnel) {
               setTunnel((prev) => {
                 const localId = vpnRef.current.getTunnelId();
@@ -208,7 +255,10 @@ function InnerApp() {
         setShipTelemetry(res.shipTelemetry);
         setComputerTelemetry(res.computerTelemetry);
         if (res.messagesAppended.length > 0) {
-          setMessages((prev) => [...prev, ...res.messagesAppended]);
+          setMessages((prev) => {
+          const seen = new Set(prev.map(m => m.id));
+          return [...prev, ...res.messagesAppended.filter(m => !seen.has(m.id))];
+        });
         }
       } finally {
         setBusy(false);
@@ -243,7 +293,10 @@ function InnerApp() {
       setShipTelemetry(res.shipTelemetry);
       setComputerTelemetry(res.computerTelemetry);
       if (res.messagesAppended.length > 0) {
-        setMessages((prev) => [...prev, ...res.messagesAppended]);
+        setMessages((prev) => {
+          const seen = new Set(prev.map(m => m.id));
+          return [...prev, ...res.messagesAppended.filter(m => !seen.has(m.id))];
+        });
       }
     } finally {
       setBusy(false);
@@ -395,7 +448,10 @@ function InnerApp() {
       setShipTelemetry(res.shipTelemetry);
       setComputerTelemetry(res.computerTelemetry);
       if (res.messagesAppended.length > 0) {
-        setMessages((prev) => [...prev, ...res.messagesAppended]);
+        setMessages((prev) => {
+          const seen = new Set(prev.map(m => m.id));
+          return [...prev, ...res.messagesAppended.filter(m => !seen.has(m.id))];
+        });
       }
       const reply = [...res.messagesAppended].reverse().find((m) => m.role !== 'user');
       return reply?.content || 'Wykonano polecenie w tunelu VPN E2E.';
@@ -416,6 +472,9 @@ function InnerApp() {
           : 'min-h-screen bg-[#07090e] text-slate-100 flex flex-col'
       }
     >
+      {pendingRelease && <div role="status" className="text-center text-xs p-1 bg-slate-900">
+        Nowa wersja jest gotowa. Po zakończeniu pracy wróć do pustego pola czatu, aby ją wczytać.
+      </div>}
       {/* Strict 3-zone Top Bar Contract (hidden in chat Zen full-screen mode) */}
       {!hideHeader && (
         <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">

@@ -952,6 +952,7 @@ export interface VpnDecryptedResponsePayload {
   kind:
     | 'chat_reply'
     | 'pong'
+    | 'synced'
     | 'cleared'
     | 'sphere_result'
     | 'null_node_result'

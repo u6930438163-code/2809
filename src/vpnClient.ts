@@ -244,7 +244,15 @@ export class ClientVpnTunnel {
     return data.tunnel || null;
   }
 
-  async sendEncryptedAction(
+  // Keep the tunnel sequence ordered when a snapshot races a user command.
+  private pending: Promise<void> = Promise.resolve();
+  sendEncryptedAction(target: ChatTarget, action: Record<string, unknown>, allowReconnect = true) {
+    const result = this.pending.then(() => this.transmit(target, action, allowReconnect));
+    this.pending = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async transmit(
     target: ChatTarget,
     action: Record<string, unknown>,
     allowReconnect = true
@@ -252,7 +260,7 @@ export class ClientVpnTunnel {
     if (!this.tunnelId || !this.aesKey) {
       if (allowReconnect && !this.manuallyDisconnected) {
         await this.connect();
-        return this.sendEncryptedAction(target, action, false);
+        return this.transmit(target, action, false);
       }
       throw new Error('Tunel VPN E2E jest rozłączony — połączenie zablokowane.');
     }
@@ -270,6 +278,7 @@ export class ClientVpnTunnel {
     );
 
     const res = await fetch('/api/vpn/packet', {
+      signal: action.kind === 'sync_snapshot' ? AbortSignal.timeout(12000) : undefined,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -291,7 +300,7 @@ export class ClientVpnTunnel {
         data.code === 'VPN_TUNNEL_OFFLINE'
       ) {
         await this.connect();
-        return this.sendEncryptedAction(target, action, false);
+        return this.transmit(target, action, false);
       }
       throw new Error(data.error || `Pakiet VPN odrzucony (HTTP ${res.status}).`);
     }

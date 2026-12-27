@@ -476,7 +476,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
               <label htmlFor="vpn-chat-input" className="sr-only">
                 Wiadomość VPN End-to-End
               </label>
-              <textarea
+              <textarea data-pending-files={queuedFiles.length > 0}
                 ref={textareaRef}
                 id="vpn-chat-input"
                 rows={1}

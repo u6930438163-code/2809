@@ -892,6 +892,7 @@ export interface ShipPersistedState {
 }
 
 export type DecryptedVpnAction =
+  | { kind: 'sync_snapshot' }
   | {
       kind: 'chat';
       text: string;
@@ -1028,6 +1029,7 @@ export interface VpnDecryptedResponsePayload {
   kind:
     | 'chat_reply'
     | 'pong'
+    | 'synced'
     | 'cleared'
     | 'sphere_result'
     | 'null_node_result'
