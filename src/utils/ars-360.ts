@@ -117,6 +117,15 @@ export function mapProbeSignatureToSphereDeg(signature: string): number {
 }
 
 export class ARS360UniversalEngine {
+  // Bounded 0D memory: only pure geometry, never mutable point state.
+  private readonly zeroStepGeometry = new Map<string, { angularDistanceDeg: number; closureDeg: number; mergedTheta: number }>();
+  private zeroStepHits = 0;
+  private zeroStepMisses = 0;
+
+  public zeroStepStats() {
+    return { hits: this.zeroStepHits, misses: this.zeroStepMisses, entries: this.zeroStepGeometry.size };
+  }
+
   public createPoint<TState>(
     id: string,
     thetaDeg: number,
@@ -138,9 +147,27 @@ export class ARS360UniversalEngine {
     a: SpherePoint<TA>,
     b: SpherePoint<TB>
   ): RelationResult<{ members: [TA, TB] | [TB, TA] }> {
-    const angularDistanceDeg = sphereAngularDistance(a.theta, b.theta);
-    const closureDeg = Number((SPHERE_FULL_CIRCLE_DEG - angularDistanceDeg).toFixed(9));
-    const mergedTheta = superposeAngles(a.theta, b.theta);
+    const key = `${a.theta}|${b.theta}`;
+    let geometry = this.zeroStepGeometry.get(key);
+    if (geometry) {
+      this.zeroStepHits++;
+      this.zeroStepGeometry.delete(key);
+      this.zeroStepGeometry.set(key, geometry);
+    } else {
+      this.zeroStepMisses++;
+      const angularDistanceDeg = sphereAngularDistance(a.theta, b.theta);
+      geometry = {
+        angularDistanceDeg,
+        closureDeg: Number((SPHERE_FULL_CIRCLE_DEG - angularDistanceDeg).toFixed(9)),
+        mergedTheta: superposeAngles(a.theta, b.theta),
+      };
+      if (this.zeroStepGeometry.size >= 4096) {
+        const oldest = this.zeroStepGeometry.keys().next();
+        if (!oldest.done) this.zeroStepGeometry.delete(oldest.value);
+      }
+      this.zeroStepGeometry.set(key, geometry);
+    }
+    const { angularDistanceDeg, closureDeg, mergedTheta } = geometry;
     const temporalSuperposition = Array.from(
       new Set<TemporalLayer>([a.temporalLayer, b.temporalLayer])
     ).sort();
