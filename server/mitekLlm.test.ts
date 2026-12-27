@@ -449,3 +449,21 @@ it('reports token-limit truncation instead of treating a partial answer as compl
   assert.match(result.reply, /^Częściowy raport\./);
   assert.match(result.reply, /model osiągnął limit generowania/);
 });
+
+it('one tool-free presentation pass expands a short explicit report; widgets survive parsing',async()=>{
+  const svc=new MitekLlmService();let calls=0;
+  const res=await svc.generateReply({...makeBaseReq('Napisz pełny raport o architekturze'),clientOverride:{chat:async(params,options)=>{
+    calls++;
+    if(calls===2){assert.equal(options?.finalizationOnly,true);assert.equal(params.tools,undefined);}
+    return {model:MITEK_LLM_MODEL,choices:[{message:{role:'assistant',content:calls===1?'System ma dwie warstwy.':'## Architektura\nWarstwa serwera obsługuje żądania i waliduje dane. Warstwa prezentacji renderuje wynik w interfejsie.\n\n## Ograniczenia\nDo potwierdzenia działania trzeba przeprowadzić test konfiguracji, transportu i renderowania.'},finish_reason:'stop'}]};
+  }}});
+  assert.equal(calls,2);assert.match(res.reply,/2809-ui/);assert.match(res.reply,/Ograniczenia/);
+});
+it('keeps the original successful draft when optional expansion fails',async()=>{
+  const svc=new MitekLlmService();let calls=0;
+  const res=await svc.generateReply({...makeBaseReq('Napisz pełny raport'),clientOverride:{chat:async()=>{
+    if(++calls===2)throw new Error('test timeout');
+    return {model:MITEK_LLM_MODEL,choices:[{message:{role:'assistant',content:'Wstęp do raportu.'},finish_reason:'stop'}]};
+  }}});
+  assert.equal(calls,2);assert.equal(res.reply,'Wstęp do raportu.');
+});
