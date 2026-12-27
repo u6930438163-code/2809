@@ -39,3 +39,43 @@ test('MCP si2809_status, si2809_ask and si2809_result work over authenticated St
   const badAsk=await mcpCall(client,'tools/call',{name:'si2809_ask',arguments:{question:'   '}});
   assert.equal(badAsk.json.result.isError,true);
 });
+
+test('private ChatGPT token authorizes only the text relay and never broader MCP or agent operations', async () => {
+  const f = fixture();
+  const site = 's'.repeat(48);
+  f.env.RELAY_CHATGPT_TOKEN = site;
+  const status = await f.send('/api/relay/status', site);
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).agentOnline, false);
+  assert.equal((await f.send('/api/relay/agent/poll', site, {})).status, 401);
+  assert.equal((await f.send('/api/relay/agent/complete', site, {})).status, 401);
+
+  const mcp = await handleMcpStreamableHttpRequest(new Request(PREVIEW_EDGE + '/mcp', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + site, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  }), f.env);
+  assert.equal(mcp.status, 403);
+
+  const transport: typeof fetch = async (input, init) => forwardPreviewRelay(new Request(input, init), f.env);
+  const runner = createPreviewRelayAgent(async (q) => ({ reply: 'Fixture: ' + q, model: 'fixture', provider: 'fixture' }), transport,
+    { MCP_AUTH_TOKEN: client, RELAY_AGENT_TOKEN: agent, BACKEND_AUTH_TOKEN: backend });
+  assert.equal(await runner.tick(), true);
+  assert.equal((await f.send('/api/relay/ask', site, { requestId: id, question: 'hello' })).status, 202);
+  assert.equal(await runner.tick(), true);
+  const result = await (await f.send('/api/relay/result', site, { requestId: id })).json();
+  assert.equal(result.state, 'done');
+  assert.equal(result.result.reply, 'Fixture: hello');
+  const wrong = 'w'.repeat(48);
+  f.env.RELAY_CHATGPT_TOKEN = agent;
+  assert.equal((await f.send('/api/relay/status', agent)).status, 403);
+  f.env.RELAY_CHATGPT_TOKEN = backend;
+  assert.equal((await f.send('/api/relay/status', backend)).status, 403);
+  f.env.MCP_WRITE_TOKEN = wrong;
+  f.env.MCP_ALLOW_WRITES = 'true';
+  f.env.RELAY_CHATGPT_TOKEN = wrong;
+  assert.equal((await f.send('/api/relay/status', wrong)).status, 403);
+  f.env.RELAY_CHATGPT_TOKEN = site;
+  f.env.CF_ACCESS_CLIENT_ID = 'required-id';
+  assert.equal((await f.send('/api/relay/status', site)).status, 503);
+});

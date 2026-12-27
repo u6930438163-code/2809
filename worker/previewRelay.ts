@@ -17,7 +17,16 @@ export async function forwardPreviewRelay(req:Request,env:ShipWorkerEnv):Promise
   if(agentToken.length<32||clientToken.length<32||agentToken===clientToken||agentToken===env.BACKEND_AUTH_TOKEN||agentToken===env.MCP_WRITE_TOKEN)return fail(503,'RELAY_UNCONFIGURED');
   const agent=path.startsWith('/api/relay/agent/');
   if(agent){if(req.headers.has('origin')||!await constantTimeSecretEquals(extractBearerToken(req),agentToken))return fail(401,'AGENT_AUTH_REQUIRED');}
-  else{const auth=await verifyWorkerApiAuth(req,env,'mcp');if(!auth.authorized)return fail(auth.status,auth.code);if(!await constantTimeSecretEquals(extractBearerToken(req),clientToken))return fail(403,'READ_TOKEN_REQUIRED');}
+  else{
+    // The owner-private ChatGPT Site needs only ask/result/status; its credential
+    // must not grant general MCP, origin API, WebSocket, or agent permissions.
+    const site=env.RELAY_CHATGPT_TOKEN?.trim()||'',bearer=extractBearerToken(req);
+    const reserved=[agentToken,clientToken,env.BACKEND_AUTH_TOKEN?.trim(),env.MCP_WRITE_TOKEN?.trim()];
+    const siteAllowed=site.length>=32&&!reserved.includes(site)&&await constantTimeSecretEquals(bearer,site);
+    const auth=await verifyWorkerApiAuth(req,siteAllowed?{...env,MCP_AUTH_TOKEN:site}:env,'mcp');
+    if(!auth.authorized)return fail(auth.status,auth.code);
+    if(!await constantTimeSecretEquals(bearer,siteAllowed?site:clientToken))return fail(403,'READ_TOKEN_REQUIRED');
+  }
   if(!env.SHIP_AGENT_DO)return fail(503,'RELAY_STORAGE_UNAVAILABLE');
   let body: string|undefined;
   if(req.method==='POST'){
