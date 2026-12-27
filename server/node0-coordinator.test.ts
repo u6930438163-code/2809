@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { node0Capabilities,node0Hash,node0Run,node0GoalPlan,node0FastPlan } from './node0-coordinator.ts';
+import { node0Capabilities,node0Hash,node0Run,node0GoalPlan,node0FastPlan,node0LearnCost } from './node0-coordinator.ts';
 const d=(name:string,read=true)=>({name,annotations:{readOnlyHint:read,destructiveHint:false,idempotentHint:true,openWorldHint:false}});
 const cat=[...['system_diagnostics','linux_terminal_info','files_list','files_read','memory_list','memory_read','tasks_status','github_main_head','ars360_relation','lambda_algebra97','node0_capabilities','node0_run_readonly','node0_sha256','node0_goal_plan','node0_compose_fast','python_eval','si_ask'].map(x=>d(x)),d('files_create',false)];
 const plan=(steps:unknown[])=>JSON.stringify({steps});
@@ -83,4 +83,25 @@ test('fast composer chooses verified cheaper route and excludes blocked endpoint
   assert.equal(node0FastPlan({source:'system_diagnostics',target:'files_read'},cat).state,'HOLD_NO_ROUTE');
   assert.throws(()=>node0FastPlan({source:'files_create',target:'node0_sha256'},cat));
   assert.equal(node0FastPlan({source:'system_diagnostics',target:'node0_sha256',maxHops:0},cat).state,'HOLD_NO_ROUTE');
+});
+
+test('online measured cost mean and variance; verified-only policy',()=>{
+  let edge={from:'system_diagnostics',to:'node0_sha256',outputPath:['architecture'],inputKey:'text',costMs:10,measured:true};
+  let a=node0LearnCost(edge);a=node0LearnCost({...edge,costMs:30},a);a=node0LearnCost({...edge,costMs:20},a);
+  assert.equal(a.samples,3);assert.equal(a.costMs,20);assert.equal(a.varianceAccumulator,200);
+  assert.equal(node0FastPlan({source:edge.from,target:edge.to,policy:'verified-only'},cat).state,'HOLD_NO_ROUTE');
+  const tested=node0FastPlan({source:edge.from,target:edge.to,policy:'verified-only'},cat,[a]);
+  assert.equal(tested.state,'PLAN_READY');assert.equal(tested.estimatedCostWithUncertaintyPenalty,30);
+});
+test('A* matches brute-force bounded optimal cost on deterministic random graphs',()=>{
+  const names=['ars360_relation','lambda_algebra97','memory_list','tasks_status','node0_sha256','linux_terminal_info'];
+  let seed=97;const next=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/2**32;};
+  for(let run=0;run<50;run++){
+    const edges=names.flatMap(from=>names.filter(to=>to!==from&&next()<.35).map(to=>({from,to,outputPath:['x'],inputKey:'x',costMs:1+Math.floor(next()*100),measured:true})));
+    const source=names[0],target=names[names.length-1],maxHops=4;let best=Infinity;
+    const search=(u:string,depth:number,g:number)=>{if(u===target){best=Math.min(best,g);return;}if(depth===maxHops)return;for(const e of edges)if(e.from===u)search(e.to,depth+1,g+e.costMs);};
+    search(source,0,0);
+    const plan=node0FastPlan({source,target,maxHops,policy:'verified-only'},cat,edges);
+    if(best===Infinity)assert.equal(plan.state,'HOLD_NO_ROUTE');else assert.equal(plan.estimatedCostWithUncertaintyPenalty,best);
+  }
 });
