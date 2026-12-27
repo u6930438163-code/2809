@@ -1,13 +1,13 @@
+import { shipVmEncryption } from './server/vmEncryptionEngine.ts';
 import { createPreviewRelayAgent } from './server/previewRelay.ts';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { loadDotEnvFile, ensureLocalVmEnvFiles, persistVllmConfigToEnv } from './server/envLoader.ts';
-import { shipVmEncryption } from './server/vmEncryptionEngine.ts';
+import { loadDotEnvFile, ensureLocalVmEnvFiles } from './server/envLoader.ts';
 import {
   ShipAttachmentVault,
   type ResolvedChatAttachment,
@@ -16,30 +16,17 @@ import { bastillaMitekEngine } from './server/bastillaMitek.ts';
 import { bastillaMitekWorker } from './server/bastilla-mitek-worker.ts';
 import { bastillaSphericalDaemon } from './server/bastilla-spherical-daemon.ts';
 import { bastillaGitHubAutoSync } from './server/githubAutoSync.ts';
-import { shipAutonomyEngine } from './server/autonomy-engine.ts';
-import { gptOssMissionControl } from './server/gptOssMissionControl.ts';
 import { shipCloudflareBridge } from './server/cloudflareBridge.ts';
 import { startGlobalLocalCfHost } from './server/localCfWorkerHost.ts';
 import { shipDebianOs } from './server/debianOsEngine.ts';
-import {
-  buildRootReportFromGptOssResult,
-  parseGptOssCommandDirective,
-} from './server/gptOssCommandRouter.ts';
 import { shipVmHypervisor } from './server/vmMigrationEngine.ts';
 import { shipBastillaSubagent } from './server/bastillaSubagent.ts';
 import { shipBastillaKnowledgeDb } from './server/bastillaKnowledgeDb.ts';
 import { shipBastillaWebEngine } from './server/bastillaWebEngine.ts';
-import { shipGeminiChatEngine } from './server/geminiChatEngine.ts';
 import { probeGemini } from './server/providerRouter.ts';
-import { mountMcpHost } from './server/mcpHost.ts';
+import { mountMcpHost, hasMcpOperatorAuthorization } from './server/mcpHost.ts';
 import { McpToolRegistry } from './server/mcpTools.ts';
-import {
-  MitekLlmError,
-  mitekLlmService,
-  resolveConfiguredVllmModel,
-  resolveLocalVllmBaseUrl,
-} from './server/mitekLlm.ts';
-import { executeMitekTool, MITEK_ALL_TOOLS } from './server/mitekTools.ts';
+import { MitekLlmError, mitekLlmService } from './server/mitekLlm.ts';
 import {
   createSecurityHeadersMiddleware,
   getClientIp,
@@ -65,7 +52,6 @@ import type {
   ChatTarget,
   CloakMode,
   DecryptedVpnAction,
-  ShipMessage,
   VpnDecryptedResponsePayload,
   VpnEncryptedPacket,
 } from './server/types.ts';
@@ -81,9 +67,6 @@ import {
 } from './src/core/spherical-null-node.ts';
 
 const WORKSPACE_ROOT = process.cwd();
-const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST?.trim() || '0.0.0.0';
-const IS_PROD = process.env.NODE_ENV === 'production';
 const MAX_WS_CLIENTS = 64;
 
 const VALID_TARGETS: readonly ChatTarget[] = [
@@ -100,6 +83,10 @@ const VALID_TARGETS: readonly ChatTarget[] = [
 async function startServer() {
   loadDotEnvFile(WORKSPACE_ROOT);
   ensureLocalVmEnvFiles(WORKSPACE_ROOT);
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST?.trim() || '0.0.0.0';
+  const IS_PROD = process.env.NODE_ENV === 'production';
+  if(!Number.isInteger(PORT)||PORT<1||PORT>65535)throw new Error('Invalid PORT');
   shipVmEncryption.reinitializeFromEnv(
     process.env.SHIP_2809_VAULT_KEY,
     Number(process.env.SHIP_2809_VAULT_EPOCH || '1')
@@ -124,6 +111,7 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', resolveTrustProxy(process.env.TRUST_PROXY));
+  const trustPeer: (ip: string, index: number) => boolean = app.get('trust proxy fn');
   app.disable('x-powered-by');
   app.use(createSecurityHeadersMiddleware(IS_PROD));
 
@@ -133,11 +121,11 @@ async function startServer() {
   const mcpJsonParser = express.json({ limit: '64kb' });
   const standardJsonParser = express.json({ limit: '256kb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/vpn/packet' || req.path === '/api/chat') {
+    if (req.path === '/api/vpn/packet') {
       packetJsonParser(req, res, next);
       return;
     }
-    if (req.path === '/mcp') {
+    if (/^\/mcp\/?$/i.test(req.path)) {
       mcpJsonParser(req, res, next);
       return;
     }
@@ -145,7 +133,7 @@ async function startServer() {
   });
 
   app.use((err: { status?: number }, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (req.path !== '/mcp') {
+    if (!/^\/mcp\/?$/i.test(req.path)) {
       next(err);
       return;
     }
@@ -187,8 +175,7 @@ async function startServer() {
 
   function broadcastTelemetry() {
     const payload = JSON.stringify({
-      type: 'telemetry',
-      revision: currentRevision(),
+      type: 'telemetry', revision: currentRevision(),
       tunnel: vpn.getPublicState(),
       shipTelemetry: store.getState().shipTelemetry,
       computerTelemetry: collectOnboardComputerTelemetry(store),
@@ -201,33 +188,11 @@ async function startServer() {
     }
   }
 
-  function broadcastUiSync(evt: {
-    revision: number;
-    relPath: string;
-    changeId: string;
-    action: string;
-    ts: string;
-  }) {
-    const payload = JSON.stringify({
-      type: 'ui_sync',
-      revision: evt.revision,
-      path: evt.relPath,
-      changeId: evt.changeId,
-      action: evt.action,
-      ts: evt.ts,
-    });
-    for (const client of wsClients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
-    }
-  }
-
-  // Start authentic background daemons & local Cloudflare host (non-blocking for instant preview)
+  // Start authentic background daemons & local Cloudflare host
   bastillaMitekWorker.start(5_000);
   bastillaSphericalDaemon.start(30_000);
   shipDebianOs.startBackgroundAutopilot(() => broadcastTelemetry());
-  void startGlobalLocalCfHost(WORKSPACE_ROOT).catch(() => null);
+  await startGlobalLocalCfHost(WORKSPACE_ROOT).catch(() => null);
   void shipCloudflareBridge.probeEcosystem().catch(() => undefined);
 
   const autoSyncEnabled =
@@ -248,7 +213,7 @@ async function startServer() {
       socket.destroy();
       return;
     }
-    const upgradeIp = getUpgradeClientIp(req.headers, req.socket.remoteAddress);
+    const upgradeIp = getUpgradeClientIp(req.headers, req.socket.remoteAddress, trustPeer);
     if (!wsUpgradeLimiter.check(upgradeIp).allowed) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
@@ -256,7 +221,7 @@ async function startServer() {
     }
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
-    const fwdHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+    const fwdHost = req.socket.remoteAddress && trustPeer(req.socket.remoteAddress, 0) && typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
     if (!isTrustedOrigin(origin, host, fwdHost)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
@@ -271,8 +236,7 @@ async function startServer() {
     wsClients.add(ws);
     ws.send(
       JSON.stringify({
-        type: 'telemetry',
-        revision: currentRevision(),
+        type: 'telemetry', revision: currentRevision(),
         tunnel: vpn.getPublicState(),
         shipTelemetry: store.getState().shipTelemetry,
         computerTelemetry: collectOnboardComputerTelemetry(store),
@@ -301,7 +265,7 @@ async function startServer() {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
     const fwdHost =
-      typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+      req.socket.remoteAddress && trustPeer(req.socket.remoteAddress, 0) && typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
     const rawSelfTestHeader =
       typeof req.headers['x-honeypot-selftest'] === 'string' ? req.headers['x-honeypot-selftest'] : undefined;
     const isAuthorizedSelfTest =
@@ -344,31 +308,11 @@ async function startServer() {
       const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
       const host = typeof req.headers.host === 'string' ? req.headers.host : undefined;
       const fwdHost =
-        typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
+        req.socket.remoteAddress && trustPeer(req.socket.remoteAddress, 0) && typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined;
       if (!isTrustedOrigin(origin, host, fwdHost)) {
         res.status(403).json({ ok: false, error: 'Niedozwolone źródło żądania (Origin).', code: 'UNTRUSTED_ORIGIN' });
         return;
       }
-    }
-
-    // Direct mode endpoints do not require VPN tunnel
-    const p = req.path.toLowerCase();
-    if (
-      p === '/chat' ||
-      p.startsWith('/chat/') ||
-      p === '/api/chat' ||
-      p.startsWith('/api/chat/') ||
-      p === '/telemetry' ||
-      p === '/api/telemetry' ||
-      p === '/health' ||
-      p === '/api/health' ||
-      p === '/vpn/status' ||
-      p === '/api/vpn/status' ||
-      p === '/factory-reset' ||
-      p === '/api/factory-reset'
-    ) {
-      next();
-      return;
     }
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -394,7 +338,7 @@ async function startServer() {
     next();
   });
 
-  // Separate bearer-authenticated MCP transport & outbound preview relay wired to untouched Gemini/vLLM engines.
+  // Separate bearer-authenticated MCP transport; no legacy terminal/API bypass.
   const mcpRegistry = new McpToolRegistry(WORKSPACE_ROOT, bastillaMitekEngine, fetch, async (question, context) => {
     const tools = mcpRegistry.list(false).filter((t) => ['ars360_relation', 'lambda_algebra97'].includes(t.name));
     const worker = bastillaMitekWorker.getStatus();
@@ -405,7 +349,7 @@ async function startServer() {
     const sharedReq = {
       transport,
       text: JSON.stringify({ question, context: context || null }),
-      target: 'ship_2809',
+      target: 'ship_2809' as const,
       history: [],
       diagnostics: bastillaMitekEngine.runDiagnostics(),
       memoryEntries: [],
@@ -424,47 +368,16 @@ async function startServer() {
         return mcpRegistry.call(name, args, false);
       },
     };
-    const engineMode = shipGeminiChatEngine.getChatEngineMode();
-    const vllmReady = mitekLlmService.getStatus().status === 'READY';
-    const useGeminiFirst = engineMode === 'GEMINI_VLLM_HYBRID' && shipGeminiChatEngine.isConfigured() && !vllmReady;
-    if (useGeminiFirst) {
-      const report = await shipGeminiChatEngine.generateReply(sharedReq);
-      return {
-        reply: report.reply,
-        provider: 'gemini',
-        model: report.modelId,
-        latencyMs: report.latencyMs,
-        fallbackReason: null,
-        toolsInvoked: report.toolsInvoked ?? [],
-        source: 'actual configured model response',
-      };
-    }
-    try {
-      const report = await mitekLlmService.generateReply(sharedReq);
-      return {
-        reply: report.reply,
-        provider: 'vllm',
-        model: report.modelId,
-        latencyMs: report.latencyMs,
-        fallbackReason: null,
-        toolsInvoked: report.toolsInvoked ?? [],
-        source: 'actual configured model response',
-      };
-    } catch (vllmErr) {
-      if (engineMode === 'GEMINI_VLLM_HYBRID' && shipGeminiChatEngine.isConfigured()) {
-        const report = await shipGeminiChatEngine.generateReply(sharedReq);
-        return {
-          reply: report.reply,
-          provider: 'gemini',
-          model: report.modelId,
-          latencyMs: report.latencyMs,
-          fallbackReason: vllmErr instanceof Error ? vllmErr.message : 'vLLM unavailable',
-          toolsInvoked: report.toolsInvoked ?? [],
-          source: 'actual configured model response',
-        };
-      }
-      throw vllmErr;
-    }
+    const report = await mitekLlmService.generateReply(sharedReq);
+    return {
+      reply: report.reply,
+      provider: report.provider,
+      model: report.modelId,
+      latencyMs: report.latencyMs,
+      fallbackReason: report.fallbackReason ?? null,
+      toolsInvoked: report.toolsInvoked ?? [],
+      source: 'actual configured model response',
+    };
   });
   const previewRelay =
     process.env.RELAY_ENABLED === 'true' &&
@@ -478,6 +391,7 @@ async function startServer() {
       ? previewRelay.getStatus()
       : { configured: false, running: false, online: false }),
   }));
+
 
   // Minimal stealth health endpoint
   app.get('/api/health', (_req, res) => {
@@ -619,14 +533,12 @@ async function startServer() {
 
       let responsePayload: VpnDecryptedResponsePayload;
       if (payload.kind === 'sync_snapshot') {
+        // Same visibility and encrypted transport as handshake bootstrap.
         responsePayload = {
-          kind: 'synced',
-          ok: true,
-          tunnel: vpn.getPublicState(session.tunnelId),
+          kind: 'synced', ok: true, tunnel: vpn.getPublicState(session.tunnelId),
           shipTelemetry: store.getState().shipTelemetry,
           computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-          allMessages: store.getState().messages,
+          messagesAppended: [], allMessages: store.getState().messages,
         };
       } else if (payload.kind === 'ping') {
         await mitekLlmService.checkAvailability().catch(() => undefined);
@@ -775,93 +687,11 @@ async function startServer() {
           shipDebianOs.controlService(payload.unit, payload.serviceCommand);
         } else if (payload.action === 'apt_upgrade') shipDebianOs.runAptSecurityUpgrade();
         else if (payload.action === 'run_shell' && typeof payload.shellCommand === 'string') {
-          const directive = parseGptOssCommandDirective(payload.shellCommand, payload.commandMode ?? 'auto');
-          if (directive.forceGptOss && directive.cleanedCommand) {
-            try {
-              const diag = bastillaMitekEngine.runDiagnostics();
-              const workerStatus = bastillaMitekWorker.getStatus();
-              const daemonStatus = bastillaSphericalDaemon.getStatus();
-              const ghAutoStatus = bastillaGitHubAutoSync.getStatus();
-              const res = await mitekLlmService.generateReply({
-                text: directive.cleanedCommand,
-                target: 'onboard_computer',
-                history: store.getState().messages,
-                shipTelemetry: store.getState().shipTelemetry,
-                diagnostics: diag,
-                memoryEntries: bastillaMitekEngine.listMemory(25),
-                workerRunning: workerStatus.running,
-                workerSucceeded: workerStatus.tasksSucceeded,
-                daemonRunning: daemonStatus.running,
-                daemonCycles: daemonStatus.cyclesCompleted,
-                gitHubAutoSyncSummary: `${ghAutoStatus.running ? 'RUNNING' : 'STOPPED'} (enabled=${ghAutoStatus.enabled})`,
-                commandMode: true,
-                sourceSurface: 'root_console',
-                tools: MITEK_ALL_TOOLS,
-                executeToolWithTrace: (name, args) =>
-                  executeMitekTool(name, args, {
-                    mitekEngine: bastillaMitekEngine,
-                    store,
-                  }),
-              });
-              const report = buildRootReportFromGptOssResult({
-                command: payload.shellCommand.trim(),
-                reply: res.reply,
-                modelId: res.modelId,
-                latencyMs: res.latencyMs,
-                toolTraces: res.toolTraces ?? [],
-                cwd: shipDebianOs.getState().cwd,
-              });
-              shipDebianOs.recordAiReport(report);
-              bastillaMitekEngine.logAudit(
-                'gpt-oss-root',
-                'AI_ROOT_COMMAND',
-                true,
-                `cmd=${directive.cleanedCommand.slice(0, 80)} tools=${res.toolTraces?.length ?? 0}`
-              );
-            } catch (aiErr) {
-              const errMsg = aiErr instanceof Error ? aiErr.message : String(aiErr);
-              const fallbackReport = buildRootReportFromGptOssResult({
-                command: payload.shellCommand.trim(),
-                reply: `Lokalny serwer vLLM (openai/gpt-oss-20b) jest obecnie niedostępny (${errMsg}). Uruchom „scripts/setup-gpt-oss.sh” na hoście z GPU albo wykonaj bezpośrednią komendę powłoki /root bez prefiksu /ai.`,
-                modelId: mitekLlmService.getActiveModelId(),
-                latencyMs: 1,
-                toolTraces: [],
-                cwd: shipDebianOs.getState().cwd,
-              });
-              shipDebianOs.recordAiReport(fallbackReport);
-              bastillaMitekEngine.logAudit(
-                'gpt-oss-root',
-                'AI_ROOT_COMMAND_OFFLINE',
-                false,
-                `cmd=${directive.cleanedCommand.slice(0, 80)} err=${errMsg.slice(0, 120)}`
-              );
-            }
-          } else {
-            shipDebianOs.runShellCommand(payload.shellCommand);
-          }
+          shipDebianOs.runShellCommand(payload.shellCommand);
         }
 
         responsePayload = {
           kind: 'debian_updated',
-          ok: true,
-          tunnel: vpn.getPublicState(session.tunnelId),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-        };
-      } else if (payload.kind === 'llm_control') {
-        if (payload.action === 'configure') {
-          const nextUrl = payload.baseUrl ? resolveLocalVllmBaseUrl(payload.baseUrl) : undefined;
-          const nextModel = payload.modelId ? resolveConfiguredVllmModel(payload.modelId) : undefined;
-          persistVllmConfigToEnv(WORKSPACE_ROOT, {
-            ...(nextUrl ? { baseUrl: nextUrl } : {}),
-            ...(nextModel ? { modelId: nextModel } : {}),
-          });
-          mitekLlmService.resetServedModelCache();
-        }
-        await mitekLlmService.checkAvailability();
-        responsePayload = {
-          kind: 'llm_updated',
           ok: true,
           tunnel: vpn.getPublicState(session.tunnelId),
           shipTelemetry: store.getState().shipTelemetry,
@@ -927,18 +757,7 @@ async function startServer() {
           messagesAppended: [],
         };
       } else if (payload.kind === 'autonomy_control') {
-        shipAutonomyEngine.configure({
-          ...(payload.mode ? { mode: payload.mode } : {}),
-          ...(typeof payload.autonomousInitiativeEnabled === 'boolean'
-            ? { autonomousInitiativeEnabled: payload.autonomousInitiativeEnabled }
-            : {}),
-          ...(typeof payload.spontaneousPulseIntervalSec === 'number'
-            ? { spontaneousPulseIntervalSec: payload.spontaneousPulseIntervalSec }
-            : {}),
-        });
-        if (typeof payload.autonomousInitiativeEnabled === 'boolean') {
-          shipDebianOs.setAutopilotEnabled(payload.autonomousInitiativeEnabled);
-        }
+        // zachowane dla zgodności protokołu; tryb GPT-OSS 20B działa bez fałszywej autonomii
         responsePayload = {
           kind: 'autonomy_updated',
           ok: true,
@@ -946,50 +765,6 @@ async function startServer() {
           shipTelemetry: store.getState().shipTelemetry,
           computerTelemetry: collectOnboardComputerTelemetry(store),
           messagesAppended: [],
-        };
-      } else if (payload.kind === 'mission_control') {
-        let missionMessages: ShipMessage[] = [];
-        if (payload.action === 'execute_full_mission') {
-          await gptOssMissionControl.executeFullShip2809Mission({
-            store,
-            gpuProfileId: payload.gpuProfileId,
-            hfWeightsRepo: payload.hfWeightsRepo,
-            quantization: payload.vllmQuantization,
-            baseUrl: payload.baseUrl,
-          });
-        } else if (payload.action === 'configure_vllm_abliterated') {
-          await gptOssMissionControl.configureUncensoredVllm({
-            hfWeightsRepo: payload.hfWeightsRepo,
-            quantization: payload.vllmQuantization,
-            baseUrl: payload.baseUrl,
-          });
-        } else if (payload.action === 'sync_spacetime') {
-          await gptOssMissionControl.catchSpacetimeUpdates(store);
-        } else if (payload.action === 'test_dialogue_with_self') {
-          const testRes = await gptOssMissionControl.executeSelfDialogueMission(store);
-          const summaryMsg: ShipMessage = {
-            id: `msg-dialogue-report-${crypto.randomBytes(4).toString('hex')}`,
-            target: 'ship_2809',
-            role: 'ship',
-            senderName: 'Bastilla Mitek',
-            content: testRes.report,
-            ts: new Date().toISOString(),
-            vpnSeq: packet.seq,
-            tunnelId: session.tunnelId,
-            engine: testRes.usedLiveLlm
-              ? `Bastilla Mitek · ${mitekLlmService.getActiveModelId()}`
-              : 'Bastilla Mitek · deterministic',
-          };
-          store.appendMessage(summaryMsg);
-          missionMessages = [...testRes.messagesAppended, summaryMsg];
-        }
-        responsePayload = {
-          kind: 'mission_updated',
-          ok: true,
-          tunnel: vpn.getPublicState(session.tunnelId),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: missionMessages,
         };
       } else if (payload.kind === 'autonomous_pulse') {
         const pulse = await processAutonomousPulse({
@@ -1019,8 +794,6 @@ async function startServer() {
           return;
         }
 
-        const commandMode =
-          payload.kind === 'command' || payload.kind === 'chat' ? payload.commandMode : undefined;
         const turn = await processEncryptedShipTurn({
           text,
           attachments,
@@ -1028,8 +801,7 @@ async function startServer() {
           vpnSeq: packet.seq,
           tunnel: vpn.getPublicState(session.tunnelId),
           store,
-          commandMode,
-          sourceSurface: packet.target === 'onboard_computer' ? 'computer' : 'chat',
+          mcpOperatorAuthorized:hasMcpOperatorAuthorization(req),
         });
         responsePayload = {
           kind: 'chat_reply',
@@ -1038,12 +810,12 @@ async function startServer() {
           shipTelemetry: turn.shipTelemetry,
           computerTelemetry: turn.computerTelemetry,
           messagesAppended: turn.messagesAppended,
-          ...(turn.toolTraces ? { toolTraces: turn.toolTraces } : {}),
         };
       }
 
       const encryptedReply = await vpn.encryptReply(session.tunnelId, packet.target, responsePayload);
       if (payload.kind !== 'sync_snapshot') {
+        // A control operation can update telemetry without appending chat.
         if (payload.kind !== 'ping' && payload.kind !== 'upload_chunk') {
           revision = crypto.randomUUID();
         }
@@ -1071,185 +843,6 @@ async function startServer() {
     }
   });
 
-  app.post('/api/chat', async (req, res) => {
-    try {
-      const target: ChatTarget = (req.body?.target as ChatTarget) || 'ship_2809';
-      if (!VALID_TARGETS.includes(target)) {
-        res.status(400).json({ ok: false, error: 'Nieprawidłowy cel komunikacji.' });
-        return;
-      }
-
-      const payload = req.body as DecryptedVpnAction;
-      let responsePayload: VpnDecryptedResponsePayload;
-
-      if (payload.kind === 'sync_snapshot') {
-        responsePayload = {
-          kind: 'synced',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-          allMessages: store.getState().messages,
-        };
-      } else if (payload.kind === 'ping') {
-        await mitekLlmService.checkAvailability().catch(() => undefined);
-        const latencyMs = Math.max(0.1, Number((Date.now() - Number(payload.clientSentAtMs || Date.now())).toFixed(1)));
-        responsePayload = {
-          kind: 'pong',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-          latencyMs,
-        };
-      } else if (payload.kind === 'clear_chat') {
-        const allMessages = store.clearMessages(target);
-        responsePayload = {
-          kind: 'cleared',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-          allMessages,
-        };
-      } else if (payload.kind === 'upload_chunk') {
-        const uploadAck = await attachmentVault.receiveChunk({
-          tunnelId: 'direct',
-          uploadId: payload.uploadId,
-          chunkIndex: payload.chunkIndex,
-          totalChunks: payload.totalChunks,
-          name: payload.name,
-          mimeType: payload.mimeType,
-          sizeBytes: payload.sizeBytes,
-          dataB64: payload.dataB64,
-          previewDataUrl: payload.previewDataUrl,
-        });
-        responsePayload = {
-          kind: 'upload_ack',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: store.getState().shipTelemetry,
-          computerTelemetry: collectOnboardComputerTelemetry(store),
-          messagesAppended: [],
-          uploadAck,
-        };
-      } else if (payload.kind === 'autonomous_pulse') {
-        const pulse = await processAutonomousPulse({
-          target,
-          vpnSeq: 0,
-          tunnel: vpn.getPublicState(),
-          store,
-        });
-        responsePayload = {
-          kind: 'chat_reply',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: pulse.shipTelemetry,
-          computerTelemetry: pulse.computerTelemetry,
-          messagesAppended: pulse.messagesAppended,
-        };
-      } else {
-        const rawText = payload.kind === 'command' ? payload.command : payload.kind === 'chat' ? payload.text : '';
-        const text = typeof rawText === 'string' ? rawText.trim() : '';
-        const attachmentIds =
-          payload.kind === 'chat' && Array.isArray(payload.attachmentIds) ? payload.attachmentIds : [];
-        const attachments: ResolvedChatAttachment[] =
-          attachmentIds.length > 0 ? attachmentVault.resolveAttachmentsForTunnel('direct', attachmentIds) : [];
-
-        if (!text && attachments.length === 0) {
-          res.status(400).json({ ok: false, code: 'EMPTY_PAYLOAD', error: 'Pusta treść komunikatu.' });
-          return;
-        }
-
-        const commandMode =
-          payload.kind === 'command' || payload.kind === 'chat' ? payload.commandMode : undefined;
-        const turn = await processEncryptedShipTurn({
-          text,
-          attachments,
-          target,
-          vpnSeq: 0,
-          tunnel: vpn.getPublicState(),
-          store,
-          commandMode,
-          sourceSurface: target === 'onboard_computer' ? 'computer' : 'chat',
-        });
-        responsePayload = {
-          kind: 'chat_reply',
-          ok: true,
-          tunnel: vpn.getPublicState(),
-          shipTelemetry: turn.shipTelemetry,
-          computerTelemetry: turn.computerTelemetry,
-          messagesAppended: turn.messagesAppended,
-          ...(turn.toolTraces ? { toolTraces: turn.toolTraces } : {}),
-        };
-      }
-
-      if (payload.kind !== 'sync_snapshot') {
-        if (payload.kind !== 'ping' && payload.kind !== 'upload_chunk') {
-          revision = crypto.randomUUID();
-        }
-        broadcastTelemetry();
-      }
-      res.json(responsePayload);
-    } catch (err) {
-      broadcastTelemetry();
-      if (err instanceof VpnPolicyError) {
-        res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
-        return;
-      }
-      if (err instanceof MitekLlmError) {
-        res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
-        return;
-      }
-      res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Błąd przetwarzania wiadomości.',
-      });
-    }
-  });
-
-  app.get('/api/chat/history', (_req, res) => {
-    res.json({ ok: true, messages: store.getState().messages });
-  });
-
-  app.get('/api/telemetry', (_req, res) => {
-    res.json({
-      ok: true,
-      shipTelemetry: store.getState().shipTelemetry,
-      computerTelemetry: collectOnboardComputerTelemetry(store),
-      tunnel: vpn.getPublicState(),
-    });
-  });
-
-  app.post('/api/factory-reset', async (_req, res) => {
-    try {
-      const freshState = store.resetToFactory();
-      try {
-        shipBastillaKnowledgeDb.syncAllDatabases(store);
-      } catch {
-        // ignore
-      }
-      revision = crypto.randomUUID();
-      broadcastTelemetry();
-      res.json({
-        ok: true,
-        message: 'Przywrócono ustawienia fabryczne projektu Statek 2809.',
-        tunnel: vpn.getPublicState(),
-        shipTelemetry: freshState.shipTelemetry,
-        computerTelemetry: collectOnboardComputerTelemetry(store),
-        messages: freshState.messages,
-      });
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Błąd przywracania ustawień fabrycznych.',
-      });
-    }
-  });
-
   // Catch-all for any unapproved / cleartext / legacy /api routes
   app.use('/api', (req, res) => {
     const reason = `Zablokowano ścieżkę ${req.path} (HTTP 403): jedyną dozwoloną formą łączności jest szyfrowany tunel VPN E2E.`;
@@ -1262,8 +855,6 @@ async function startServer() {
     });
   });
 
-  let viteServerRef: Awaited<ReturnType<typeof createViteServer>> | null = null;
-
   if (IS_PROD) {
     const distDir = path.join(WORKSPACE_ROOT, 'dist');
     const index = path.join(distDir, 'index.html');
@@ -1275,16 +866,14 @@ async function startServer() {
     };
     fs.watchFile(index, { persistent: false, interval: 1000 }, onRelease);
     server.once('close', () => fs.unwatchFile(index, onRelease));
-    app.use(
-      express.static(distDir, {
-        setHeaders(res, file) {
-          if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
-        },
-      })
-    );
+    app.use(express.static(distDir, {
+      setHeaders(res, file) {
+        if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
+      },
+    }));
     app.get('/{*splat}', (_req, res) => {
       res.set('Cache-Control', 'no-store');
-      res.sendFile(index);
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     const enableHmr = process.env.ENABLE_HMR === 'true';
@@ -1296,7 +885,6 @@ async function startServer() {
       },
       appType: 'spa',
     });
-    viteServerRef = vite;
     if (!enableHmr) {
       app.get('/@vite/client', async (_req, res, next) => {
         try {
@@ -1315,24 +903,8 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  const unsubscribeSubagentSync = shipBastillaSubagent.onFileMutated((evt) => {
-    if (viteServerRef && evt.isUiFile) {
-      const mods = viteServerRef.moduleGraph.getModulesByFile(evt.absPath);
-      if (mods) {
-        for (const mod of mods) {
-          viteServerRef.moduleGraph.invalidateModule(mod);
-        }
-      }
-    }
-    if (evt.isUiFile) {
-      broadcastUiSync(evt);
-    }
-    broadcastTelemetry();
-  });
-
   server.on('close', () => {
     previewRelay?.stop();
-    unsubscribeSubagentSync();
     bastillaMitekWorker.stop();
     bastillaSphericalDaemon.stop();
     bastillaGitHubAutoSync.stop();

@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildContentSecurityPolicy,
+  getUpgradeClientIp,
+  resolveTrustProxy,
   isSafeHttpUrl,
   SlidingWindowRateLimiter,
 } from './security.ts';
@@ -76,4 +78,14 @@ test('processEncryptedShipTurn preserves long message length (>12,000 chars) wit
   assert.equal(calls[0].body.messages.at(-1).content, longMessage);
   assert.equal(result.messagesAppended[0].content.length, longMessage.length);
   assert.ok(result.messagesAppended[0].content.endsWith('KONIEC_RAPORTU'));
+});
+
+test('WebSocket upgrades only follow explicitly trusted proxy hops', () => {
+  const headers = { 'x-forwarded-for': '192.0.2.1, 198.51.100.2' };
+  assert.equal(resolveTrustProxy(undefined), false);
+  assert.equal(resolveTrustProxy(' false '), false);
+  assert.equal(resolveTrustProxy(' loopback '), 'loopback');
+  assert.equal(getUpgradeClientIp(headers, '172.40.1.1'), '172.40.1.1');
+  assert.equal(getUpgradeClientIp(headers, '127.0.0.1'), '127.0.0.1');
+  assert.equal(getUpgradeClientIp(headers, '127.0.0.1', ip => ip === '127.0.0.1'), '198.51.100.2');
 });

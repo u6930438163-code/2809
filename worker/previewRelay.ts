@@ -28,8 +28,8 @@ export async function forwardPreviewRelay(req:Request,env:ShipWorkerEnv):Promise
     return new Response(res.body,{status:res.status,headers:{...headers,'Content-Type':'application/json; charset=utf-8'}});
   }catch{return fail(503,'RELAY_UNAVAILABLE');}
 }
-type Job={id:string;digest:string;created:number;state:'queued'|'claimed'|'done'|'failed'|'expired';question?:string;context?:string;claim?:string;claimed?:number;result?:unknown;finished?:number};
-type State={lastPoll:number;lastRequest:number;windowStart:number;windowCount:number;jobs:Job[]};
+type Job={host?:boolean;id:string;digest:string;created:number;state:'queued'|'claimed'|'done'|'failed'|'expired';question?:string;context?:string;claim?:string;claimed?:number;result?:unknown;finished?:number};
+type State={lastHost?:number;lastPoll:number;lastRequest:number;windowStart:number;windowCount:number;jobs:Job[]};
 const KEY='preview_relay_v1', MAX_JOBS=128, RETENTION=24*3600_000, CONTENT_TTL=10*60_000, ACTIVE_TTL=90_000, ONLINE_TTL=50_000;
 async function digest(v:unknown){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v))))).map(b=>b.toString(16).padStart(2,'0')).join('');}
 export class PreviewRelayCoordinator {
@@ -46,21 +46,44 @@ export class PreviewRelayCoordinator {
       if(!validId(b.requestId)||!bounded(b.question,2000)||!b.question.trim()||!(b.context===undefined||bounded(b.context,8000)))return reply(400,'INVALID_QUESTION');
       const id=b.requestId,q=b.question,c=String(b.context??''),hash=await digest([q,c]);const old=s.jobs.find(j=>j.id===id);
       if(old){await this.save(s);return old.digest!==hash?reply(409,'REQUEST_ID_CONFLICT'):Response.json({ok:true,requestId:id,state:old.state},{status:old.state==='done'?200:202});}
-      if(!s.lastPoll||now-s.lastPoll>=ONLINE_TTL)return reply(503,'PREVIEW_OFFLINE');
+      const cmd=q.trim(), host=cmd.startsWith('/2809');
+      const available=!!s.lastHost && now-s.lastHost<ONLINE_TTL;
+      const online=!!s.lastPoll && now-s.lastPoll<ONLINE_TTL;
+      const local=cmd==='/2809 bridge'||cmd==='/2809 help';
+      const supported=['/2809 cpu','/2809 ram','/2809 gpu','/2809 uptime','/2809 vllm'];
+      if(host && (c.trim() || (!local && !supported.includes(cmd)))) return reply(400,'INVALID_COMMAND_OR_CONTEXT');
+      if(!host&&!online)return reply(503,'PREVIEW_OFFLINE');
       if(now-s.windowStart>=60_000){s.windowStart=now;s.windowCount=0;}
-      if(s.windowCount>=6||s.jobs.length>=MAX_JOBS||s.jobs.filter(j=>['queued','claimed'].includes(j.state)).length>=6)return reply(429,'RELAY_LIMIT');
-      s.windowCount++;s.lastRequest=now;s.jobs.push({id,digest:hash,created:now,state:'queued',question:q,context:c});await this.save(s);return Response.json({ok:true,requestId:id,state:'queued'},{status:202});
+      if(s.windowCount>=4||s.jobs.length>=MAX_JOBS||s.jobs.filter(j=>['queued','claimed'].includes(j.state)).length>=4)return reply(429,'RELAY_LIMIT');
+      s.windowCount++;s.lastRequest=now;
+      if(local || (host&&!available)){
+        const replyText=JSON.stringify({bridgeVersion:2,agentOnline:online,hostDiagnostics:available,
+          ...(cmd==='/2809 help'?{commands:['/2809 bridge','/2809 help',...supported]}:{}),
+          ...(!local?{error:'HOST_DIAGNOSTICS_OFFLINE'}:{})});
+        s.jobs.push({id,digest:hash,created:now,finished:now,state:'done',
+          result:{provider:'bridge-2809',model:'none',source:'relay coordinator',reply:replyText}});
+        await this.save(s);
+        return Response.json({ok:true,requestId:id,state:'done'});
+      }
+      s.jobs.push({id,host,digest:hash,created:now,state:'queued',question:q,context:c});await this.save(s);return Response.json({ok:true,requestId:id,state:'queued'},{status:202});
     }
     if(p==='result'){
       if(!validId(b.requestId))return reply(400,'INVALID_ID');const j=s.jobs.find(x=>x.id===b.requestId);await this.save(s);if(!j)return reply(404,'UNKNOWN_REQUEST');if(j.state==='done'&&j.result===undefined)return reply(410,'RESULT_EXPIRED');return Response.json({ok:j.state!=='failed'&&j.state!=='expired',requestId:j.id,state:j.state,...(j.state==='done'?{result:j.result}:j.state==='failed'?{code:'MODEL_UNAVAILABLE'}:j.state==='expired'?{code:'REQUEST_EXPIRED'}:{})},{status:['queued','claimed'].includes(j.state)?202:200});
     }
     if(p==='agent/poll'){
-      s.lastPoll=now;const j=s.jobs.some(x=>x.state==='claimed')?undefined:s.jobs.find(x=>x.state==='queued');if(!j){await this.save(s);return Response.json({ok:true,job:null});}j.state='claimed';j.claim=crypto.randomUUID();j.claimed=now;const job={requestId:j.id,claim:j.claim,question:j.question,context:j.context};delete j.question;delete j.context;await this.save(s);return Response.json({ok:true,job});
+      const capable=b.hostDiagnostics===true;
+      if(capable)s.lastHost=now;
+      s.lastPoll=now;const j=s.jobs.some(x=>x.state==='claimed')?undefined:s.jobs.find(x=>x.state==='queued'&&(!x.host||capable));if(!j){await this.save(s);return Response.json({ok:true,job:null});}j.state='claimed';j.claim=crypto.randomUUID();j.claimed=now;const job={requestId:j.id,claim:j.claim,question:j.question,context:j.context};delete j.question;delete j.context;await this.save(s);return Response.json({ok:true,job});
     }
     if(p==='agent/complete'){
       if(!validId(b.requestId)||!bounded(b.claim,100)||typeof b.success!=='boolean')return reply(400,'INVALID_COMPLETION');const j=s.jobs.find(x=>x.id===b.requestId);if(!j||j.claim!==b.claim)return reply(409,'STALE_CLAIM');if(j.state==='done'||j.state==='failed')return Response.json({ok:true,state:j.state});if(j.state!=='claimed')return reply(409,'STALE_CLAIM');
       if(b.success&&(!record(b.result)||!bounded(b.result.reply,12000)||!bounded(b.result.model,200)||!bounded(b.result.provider,100)))return reply(400,'INVALID_RESULT');
-      j.state=b.success?'done':'failed';j.finished=now;if(b.success){const result=b.result as Record<string,unknown>;j.result={reply:result.reply,model:result.model,provider:result.provider,source:'actual configured model response through preview relay'};}await this.save(s);return Response.json({ok:true,state:j.state});
+      if(b.success && record(b.result)){
+        const diagnostic=b.result.provider==='host-diagnostics' && b.result.model==='none';
+        if(j.host?!diagnostic:(b.result.provider==='host-diagnostics'||b.result.provider==='bridge-2809'))
+          return reply(409,'RESULT_SOURCE_MISMATCH');
+      }
+      j.state=b.success?'done':'failed';j.finished=now;if(b.success){const result=b.result as Record<string,unknown>;j.result={reply:result.reply,model:result.model,provider:result.provider,source:j.host?'host diagnostic':'configured model'};}await this.save(s);return Response.json({ok:true,state:j.state});
     }
     return reply(404,'UNKNOWN_RELAY_PATH');
   });}

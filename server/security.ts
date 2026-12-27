@@ -78,22 +78,28 @@ export function getClientIp(req: Request): string {
   return normalizeClientIp(req.ip || req.socket?.remoteAddress);
 }
 
-export function getUpgradeClientIp(headers: Record<string, string | string[] | undefined>, remoteAddress?: string): string {
-  const remoteNorm = normalizeClientIp(remoteAddress);
-  const rawFwd = headers['x-forwarded-for'];
-  const fwdStr = Array.isArray(rawFwd) ? rawFwd[rawFwd.length - 1] : rawFwd;
-  // Only inspect the rightmost proxy-appended hop when the TCP peer is loopback/private reverse proxy
-  if (
-    typeof fwdStr === 'string' &&
-    fwdStr.trim() &&
-    (remoteNorm === '127.0.0.1' || remoteNorm === '::1' || remoteNorm.startsWith('10.') || remoteNorm.startsWith('172.') || remoteNorm.startsWith('192.168.'))
-  ) {
-    const hops = fwdStr.split(',').map((h) => h.trim()).filter(Boolean);
-    if (hops.length > 0) {
-      return normalizeClientIp(hops[hops.length - 1]);
-    }
+// Only explicitly configured proxy networks may supply forwarding headers.
+export function resolveTrustProxy(value?: string): string | false {
+  const setting = value?.trim();
+  if (!setting || setting === 'false' || setting === '0') return false;
+  return setting;
+}
+
+export function getUpgradeClientIp(
+  headers: Record<string, string | string[] | undefined>,
+  remoteAddress: string | undefined,
+  trustPeer: (ip: string, index: number) => boolean = () => false,
+): string {
+  const forwarded = headers['x-forwarded-for'];
+  if (!remoteAddress || !forwarded) return normalizeClientIp(remoteAddress);
+  const hops = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded).split(',');
+  let address = remoteAddress;
+  for (let i = 0; i < hops.length && trustPeer(address, i); i++) {
+    const next = hops[hops.length - 1 - i].trim();
+    if (!next) break;
+    address = next;
   }
-  return remoteNorm;
+  return normalizeClientIp(address);
 }
 
 export function isStrictJsonContentType(contentTypeHeader: string | undefined): boolean {
@@ -138,7 +144,7 @@ export function createSecurityHeadersMiddleware(isProd: boolean) {
     );
     res.setHeader('Content-Security-Policy', csp);
 
-    if (isProd && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+    if (isProd && req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 

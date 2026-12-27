@@ -1,3 +1,48 @@
+import { availableParallelism, freemem, totalmem, uptime, arch } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const runFile = promisify(execFile);
+const commands = ['/2809 help','/2809 cpu','/2809 ram','/2809 gpu','/2809 uptime','/2809 vllm'];
+
+// Only explicit incoming commands. No shell, user arguments or model-generated actions.
+async function diagnostics(question:string, context:string, env:NodeJS.ProcessEnv, transport:typeof fetch) {
+  const cmd = question.trim();
+  if (!cmd.startsWith('/2809')) return null;
+  const report = (data:unknown) => ({
+    provider:'host-diagnostics', model:'none',
+    reply:JSON.stringify({command:cmd.length<32 && commands.includes(cmd)?cmd:'unknown',
+      timestamp:new Date().toISOString(),data})
+  });
+  if (context.trim() || !commands.includes(cmd)) return report({error:'INVALID_COMMAND_OR_CONTEXT'});
+  if (cmd==='/2809 help') return report({commands});
+  if (cmd==='/2809 cpu') return report({architecture:arch(),availableThreads:availableParallelism()});
+  if (cmd==='/2809 ram') return report({totalBytes:totalmem(),freeBytes:freemem()});
+  if (cmd==='/2809 uptime') return report({uptimeSeconds:Math.floor(uptime())});
+  if (cmd==='/2809 gpu') {
+    try {
+      const {stdout}=await runFile('/usr/bin/nvidia-smi',
+        ['--query-gpu=name,memory.total,memory.used,utilization.gpu','--format=csv,noheader,nounits'],
+        {shell:false,timeout:4000,maxBuffer:16384,env:{LANG:'C',PATH:'/usr/bin:/bin'}});
+      return report({columns:['name','totalMiB','usedMiB','utilizationPercent'],rows:stdout.trim().slice(0,4096).split('\n').filter(Boolean)});
+    } catch {return report({error:'NVIDIA_SMI_UNAVAILABLE'});}
+  }
+  try {
+    const url=new URL(env.VLLM_BASE_URL || 'http://127.0.0.1:8100');
+    if(url.protocol!=='http:' || !['127.0.0.1','[::1]','localhost'].includes(url.hostname)
+       || url.username || url.password || url.search || url.hash || !['/','/v1','/v1/'].includes(url.pathname))
+      return report({error:'LOCAL_URL_REQUIRED'});
+    const headers:Record<string,string>={Accept:'application/json'};
+    if(env.VLLM_API_KEY?.trim()) headers.Authorization='Bearer '+env.VLLM_API_KEY.trim();
+    const res=await transport(url.origin+'/v1/models',{headers,redirect:'error',signal:AbortSignal.timeout(5000)});
+    if(!res.ok) return report({httpStatus:res.status});
+    const body=await res.json();
+    if(!rec(body)||!Array.isArray(body.data)) return report({error:'INVALID_RESPONSE'});
+    const ids=['openai/gpt-oss-20b','openai/gpt-oss-20b:latest','gpt-oss:20b','gpt-oss:20b:latest','gpt-oss-20b'];
+    return report({httpStatus:res.status,gptOss20bListed:body.data.some(m=>rec(m)&&typeof m.id==='string'&&ids.includes(m.id))});
+  } catch {return report({error:'LOCAL_VLLM_UNREACHABLE'});}
+}
+
 export const PREVIEW_EDGE='https://ship-2809-edge.bastilla-u6930438163.workers.dev';
 export function previewRelayCredentials(env:NodeJS.ProcessEnv=process.env){
   const host=env.MCP_AUTH_TOKEN?.trim()||'',client=env.CF_EDGE_MCP_TOKEN?.trim()||host,backend=env.CF_EDGE_BACKEND_TOKEN?.trim()||env.BACKEND_AUTH_TOKEN?.trim()||'';
@@ -46,7 +91,7 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
     if(stopped||busy||!creds)return {ok:false,hadJob:false};
     busy=true;
     try{
-      const response=await post('poll',{});
+      const response=await post('poll',{hostDiagnostics:true});
       recordSuccess();
       const j=response.job;
       if(j===null)return {ok:true,hadJob:false};
@@ -57,7 +102,7 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
       let completion:Record<string,unknown>={requestId:j.requestId,claim:j.claim,success:false};
       let succeeded=false;
       try{
-        const r=await ask(j.question,j.context);
+        const r=(await diagnostics(j.question,j.context,env,transport)) ?? await ask(j.question,j.context);
         if(rec(r)&&str(r.reply,12000)&&str(r.model,200)&&str(r.provider,100)){
           completion={...completion,success:true,result:{reply:scrub(r.reply),model:scrub(r.model),provider:scrub(r.provider)}};
           succeeded=true;
