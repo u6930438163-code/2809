@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { node0Capabilities,node0Hash,node0Run } from './node0-coordinator.ts';
+import { node0Capabilities,node0Hash,node0Run,node0GoalPlan,node0FastPlan } from './node0-coordinator.ts';
 const d=(name:string,read=true)=>({name,annotations:{readOnlyHint:read,destructiveHint:false,idempotentHint:true,openWorldHint:false}});
-const cat=[...['system_diagnostics','linux_terminal_info','files_list','files_read','memory_list','memory_read','tasks_status','github_main_head','ars360_relation','lambda_algebra97','node0_capabilities','node0_run_readonly','node0_sha256','python_eval','si_ask'].map(x=>d(x)),d('files_create',false)];
+const cat=[...['system_diagnostics','linux_terminal_info','files_list','files_read','memory_list','memory_read','tasks_status','github_main_head','ars360_relation','lambda_algebra97','node0_capabilities','node0_run_readonly','node0_sha256','node0_goal_plan','node0_compose_fast','python_eval','si_ask'].map(x=>d(x)),d('files_create',false)];
 const plan=(steps:unknown[])=>JSON.stringify({steps});
 test('before/after exact and deny unknown tools',()=>{
-  const r=node0Capabilities(cat);assert.equal(r.before.tools,10);assert.equal(r.after.tools,11);assert.equal(r.before.unorderedPairs,45);assert.equal(r.after.unorderedPairs,55);assert.equal(r.newTools.length,3);assert.ok(r.notComposable.includes('python_eval'));
+  const r=node0Capabilities(cat);assert.equal(r.before.tools,10);assert.equal(r.after.tools,11);assert.equal(r.before.unorderedPairs,45);assert.equal(r.after.unorderedPairs,55);assert.equal(r.newTools.length,5);assert.ok(r.notComposable.includes('python_eval'));
 });
 test('real hash matches known vector',()=>assert.equal(node0Hash('abc').sha256,'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'));
 test('actual result reference, three step plan and verified flow',async()=>{
@@ -36,12 +36,12 @@ test('actual MCP registry plus GPT-OSS chat operator scope, before and after',as
     const registry=new McpToolRegistry(process.cwd(),memory);
     registerLocalMcpRegistry(registry);
     const basic=await connectMcpConversation(false),operator=await connectMcpConversation(true);
-    assert.equal(basic.tools.length,6);assert.equal(operator.tools.length,13);
+    assert.equal(basic.tools.length,6);assert.equal(operator.tools.length,15);
     assert.ok(!basic.tools.some(t=>t.name.startsWith('node0_')));
     assert.equal((await basic.execute('node0_run_readonly',{planJson:'{}'})).trace.ok,false);
     const map=await operator.execute('node0_capabilities',{});
     assert.equal(map.trace.ok,true);const m=map.result as ReturnType<typeof node0Capabilities>;
-    assert.equal(m.before.tools,10);assert.equal(m.after.tools,11);assert.equal(m.catalogueBefore.tools,10);assert.equal(m.catalogueAfter.tools,13);
+    assert.equal(m.before.tools,10);assert.equal(m.after.tools,11);assert.equal(m.catalogueBefore.tools,10);assert.equal(m.catalogueAfter.tools,15);
     const out=await operator.execute('node0_run_readonly',{planJson:plan([
       {id:'os',tool:'system_diagnostics',args:{}},
       {id:'hash',tool:'node0_sha256',args:{text:{$from:'os',path:['architecture']}}},
@@ -52,9 +52,35 @@ test('actual MCP registry plus GPT-OSS chat operator scope, before and after',as
     assert.deepEqual(report.steps[1].value,node0Hash(os.architecture));
     assert.equal((report.steps[2].value as {angularDistanceDeg:number}).angularDistanceDeg,20);
     const fresh=await operator.execute('node0_capabilities',{});const updated=fresh.result as ReturnType<typeof node0Capabilities>;assert.equal(updated.antisphere.KNOWN,1);assert.equal(updated.antisphere.HOLD,109);assert.deepEqual(updated.verifiedPairs,[{from:'system_diagnostics',to:'node0_sha256'}]);
+    const goal=await operator.execute('node0_goal_plan',{goal:'Improve GPT-OSS-20B task success',targetPct:10,baseline:70});assert.equal(goal.trace.ok,true);assert.ok(Math.abs((goal.result as {target:number}).target-77)<1e-8);
+    const fast=await operator.execute('node0_compose_fast',{source:'system_diagnostics',target:'node0_sha256',mode:'execute'});assert.equal(fast.trace.ok,true);assert.equal((fast.result as {execution:{counts:{verifiedFlows:number}}}).execution.counts.verifiedFlows,1);
     const denied=await operator.execute('node0_run_readonly',{planJson:plan([{id:'bad',tool:'files_create',args:{name:'bad.txt',content:'no'}}])});
     assert.equal(denied.trace.ok,false);
     console.log(JSON.stringify({basicTools:basic.tools.length,operatorTools:operator.tools.length,map:m,run:{counts:report.counts,flows:report.flows}},null,2));
     await basic.close();await operator.close();
   }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+test('goal-based relative target, baseline missing and infeasible target',()=>{
+  const ready=node0GoalPlan({goal:'Improve GPT-OSS task success',targetPct:10,baseline:70,maxIterations:3},cat);
+  assert.equal(ready.state,'READY_FOR_EXPERIMENT');assert.ok(Math.abs(ready.target!-77)<1e-8);assert.equal(ready.maxIterations,3);
+  assert.equal(node0GoalPlan({goal:'Improve model',targetPct:10},cat).state,'HOLD_BASELINE');
+  assert.equal(node0GoalPlan({goal:'Improve model',targetPct:10,baseline:95},cat).state,'CONFLICT');
+  assert.equal(node0GoalPlan({goal:'Improve model',targetPct:10,baseline:0},cat).state,'CONFLICT');
+  assert.throws(()=>node0GoalPlan({goal:'',targetPct:10},cat));
+  const latency=node0GoalPlan({goal:'Reduce response latency',metric:'latency',unit:'ms',direction:'decrease',targetPct:10,baseline:500},cat);
+  assert.equal(latency.target,450);assert.equal(latency.state,'READY_FOR_EXPERIMENT');
+  const absolute=node0GoalPlan({goal:'Reduce memory',metric:'memory',unit:'MiB',direction:'decrease',targetValue:800,baseline:1000},cat);
+  assert.equal(absolute.target,800);assert.equal(absolute.state,'READY_FOR_EXPERIMENT');
+  assert.equal(node0GoalPlan({goal:'Improve anything'},cat).state,'HOLD_METRIC');
+});
+
+test('fast composer chooses verified cheaper route and excludes blocked endpoints',()=>{
+  const direct=node0FastPlan({source:'system_diagnostics',target:'node0_sha256'},cat);
+  assert.equal(direct.state,'PLAN_READY');assert.equal(direct.route?.length,1);assert.equal(direct.route?.[0].measured,false);
+  const known=node0FastPlan({source:'system_diagnostics',target:'node0_sha256'},cat,[{from:'system_diagnostics',to:'node0_sha256',outputPath:['architecture'],inputKey:'text',costMs:2,measured:true}]);
+  assert.equal(known.estimatedCostWithUncertaintyPenalty,2);assert.equal(known.route?.[0].measured,true);
+  assert.equal(node0FastPlan({source:'system_diagnostics',target:'files_read'},cat).state,'HOLD_NO_ROUTE');
+  assert.throws(()=>node0FastPlan({source:'files_create',target:'node0_sha256'},cat));
+  assert.equal(node0FastPlan({source:'system_diagnostics',target:'node0_sha256',maxHops:0},cat).state,'HOLD_NO_ROUTE');
 });
