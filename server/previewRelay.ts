@@ -57,9 +57,17 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
       let completion:Record<string,unknown>={requestId:j.requestId,claim:j.claim,success:false};
       let succeeded=false;
       try{
+        // Refuse legacy command jobs even when the edge is an older deployment.
+        if(/^\/2809(?:\s|$)/i.test(j.question.trim()))throw new Error('TEXT_ONLY_RELAY');
         const r=await ask(j.question,j.context);
-        if(rec(r)&&str(r.reply,12000)&&str(r.model,200)&&str(r.provider,100)){
-          completion={...completion,success:true,result:{reply:scrub(r.reply),model:scrub(r.model),provider:scrub(r.provider)}};
+        if(rec(r)&&typeof r.reply==='string'&&str(r.model,200)&&str(r.provider,100)&&!['host-diagnostics','bridge-2809'].includes(r.provider)){
+          const clean=scrub(r.reply), marker='\n\n[Odpowiedź skrócona przez limit mostu 2809; poproś o dalszą część.]';
+          let limit=Math.min(clean.length,12000);
+          const clipped=()=>limit<clean.length?clean.slice(0,Math.max(0,limit-marker.length)).replace(/[\uD800-\uDBFF]$/,'')+marker:clean;
+          const result={reply:clipped(),model:scrub(r.model),provider:scrub(r.provider)};
+          // Reserve room for JSON escaping, UTF-8 bytes and completion metadata.
+          while(Buffer.byteLength(JSON.stringify(result),'utf8')>60*1024&&limit>marker.length){limit=Math.floor(limit*0.8);result.reply=clipped();}
+          completion={...completion,success:true,result};
           succeeded=true;
         }
       }catch{/* never synthesize output or retry a model call */}

@@ -105,6 +105,8 @@ test('sanitizeMarkdownUrl blocks javascript:, data:, vbscript: and allows safe l
   assert.equal(sanitizeMarkdownUrl('https://example.org/test'), 'https://example.org/test');
   assert.equal(sanitizeMarkdownUrl('mailto:info@example.org'), 'mailto:info@example.org');
   assert.equal(sanitizeMarkdownUrl('#section-1'), '#section-1');
+  assert.equal(sanitizeMarkdownUrl('/\\evil.example/path'), '');
+  assert.equal(sanitizeMarkdownUrl('/\n/evil.example/path'), '');
 });
 
 test('validateInteractiveWidget rejects invalid color injection and evaluateSimulatorOutput computes deterministically', () => {
@@ -143,4 +145,13 @@ test('validateInteractiveWidget rejects invalid color injection and evaluateSimu
   assert.ok(arrayTable && arrayTable.type === 'table');
   assert.equal(arrayTable.columns[0].label, 'Nazwa');
   assert.equal(arrayTable.rows[1][arrayTable.columns[1].key], 'Katalog');
+});
+
+
+test('malformed widget does not consume following valid widget or trailing prose', () => {
+  const segments = parseInteractiveMessage(['Wstęp','```2809-ui','{"type":"metrics","items": [','```2809-ui',JSON.stringify({type:'checklist',items:[{id:'one',label:'Test',done:false}]}),'```','Dalszy opis'].join('\n'));
+  const widgets=segments.filter(s=>s.kind==='widget');
+  assert.equal(widgets.length,1);
+  assert.equal(widgets[0].widget.type,'checklist');
+  assert.ok(segments.some(s=>s.kind==='markdown'&&s.content.includes('Dalszy opis')));
 });

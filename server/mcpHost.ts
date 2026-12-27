@@ -33,8 +33,9 @@ function auth(req:Request):{fingerprint:string;write:boolean}|null{
   const header=req.headers.authorization; if(typeof header!=='string'||header.length>1024||!header.startsWith('Bearer '))return null;
   const token=header.slice(7), read=process.env.MCP_AUTH_TOKEN?.trim()||'',write=process.env.MCP_WRITE_TOKEN?.trim()||'';
   if(token.length<32)return null;
-  if(process.env.MCP_ALLOW_WRITES==='true'&&write.length>=32&&write!==read&&equals(token,write))return {fingerprint:hash(token),write:true};
-  if(read.length>=32&&equals(token,read))return {fingerprint:hash(token),write:false};
+  const reserved=[process.env.BACKEND_AUTH_TOKEN,process.env.RELAY_AGENT_TOKEN,process.env.RELAY_CHATGPT_TOKEN].map(v=>v?.trim()).filter(Boolean);
+  if(process.env.MCP_ALLOW_WRITES==='true'&&write.length>=32&&write!==read&&!reserved.includes(write)&&equals(token,write))return {fingerprint:hash(token),write:true};
+  if(read.length>=32&&!reserved.includes(read)&&equals(token,read))return {fingerprint:hash(token),write:false};
   return null;
 }
 function safeTransport(req:Request){

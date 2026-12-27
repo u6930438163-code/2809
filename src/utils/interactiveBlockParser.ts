@@ -165,7 +165,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function sanitizeMarkdownUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return '';
+  if (!trimmed || /[\\\u0000-\u001f\u007f]/.test(trimmed)) return '';
   if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
     return trimmed;
   }
@@ -594,6 +594,7 @@ export interface ExtractedWidgetBlock {
   end: number;
   full: string;
   body: string;
+  incomplete?: boolean;
 }
 
 /**
@@ -623,6 +624,7 @@ export function extract2809UiBlocks(content: string): ExtractedWidgetBlock[] {
 
     let bodyEnd = -1;
     let closingEnd = -1;
+    let incomplete = false;
 
     if (content[pos] === '{' || content[pos] === '[') {
       let depth = 0;
@@ -678,7 +680,15 @@ export function extract2809UiBlocks(content: string): ExtractedWidgetBlock[] {
       const closeRe = /^[ \t]*```[ \t]*(?:\r?\n|$)/gm;
       closeRe.lastIndex = bodyStart;
       const closeMatch = closeRe.exec(content);
-      if (closeMatch) {
+      // A malformed block must not consume the next valid widget's closing fence.
+      const nextOpenRe = /^[ \t]*```2809-ui[ \t]*(?:\r?\n|[ \t]+(?=[{\[]))/gm;
+      nextOpenRe.lastIndex = bodyStart;
+      const nextOpen = nextOpenRe.exec(content);
+      if (nextOpen && (!closeMatch || nextOpen.index < closeMatch.index)) {
+        bodyEnd = nextOpen.index;
+        closingEnd = nextOpen.index;
+        incomplete = true;
+      } else if (closeMatch) {
         bodyEnd = closeMatch.index;
         closingEnd = closeMatch.index + closeMatch[0].length;
         if (content[closingEnd - 1] === '\n') {
@@ -697,6 +707,7 @@ export function extract2809UiBlocks(content: string): ExtractedWidgetBlock[] {
       end: closingEnd,
       full: content.slice(start, closingEnd),
       body: content.slice(bodyStart, bodyEnd),
+      ...(incomplete ? { incomplete: true } : {}),
     });
 
     openRe.lastIndex = closingEnd;
@@ -718,7 +729,7 @@ export function replace2809UiBlocks(
     if (block.start > lastIndex) {
       parts.push(content.slice(lastIndex, block.start));
     }
-    parts.push(replacer(block.full, block.body));
+    parts.push(block.incomplete ? block.full : replacer(block.full, block.body));
     lastIndex = block.end;
   }
   if (lastIndex < content.length) {
@@ -746,7 +757,7 @@ export function parseInteractiveMessage(content: string): ParsedMessageSegment[]
     let parsedWidget: InteractiveWidgetData | null = null;
     try {
       const obj = safeJsonParse(rawJson);
-      parsedWidget = validateInteractiveWidget(obj);
+      parsedWidget = block.incomplete ? null : validateInteractiveWidget(obj);
     } catch {
       parsedWidget = null;
     }

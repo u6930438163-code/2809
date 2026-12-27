@@ -2,40 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPreviewRelayAgent} from './previewRelay.ts';
 
-test('2809 relay dispatches explicit diagnostics only', async()=>{
+test('private 2809 relay never dispatches legacy host commands', async()=>{
   let modelCalls=0, probes=0;
-  async function send(question:string,context='',base='http://127.0.0.1:8100'){
-    let result:any;
+  async function send(question:string, reply='ordinary answer'){
+    let completion:any;
     const transport:typeof fetch=async(url,init)=>{
-      if(String(url).endsWith('/poll'))return Response.json({ok:true,job:{question,context,claim:'test',requestId:'test-command-2809-01'}});
+      if(String(url).endsWith('/poll'))return Response.json({ok:true,job:{question,context:'',claim:'test',requestId:'test-command-2809-01'}});
       if(String(url).endsWith('/complete')){
-        result=JSON.parse(String(init?.body)).result;
+        completion=JSON.parse(String(init?.body));
         return Response.json({ok:true});
       }
       probes++;
-      assert.equal(String(url),'http://127.0.0.1:8100/v1/models');
-      assert.equal(init?.redirect,'error');
-      return Response.json({data:[{id:'openai/gpt-oss-20b'}]});
+      throw new Error('unexpected network or host probe');
     };
-    const agent=createPreviewRelayAgent(async()=>{modelCalls++;return {provider:'test',model:'test',reply:'/2809 gpu'};},transport,
-      {...process.env,RELAY_AGENT_TOKEN:'a'.repeat(40),CF_EDGE_MCP_TOKEN:'b'.repeat(40),VLLM_BASE_URL:base,VLLM_API_KEY:''});
+    const agent=createPreviewRelayAgent(async()=>{modelCalls++;return {provider:'test',model:'test',reply};},transport,
+      {...process.env,RELAY_AGENT_TOKEN:'a'.repeat(40),CF_EDGE_MCP_TOKEN:'b'.repeat(40)});
     assert.ok(await agent.tick());
-    if(result.provider==='test')return result.reply;
-    assert.equal(result.provider,'host-diagnostics');
-    return JSON.parse(result.reply).data;
+    return completion;
   }
-  assert.equal((await send('/2809 help')).commands.length,6);
-  assert.ok((await send('/2809 cpu')).availableThreads>0);
-  assert.ok((await send('/2809 ram')).totalBytes>0);
-  assert.ok((await send('/2809 uptime')).uptimeSeconds>=0);
-  const gpu=await send('/2809 gpu');
-  assert.ok(gpu.rows||gpu.error==='NVIDIA_SMI_UNAVAILABLE');
-  assert.equal((await send('/2809 vllm')).gptOss20bListed,true);
-  assert.equal((await send('/2809 vllm','','https://example.org')).error,'LOCAL_URL_REQUIRED');
-  assert.equal((await send('/2809 gpu extra')).error,'INVALID_COMMAND_OR_CONTEXT');
-  assert.equal((await send('/2809 cpu','extra')).error,'INVALID_COMMAND_OR_CONTEXT');
-  assert.equal(probes,1);
+  for(const command of ['/2809 help','/2809 cpu','/2809 ram','/2809 gpu','/2809 uptime','/2809 vllm',' /2809 GPU extra']){
+    assert.equal((await send(command)).success,false);
+  }
+  assert.equal(probes,0);
   assert.equal(modelCalls,0);
-  assert.equal(await send('hello'),'/2809 gpu');
+  assert.equal((await send('hello')).result.reply,'ordinary answer');
   assert.equal(modelCalls,1);
+  const long=await send('long answer','ż'.repeat(13000));
+  assert.equal(long.success,true);
+  assert.ok(long.result.reply.length<=12000);
+  assert.match(long.result.reply,/Odpowiedź skrócona/);
+  assert.equal(modelCalls,2);
 });

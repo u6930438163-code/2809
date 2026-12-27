@@ -161,6 +161,9 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
     assert.match(String(captured[0].messages[0].content), /vLLM Statku 2809/);
     assert.match(String(captured[0].messages[0].content), /czarna bez cukru/);
     assert.match(String(captured[0].messages[0].content), /ION_CRUISE/);
+    assert.match(String(captured[0].messages[0].content), /2809-ui/);
+    assert.match(String(captured[0].messages[0].content), /"type":"checklist"/);
+    assert.match(String(captured[0].messages[0].content), /Nie skracaj złożonych odpowiedzi/);
     assert.match(String(captured[0].messages[1].content), /Cześć Bastilla!/);
     assert.equal(svc.getChatModelTelemetry().status, 'READY');
     assert.equal(svc.getChatModelTelemetry().provider, 'vllm-local');
@@ -431,4 +434,18 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+});
+
+
+it('reports token-limit truncation instead of treating a partial answer as complete', async () => {
+  const svc = new MitekLlmService();
+  const result = await svc.generateReply({
+    ...makeBaseReq('Napisz obszerny raport'),
+    clientOverride: {chat: async () => ({
+      model: MITEK_LLM_MODEL,
+      choices: [{message: {role: 'assistant', content: 'Częściowy raport.'}, finish_reason: 'length'}],
+    })},
+  });
+  assert.match(result.reply, /^Częściowy raport\./);
+  assert.match(result.reply, /model osiągnął limit generowania/);
 });

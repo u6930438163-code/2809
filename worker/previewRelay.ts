@@ -14,8 +14,10 @@ export async function forwardPreviewRelay(req:Request,env:ShipWorkerEnv):Promise
   if(!PATHS.has(path)||PATHS.get(path)!==req.method)return fail(405,'METHOD_NOT_ALLOWED');
   if(!isWorkerRequestOriginAllowed(req,env))return fail(403,'ORIGIN_DENIED');
   const agentToken=env.RELAY_AGENT_TOKEN?.trim()||'',clientToken=env.MCP_AUTH_TOKEN?.trim()||'';
-  if(agentToken.length<32||clientToken.length<32||agentToken===clientToken||agentToken===env.BACKEND_AUTH_TOKEN||agentToken===env.MCP_WRITE_TOKEN)return fail(503,'RELAY_UNCONFIGURED');
+  if(agentToken.length<32||clientToken.length<32||agentToken===clientToken||agentToken===env.BACKEND_AUTH_TOKEN?.trim()||agentToken===env.MCP_WRITE_TOKEN?.trim())return fail(503,'RELAY_UNCONFIGURED');
   const agent=path.startsWith('/api/relay/agent/');
+  // Refuse the agent surface when its credential is also configured for the text-only client.
+  if(agent&&agentToken===env.RELAY_CHATGPT_TOKEN?.trim())return fail(503,'RELAY_SCOPE_COLLISION');
   if(agent){if(req.headers.has('origin')||!await constantTimeSecretEquals(extractBearerToken(req),agentToken))return fail(401,'AGENT_AUTH_REQUIRED');}
   else{
     // The owner-private ChatGPT Site needs only ask/result/status; its credential
@@ -23,7 +25,7 @@ export async function forwardPreviewRelay(req:Request,env:ShipWorkerEnv):Promise
     const site=env.RELAY_CHATGPT_TOKEN?.trim()||'',bearer=extractBearerToken(req);
     const reserved=[agentToken,clientToken,env.BACKEND_AUTH_TOKEN?.trim(),env.MCP_WRITE_TOKEN?.trim()];
     const siteAllowed=site.length>=32&&!reserved.includes(site)&&await constantTimeSecretEquals(bearer,site);
-    const auth=await verifyWorkerApiAuth(req,siteAllowed?{...env,MCP_AUTH_TOKEN:site}:env,'mcp');
+    const auth=await verifyWorkerApiAuth(req,siteAllowed?{...env,MCP_AUTH_TOKEN:site,RELAY_CHATGPT_TOKEN:undefined}:env,'mcp');
     if(!auth.authorized)return fail(auth.status,auth.code);
     if(!await constantTimeSecretEquals(bearer,siteAllowed?site:clientToken))return fail(403,'READ_TOKEN_REQUIRED');
   }
@@ -53,7 +55,10 @@ export class PreviewRelayCoordinator {
     if(req.method!=='POST')return reply(405,'METHOD_NOT_ALLOWED');let b:unknown;try{b=await req.json();}catch{return reply(400,'INVALID_JSON');}if(!record(b))return reply(400,'INVALID_REQUEST');
     if(p==='ask'){
       if(!validId(b.requestId)||!bounded(b.question,2000)||!b.question.trim()||!(b.context===undefined||bounded(b.context,8000)))return reply(400,'INVALID_QUESTION');
-      const id=b.requestId,q=b.question,c=String(b.context??''),hash=await digest([q,c]);const old=s.jobs.find(j=>j.id===id);
+      const id=b.requestId,q=b.question,c=String(b.context??'');
+      // Text-only relay; legacy host command syntax is not accepted.
+      if(/^\/2809(?:\s|$)/i.test(q.trim()))return reply(400,'TEXT_ONLY_RELAY');
+      const hash=await digest([q,c]);const old=s.jobs.find(j=>j.id===id);
       if(old){await this.save(s);return old.digest!==hash?reply(409,'REQUEST_ID_CONFLICT'):Response.json({ok:true,requestId:id,state:old.state},{status:old.state==='done'?200:202});}
       if(!s.lastPoll||now-s.lastPoll>=ONLINE_TTL)return reply(503,'PREVIEW_OFFLINE');
       if(now-s.windowStart>=60_000){s.windowStart=now;s.windowCount=0;}
@@ -69,6 +74,7 @@ export class PreviewRelayCoordinator {
     if(p==='agent/complete'){
       if(!validId(b.requestId)||!bounded(b.claim,100)||typeof b.success!=='boolean')return reply(400,'INVALID_COMPLETION');const j=s.jobs.find(x=>x.id===b.requestId);if(!j||j.claim!==b.claim)return reply(409,'STALE_CLAIM');if(j.state==='done'||j.state==='failed')return Response.json({ok:true,state:j.state});if(j.state!=='claimed')return reply(409,'STALE_CLAIM');
       if(b.success&&(!record(b.result)||!bounded(b.result.reply,12000)||!bounded(b.result.model,200)||!bounded(b.result.provider,100)))return reply(400,'INVALID_RESULT');
+      if(b.success&&record(b.result)&&['host-diagnostics','bridge-2809'].includes(String(b.result.provider)))return reply(409,'RESULT_SOURCE_MISMATCH');
       j.state=b.success?'done':'failed';j.finished=now;if(b.success){const result=b.result as Record<string,unknown>;j.result={reply:result.reply,model:result.model,provider:result.provider,source:'actual configured model response through preview relay'};}await this.save(s);return Response.json({ok:true,state:j.state});
     }
     return reply(404,'UNKNOWN_RELAY_PATH');

@@ -1,3 +1,4 @@
+import {verifyWorkerApiAuth} from './security';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker, { ShipAgentCoordinatorDO } from './index';
@@ -445,4 +446,17 @@ test('edge read token cannot write, partial Access configuration and missing rat
   const broken=makeTestEnv({CF_ACCESS_CLIENT_ID:'partial'});assert.equal((await worker.fetch(new Request(url,{method:'POST',headers,body:'{}'}),broken,dummyCtx)).status,503);
   const noDo={...env,SHIP_AGENT_DO:undefined};assert.equal((await worker.fetch(new Request(url,{method:'POST',headers,body:'{}'}),noDo,dummyCtx)).status,503);
   assert.equal((await worker.fetch(new Request('https://ship-2809-edge.workers.dev/ws'),env,dummyCtx)).status,401);
+});
+
+
+// A credential shared across private relay and ordinary MCP cannot broaden its scope.
+test('edge fails closed when private connector, agent or backend credentials overlap MCP',async()=>{
+  for(const field of ['RELAY_CHATGPT_TOKEN','RELAY_AGENT_TOKEN','BACKEND_AUTH_TOKEN'] as const){
+    const env=makeTestEnv();
+    env[field]=env.MCP_AUTH_TOKEN;
+    const request=new Request('https://ship-2809-edge.workers.dev/mcp',{method:'POST',headers:{Authorization:`Bearer ${env.MCP_AUTH_TOKEN}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'scope-test',version:'1'}}})});
+    const result=await verifyWorkerApiAuth(request,env,'mcp');
+    assert.equal(result.authorized,false);
+    assert.equal(result.code,'AUTH_SCOPE_COLLISION');
+  }
 });
