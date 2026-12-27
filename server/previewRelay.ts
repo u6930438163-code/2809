@@ -64,7 +64,9 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
           const clean=scrub(r.reply), marker='\n\n[Odpowiedź skrócona przez limit mostu 2809; poproś o dalszą część.]';
           let limit=Math.min(clean.length,12000);
           const clipped=()=>limit<clean.length?clean.slice(0,Math.max(0,limit-marker.length)).replace(/[\uD800-\uDBFF]$/,'')+marker:clean;
-          const result={reply:clipped(),model:scrub(r.model),provider:scrub(r.provider)};
+          const allowedTools=new Set(['ars360_relation','lambda_algebra97','ars360_global_telemetry','ars360_triangle_status']);
+          const toolsInvoked=Array.isArray(r.toolsInvoked)?r.toolsInvoked.slice(0,32).flatMap(t=>rec(t)&&typeof t.name==='string'&&allowedTools.has(t.name)&&typeof t.ok==='boolean'?[{name:t.name,ok:t.ok}]:[]):[];
+          const result={reply:clipped(),model:scrub(r.model),provider:scrub(r.provider),toolsInvoked};
           // Reserve room for JSON escaping, UTF-8 bytes and completion metadata.
           while(Buffer.byteLength(JSON.stringify(result),'utf8')>60*1024&&limit>marker.length){limit=Math.floor(limit*0.8);result.reply=clipped();}
           completion={...completion,success:true,result};
