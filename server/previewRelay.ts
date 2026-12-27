@@ -62,7 +62,7 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
     if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw new Error('RELAY_HTTP_ERROR');const r=await res.json();if(!rec(r)||r.ok!==true)throw new Error('RELAY_INVALID_RESPONSE');return r;
   }
   async function tick(){if(stopped||busy||!creds)return false;busy=true;try{
-    const response=await post('poll',{});const j=response.job;if(j===null)return true;
+    const response=await post('poll',{hostDiagnostics:true});const j=response.job;if(j===null)return true;
     if(!rec(j)||!id(j.requestId)||!str(j.claim,100)||!str(j.question,2000)||!j.question.trim()||!str(j.context,8000))return false;
     let completion:Record<string,unknown>={requestId:j.requestId,claim:j.claim,success:false};
     try{const r=(await diagnostics(j.question,j.context,env,transport)) ?? await ask(j.question,j.context);if(rec(r)&&str(r.reply,12000)&&str(r.model,200)&&str(r.provider,100))completion={...completion,success:true,result:{reply:scrub(r.reply),model:scrub(r.model),provider:scrub(r.provider)}};}catch{/* never synthesize output or retry a model call */}
@@ -70,6 +70,7 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
     for(let i=0;i<2;i++){try{await post('complete',completion);return true;}catch{if(stopped)break;}}
     return false;
   }catch{return false;}finally{busy=false;}}
-  const run=async()=>{await tick();if(!stopped){timer=setTimeout(run,15_000);timer.unref?.();}};
+  let failures=0;
+  const run=async()=>{failures=await tick()?0:Math.min(3,failures+1);if(!stopped){timer=setTimeout(run,failures>=3?60_000:15_000);timer.unref?.();}};
   return {configured:Boolean(creds),tick,start(){if(!creds||stopped||timer)return;timer=setTimeout(run,0);timer.unref?.();},stop(){stopped=true;if(timer)clearTimeout(timer);}};
 }
