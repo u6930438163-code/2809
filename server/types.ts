@@ -1,3 +1,4 @@
+import type { evaluateTriangle } from '../src/utils/ars-360-triangle';
 import type { CloudflareLiveReport } from './cloudflareBridge.ts';
 import type { Subagent2809MissionSnapshot, Vec3 } from './sphericalEngine.ts';
 
@@ -1027,6 +1028,7 @@ export type DecryptedVpnAction =
     };
 
 export interface VpnDecryptedResponsePayload {
+  ars360Triangle?: ReturnType<typeof evaluateTriangle>;
   kind:
     | 'chat_reply'
     | 'pong'
