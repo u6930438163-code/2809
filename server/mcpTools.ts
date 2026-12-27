@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { node0Capabilities, node0Hash, node0Run, node0GoalPlan, node0FastPlan, type Node0Edge } from './node0-coordinator.ts';
+import { node0Capabilities, node0Hash, node0Run, node0GoalPlan, node0FastPlan, node0LearnCost, type Node0Edge } from './node0-coordinator.ts';
 import { constants as F } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -33,7 +33,7 @@ const readTools=[
   descriptor('lambda_algebra97','Run existing Lambda SI Algebra 97 on two finite scalar inputs.',{x:num,sum:num},['x','sum']),
 ];
 const node0Tools=[
-  descriptor('node0_compose_fast','Find a bounded, minimum-estimated-cost read-only tool route and optionally execute it. source/target are catalog names; argsJson is per-tool base arguments; edgesJson can propose from,to,outputPath,inputKey,costMs hypotheses; mode plan or execute. No writes or elevated access.',{source:str(90),target:str(90),argsJson:str(12000),edgesJson:str(12000),maxHops:num,mode:{type:'string',enum:['plan','execute']}},['source','target']),
+  descriptor('node0_compose_fast','Find a bounded, minimum-estimated-cost read-only tool route and optionally execute it. source/target are catalog names; argsJson is per-tool base arguments; edgesJson can propose from,to,outputPath,inputKey,costMs hypotheses; mode plan or execute. No writes or elevated access.',{source:str(90),target:str(90),argsJson:str(12000),edgesJson:str(12000),maxHops:num,mode:{type:'string',enum:['plan','execute']},policy:{type:'string',enum:['explore','verified-only']}},['source','target']),
   descriptor('node0_goal_plan','Generate a measured experiment and improvement instructions from a goal (e.g. improve GPT-OSS-20B task success by 10% relative). Maps known tools, untested hypotheses, excluded actions, conflicts and stopping rules. Does not change the model or claim improvement.',{goal:str(2000),targetPct:num,targetValue:num,metric:str(120),unit:str(40),direction:{type:'string',enum:['increase','decrease']},baseline:num,metricMin:num,metricMax:num,maxIterations:num},['goal']),
   descriptor('node0_capabilities','Show before/after counts, newly registered functions, reviewed composable tools and unverified flow candidates. No extra permissions.'),
   descriptor('node0_sha256','Compute SHA-256 of provided UTF-8 text locally; returns actual digest and byte length.',{text:str(MAX_FILE)},['text']),
@@ -99,7 +99,7 @@ export class McpToolRegistry {
       case 'node0_capabilities':return node0Capabilities(this.list(false),this.node0Evidence);
       case 'node0_sha256':{const text=String(args.text);if(redact(text)!==text)throw new Error('Secret-like content rejected');return node0Hash(text);}
       case 'node0_compose_fast':{
-        const plan=node0FastPlan({source:String(args.source),target:String(args.target),...(typeof args.argsJson==='string'?{argsJson:args.argsJson}:{}),...(typeof args.edgesJson==='string'?{edgesJson:args.edgesJson}:{}),...(typeof args.maxHops==='number'?{maxHops:args.maxHops}:{})},this.list(false),[...this.node0Routes.values()]);
+        const plan=node0FastPlan({source:String(args.source),target:String(args.target),...(typeof args.argsJson==='string'?{argsJson:args.argsJson}:{}),...(typeof args.edgesJson==='string'?{edgesJson:args.edgesJson}:{}),...(typeof args.maxHops==='number'?{maxHops:args.maxHops}:{}),...(typeof args.policy==='string'?{policy:args.policy}:{})},this.list(false),[...this.node0Routes.values()]);
         if(!plan.ok||args.mode!=='execute'||!plan.planJson)return plan;
         const execution=await this.call('node0_run_readonly',{planJson:plan.planJson},false);
         return {...plan,ok:Boolean((execution as {ok?:boolean}).ok),execution};
@@ -111,9 +111,9 @@ export class McpToolRegistry {
           const from=report.steps.find(s=>s.id===flow.from)?.tool,toStep=report.steps.find(s=>s.id===flow.to),to=toStep?.tool;
           if(from&&to&&from!==to){
             this.node0Evidence.add(JSON.stringify([from,to]));
-            if(flow.inputPath.length===1&&typeof flow.inputPath[0]==='string'&&this.node0Routes.size<256){
+            if(flow.inputPath.length===1&&typeof flow.inputPath[0]==='string'){
               const key=JSON.stringify([from,to,flow.path,flow.inputPath[0]]);
-              this.node0Routes.set(key,{from,to,outputPath:flow.path as (string|number)[],inputKey:flow.inputPath[0],costMs:Math.max(1,toStep?.durationMs??1),measured:true});
+              if(this.node0Routes.has(key)||this.node0Routes.size<256)this.node0Routes.set(key,node0LearnCost({from,to,outputPath:flow.path as (string|number)[],inputKey:flow.inputPath[0],costMs:Math.max(1,toStep?.durationMs??1),measured:true},this.node0Routes.get(key)));
             }
           }
         }
