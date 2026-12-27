@@ -324,7 +324,7 @@ async function startServer() {
   const mcpRegistry=new McpToolRegistry(WORKSPACE_ROOT,bastillaMitekEngine,fetch,async(question,context)=>{
     // External assistant collaboration is separate from the GUI's private chat.
     // No dispatch, host-control or recursive SI tool; use only pure math and bounded read-only telemetry tools.
-    const tools=mcpRegistry.list(false).filter(t=>['ars360_relation','lambda_algebra97','ars360_global_telemetry'].includes(t.name));
+    const tools=mcpRegistry.list(false).filter(t=>['ars360_relation','lambda_algebra97','ars360_global_telemetry','ars360_triangle_status'].includes(t.name));
     const worker=bastillaMitekWorker.getStatus();const daemon=bastillaSphericalDaemon.getStatus();
     const deadline=AbortSignal.timeout(35_000);
     const transport:typeof fetch=(input,init)=>fetch(input,{...init,signal:init?.signal?AbortSignal.any([deadline,init.signal]):deadline});
