@@ -118,3 +118,20 @@ test('authenticated assistant collaboration adapter invokes the configured handl
   const headersWithKey={...headers(),'Idempotency-Key':'si-ask-fixture-001'};const body=JSON.stringify({name:'si_ask',arguments:{question:'once'}});const send=()=>fetch(s.host.url+'/api/mcp/call',{method:'POST',headers:headersWithKey,body});const [a,b]=await Promise.all([send(),send()]);assert.deepEqual(await a.json(),await b.json());assert.equal(calls,2);
   }finally{await client.close();await s.close();}
 }));
+
+
+test('local MCP refuses credentials reused by backend or private relay scopes',async()=>env(settings,async()=>{
+  const s=await setup();
+  try{
+    for(const field of ['BACKEND_AUTH_TOKEN','RELAY_AGENT_TOKEN','RELAY_CHATGPT_TOKEN']){
+      await env({[field]:TOKEN},async()=>{
+        const response=await fetch(s.host.url+'/mcp',{method:'POST',headers:headers(),body:JSON.stringify(rpc('tools/list'))});
+        assert.equal(response.status,401);
+      });
+      await env({[field]:WRITE},async()=>{
+        const response=await fetch(s.host.url+'/mcp',{method:'POST',headers:headers(WRITE),body:JSON.stringify(rpc('tools/list'))});
+        assert.equal(response.status,401);
+      });
+    }
+  }finally{await s.close();}
+}));

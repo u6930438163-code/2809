@@ -162,8 +162,11 @@ export async function verifyWorkerApiAuth(
     };
   }
 
+  // Scope credentials must be distinct; refuse ambiguous configuration rather than expanding access.
+  const reserved = [scope === 'mcp' ? env.BACKEND_AUTH_TOKEN : env.MCP_AUTH_TOKEN, env.RELAY_AGENT_TOKEN, env.RELAY_CHATGPT_TOKEN].map(v => v?.trim()).filter(Boolean);
+  if (reserved.includes(expectedToken)) return { authorized: false, status: 503, code: 'AUTH_SCOPE_COLLISION', error: 'Konfiguracja sekretów wymaga rozdzielenia zakresów.' };
   const providedBearer = extractBearerToken(request);
-  if (!providedBearer) {
+  if (!providedBearer || providedBearer.length > 1024) {
     return {
       authorized: false,
       status: 401,
@@ -173,7 +176,7 @@ export async function verifyWorkerApiAuth(
   }
 
   const writeToken=(env.MCP_WRITE_TOKEN||'').trim();
-  const writeAllowed=scope==='mcp'&&env.MCP_ALLOW_WRITES==='true'&&writeToken.length>=32&&writeToken!==expectedToken&&writeToken!==(env.BACKEND_AUTH_TOKEN||'').trim();
+  const writeAllowed=scope==='mcp'&&env.MCP_ALLOW_WRITES==='true'&&writeToken.length>=32&&writeToken!==expectedToken&&!reserved.includes(writeToken);
   const [bearerMatches,writerMatches]=await Promise.all([constantTimeSecretEquals(providedBearer,expectedToken),writeAllowed?constantTimeSecretEquals(providedBearer,writeToken):Promise.resolve(false)]);
   if (!bearerMatches&&!writerMatches) {
     return {

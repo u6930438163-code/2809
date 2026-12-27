@@ -94,7 +94,9 @@ async function startServer() {
   void probeGemini().catch(() => undefined);
 
   const app = express();
-  app.set('trust proxy', 1);
+  // Never trust forwarded client IPs from arbitrary direct peers. Configure exact reverse-proxy peers if needed.
+  const trustedProxyIps = (process.env.TRUST_PROXY_IPS || '').split(',').map(ip=>ip.trim()).filter(Boolean);
+  app.set('trust proxy', ['loopback', ...trustedProxyIps]);
   app.disable('x-powered-by');
   app.use(createSecurityHeadersMiddleware(IS_PROD));
 
@@ -122,6 +124,7 @@ async function startServer() {
 
   const handshakeLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 60 });
   const packetLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 240 });
+  const wsUpgradeLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 60 });
 
   const store = new ShipStateStore(WORKSPACE_ROOT);
   const attachmentVault = new ShipAttachmentVault(WORKSPACE_ROOT);
@@ -180,6 +183,11 @@ async function startServer() {
   server.on('upgrade', (req, socket, head) => {
     const urlPath = (req.url || '/').split('?')[0];
     if (urlPath !== '/ws') {
+      socket.destroy();
+      return;
+    }
+    if (!wsUpgradeLimiter.check(req.socket.remoteAddress || 'unknown').allowed) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();
       return;
     }

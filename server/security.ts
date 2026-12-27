@@ -154,7 +154,7 @@ export function createSecurityHeadersMiddleware(isProd: boolean) {
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\\\u0000-\u001f\u007f]/.test(trimmed)) return false;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
   try {
     const parsed = new URL(trimmed);

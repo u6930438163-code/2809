@@ -55,6 +55,8 @@ test('isSafeHttpUrl rejects dangerous schemes and protocol-relative URLs', () =>
   assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isSafeHttpUrl('//evil.example/payload'), false);
+  assert.equal(isSafeHttpUrl('/\\evil.example/payload'), false);
+  assert.equal(isSafeHttpUrl('/\n/evil.example/payload'), false);
 });
 
 test('processEncryptedShipTurn preserves long message length (>12,000 chars) without truncation', async () => {
