@@ -1,3 +1,4 @@
+import { node0VerificationInstruction } from './node0-coordinator.ts';
 import { replyProfile, widgetsRequested, presentationInstruction, shouldExpand, enrichPresentation } from './chatPresentation.ts';
 import { TurnProviderRouter, routingEnabled, recordCompletion, recordVllmState, getProviderStatus, redactConfiguredSecrets } from './providerRouter.ts';
 import type { MitekDiagnosticsReport, MitekMemoryEntry } from './bastillaMitek.ts';
@@ -633,7 +634,8 @@ export class MitekLlmService {
     const systemInstruction = `${router ? baseInstruction.replace(/Jesteś[^\n]*\nNie korzystasz[^\n]*/, 'Jesteś rozmówcą aplikacji 2809. Model jest wybierany przez konfigurację Gemini/vLLM; nie twierdź, że jesteś konkretnym modelem ani że wykonałeś akcję bez dowodu. Nie korzystasz z api.openai.com ani Ollamy.') : baseInstruction}\n\n${router ? contextBlock.replace(/Model konwersacyjny:[^\n]*/, 'Model konwersacyjny: Gemini / vLLM (rzeczywisty dostawca jest raportowany po odpowiedzi)') : contextBlock}`;
     const profile=replyProfile(req.text,Boolean(req.attachmentsSummary?.length));
     const allowWidgets=widgetsRequested(req.text);
-    const messages = buildVllmMessages(req, systemInstruction+'\n\n'+presentationInstruction(profile,allowWidgets));
+    const verification=node0VerificationInstruction(req.text);
+    const messages = buildVllmMessages(req, systemInstruction+'\n\n'+presentationInstruction(profile,allowWidgets)+(verification?'\n\n'+verification:''));
 
     const toolExecutor = req.executeToolWithTrace ?? req.executeTool;
     const activeTools =
