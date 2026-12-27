@@ -14,8 +14,10 @@ export async function forwardPreviewRelay(req:Request,env:ShipWorkerEnv):Promise
   if(!PATHS.has(path)||PATHS.get(path)!==req.method)return fail(405,'METHOD_NOT_ALLOWED');
   if(!isWorkerRequestOriginAllowed(req,env))return fail(403,'ORIGIN_DENIED');
   const agentToken=env.RELAY_AGENT_TOKEN?.trim()||'',clientToken=env.MCP_AUTH_TOKEN?.trim()||'';
-  if(agentToken.length<32||clientToken.length<32||agentToken===clientToken||agentToken===env.BACKEND_AUTH_TOKEN?.trim()||agentToken===env.MCP_WRITE_TOKEN?.trim()||agentToken===env.RELAY_CHATGPT_TOKEN?.trim())return fail(503,'RELAY_UNCONFIGURED');
+  if(agentToken.length<32||clientToken.length<32||agentToken===clientToken||agentToken===env.BACKEND_AUTH_TOKEN?.trim()||agentToken===env.MCP_WRITE_TOKEN?.trim())return fail(503,'RELAY_UNCONFIGURED');
   const agent=path.startsWith('/api/relay/agent/');
+  // Refuse the agent surface when its credential is also configured for the text-only client.
+  if(agent&&agentToken===env.RELAY_CHATGPT_TOKEN?.trim())return fail(503,'RELAY_SCOPE_COLLISION');
   if(agent){if(req.headers.has('origin')||!await constantTimeSecretEquals(extractBearerToken(req),agentToken))return fail(401,'AGENT_AUTH_REQUIRED');}
   else{
     // The owner-private ChatGPT Site needs only ask/result/status; its credential
