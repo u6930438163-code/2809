@@ -310,6 +310,36 @@ export class ARS360UniversalEngine {
     maxResidualDeg = 0
   ): RelationResult<{ members: [TA, TB] | [TB, TA] }>[] {
     const matches: RelationResult<{ members: [TA, TB] | [TB, TA] }>[] = [];
+    // Zero-step candidate lookup: circular buckets, preserving original B order.
+    // Wide tolerances and small inputs retain the reference scan.
+    if (maxResidualDeg === 0 && setA.length > 0 && setB.length >= 32) {
+      const width = 1e-6;
+      const count = 360000000;
+      const bucket = (theta: number) => Math.min(count - 1, Math.floor(normalizeAngle360(theta) / width));
+      const index = new Map<number, number[]>();
+      for (let j = 0; j < setB.length; j++) {
+        const key = bucket(setB[j].theta);
+        const entries = index.get(key);
+        if (entries) entries.push(j);
+        else index.set(key, [j]);
+      }
+      for (const a of setA) {
+        const key = bucket(a.theta);
+        const candidates = [
+          ...(index.get((key + count - 1) % count) ?? []),
+          ...(index.get(key) ?? []),
+          ...(index.get((key + 1) % count) ?? []),
+        ].sort((x, y) => x - y);
+        for (const j of candidates) {
+          const b = setB[j];
+          const distance = sphereAngularDistance(a.theta, b.theta);
+          const residual = isZeroResidual(distance) ? 0 : distance;
+          if (residual <= EPSILON) matches.push(this.R(a, b));
+        }
+      }
+      return matches;
+    }
+
     for (const a of setA) {
       for (const b of setB) {
         // Reject non-matching pairs before constructing full relation objects.
