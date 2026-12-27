@@ -166,6 +166,11 @@ async function startServer() {
     }
   }
 
+  // Refresh only the actual local vLLM health; no automatic LLM calls, remote fallback, or privileged command execution.
+  const localModelProbe = setInterval(() => {
+    if(process.env.VLLM_ENABLED !== 'false' && process.env.MITEK_BACKGROUND_PROBE !== 'false')void mitekLlmService.checkAvailability().catch(()=>undefined);
+  },60_000);
+  localModelProbe.unref();
   // Start authentic background daemons & local Cloudflare host
   bastillaMitekWorker.start(5_000);
   bastillaSphericalDaemon.start(30_000);
@@ -845,6 +850,7 @@ async function startServer() {
   }
 
   server.on('close', () => {
+    clearInterval(localModelProbe);
     previewRelay?.stop();
     bastillaMitekWorker.stop();
     bastillaSphericalDaemon.stop();

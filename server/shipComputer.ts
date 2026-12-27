@@ -1,3 +1,4 @@
+import { parseDirectLinuxCommand } from './linuxTerminal.ts';
 import { tryCountableCommand } from '../src/utils/ars360-countable.ts';
 import { tryDualSphereCommand } from '../src/utils/ars360-dual-sphere.ts';
 import { tryDiscoveryCommand } from '../src/utils/ars360-discovery.ts';
@@ -180,6 +181,7 @@ function makeMessage(params: {
   engine: string;
   autonomous?: boolean;
   attachments?: ChatAttachmentMeta[];
+  toolTraces?: import('./types.ts').ToolExecutionTrace[];
 }): ShipMessage {
   return {
     id: `msg-${crypto.randomBytes(5).toString('hex')}`,
@@ -193,6 +195,7 @@ function makeMessage(params: {
     engine: params.engine,
     ...(params.autonomous ? { autonomous: true } : {}),
     ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
+    ...(params.toolTraces?.length ? {toolTraces:params.toolTraces}:{}),
   };
 }
 
@@ -3125,6 +3128,17 @@ export async function processEncryptedShipTurn(params: {
   const stateSnapshot = params.store.getState();
   const historyBeforeTurn = [...stateSnapshot.messages];
 
+  // Exact, allowlisted commands take the deterministic MCP route, not a model's invented terminal output.
+  const linuxCommand=attachments.length===0?parseDirectLinuxCommand(cleanText):null;
+  if(linuxCommand){
+    let trace:import('./types.ts').ToolExecutionTrace={name:'linux_terminal_info',ok:false,durationMs:0,summary:'MCP Linux niedostępny',mutating:false};
+    let mcp:Awaited<ReturnType<typeof connectMcpConversation>>|null=null;
+    try{if(process.env.MCP_ENABLED==='true'){mcp=await connectMcpConversation(params.mcpOperatorAuthorized===true);trace=(await mcp.execute('linux_terminal_info',{command:linuxCommand})).trace;}}catch{}finally{await mcp?.close().catch(()=>{});}
+    const userMsg=makeMessage({target:params.target,role:'user',senderName:'Ty',content:cleanText,vpnSeq:params.vpnSeq,tunnelId:params.tunnel.tunnelId,engine:'vpn-e2e'});
+    const replyMsg=makeMessage({target:params.target,role:params.target==='onboard_computer'?'computer':'ship',senderName:'Bastilla Mitek',content:trace.ok?'Diagnostyka Linux wykonana. Rozwiń panel narzędzi poniżej, aby zobaczyć rzeczywisty wynik terminala.':'Diagnostyka Linux nie została potwierdzona. Szczegóły w panelu narzędzi poniżej.',vpnSeq:params.vpnSeq,tunnelId:params.tunnel.tunnelId,engine:'Bastilla Mitek · Linux MCP',toolTraces:[trace]});
+    params.store.appendMessage(userMsg);params.store.appendMessage(replyMsg);
+    return {messagesAppended:[userMsg,replyMsg],shipTelemetry:stateSnapshot.shipTelemetry,computerTelemetry:collectOnboardComputerTelemetry(params.store)};
+  }
   const bastillaMaxCmd =
     attachments.length === 0 ? await tryHandleBastillaMaxCommand(cleanText, params.store) : { handled: false, content: '' };
   const subagentCmd =
@@ -3302,7 +3316,7 @@ export async function processEncryptedShipTurn(params: {
                     store: params.store,
                   }),
               });
-              return { reply: res.reply, modelId: res.modelId };
+              return { reply: res.reply, modelId: res.modelId, toolTraces:res.toolTraces };
             } finally { await mcp?.close().catch(()=>{}); }
           },
         }
@@ -3352,6 +3366,7 @@ export async function processEncryptedShipTurn(params: {
     role: params.target === 'onboard_computer' ? 'computer' : 'ship',
     senderName: is8Ball ? '8Ball · Null-Node' : 'Bastilla Mitek',
     content: mitekOut.reply,
+    toolTraces: mitekOut.toolTraces,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
     engine: engineSignature,
@@ -3382,7 +3397,7 @@ export async function processAutonomousPulse(params: {
     target: params.target,
     role: params.target === 'onboard_computer' ? 'computer' : 'ship',
     senderName: 'Bastilla Mitek',
-    content: `**Bastilla Mitek:** autonomiczne impulsy tła pozostają wyłączone. Jedyny model rozmowy to \`${llm.modelId}\` (status vLLM Statku 2809: \`${llm.status}\`), a usługi: worker=\`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, demon=\`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, kolejka DONE=\`${diag.queueCounts.COMPLETED}\`.`,
+    content: `**Bastilla Mitek:** usługi tła pracują według rzeczywistych statusów; automatyczna kontrola dostępności lokalnego modelu nie wykonuje poleceń ani nie generuje płatnych zapytań. Lokalny model skonfigurowany jako \`${llm.modelId}\` (status vLLM Statku 2809: \`${llm.status}\`), a usługi: worker=\`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, demon=\`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, kolejka DONE=\`${diag.queueCounts.COMPLETED}\`.`,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
     engine: 'Bastilla Mitek · deterministic',

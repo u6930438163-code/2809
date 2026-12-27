@@ -71,6 +71,27 @@ export interface ChatAttachmentMeta {
   previewDataUrl?: string;
 }
 
+export interface LinuxTerminalTrace {
+  ok: boolean;
+  requested: string;
+  command: string;
+  account: string | null;
+  uid: number | null;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  source: 'actual local Linux host';
+  note?: string;
+}
+export interface ToolExecutionTrace {
+  name: string;
+  ok: boolean;
+  durationMs: number;
+  summary: string;
+  mutating: boolean;
+  terminal?: LinuxTerminalTrace;
+}
+
 export interface ShipMessage {
   id: string;
   target: ChatTarget;
@@ -83,6 +104,7 @@ export interface ShipMessage {
   engine: string;
   autonomous?: boolean;
   attachments?: ChatAttachmentMeta[];
+  toolTraces?: ToolExecutionTrace[];
 }
 
 export interface ShipTelemetry {

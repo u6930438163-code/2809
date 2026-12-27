@@ -8,6 +8,7 @@ import { ars360Engine } from '../src/utils/ars-360.ts';
 import { SILambdaBastillaEngine } from '../src/core/bastilla-os.ts';
 import type { MitekMemoryEntry } from './bastillaMitek.ts';
 import { getProviderStatus } from './providerRouter.ts';
+import { LINUX_COMMANDS, runLinuxDiagnostic, type LinuxCommand } from './linuxTerminal.ts';
 const exec = promisify(execFile);
 const MAX_FILE=32*1024;
 const safeFilename=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,75}\.(txt|md|json|csv)$/;
@@ -20,7 +21,7 @@ export interface McpMemory { getMemory(key:string):MitekMemoryEntry|null; setMem
 const descriptor=(name:string,description:string,properties:Record<string,unknown>={},required:string[]=[],write=false,external=false):McpTool=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint:!write,destructiveHint:false,idempotentHint:true,openWorldHint:external}});
 const readTools=[
   descriptor('system_diagnostics','Measured host OS and server process diagnostics (not remote VM or simulated telemetry).'),
-  descriptor('linux_terminal_info','Read-only Linux terminal operations: uname, uptime, process memory. No shell, paths, or arbitrary commands.',{command:{type:'string',enum:['uname','uptime','memory']}},['command']),
+  descriptor('linux_terminal_info','Real local Linux diagnostics using a non-root account: uname, uptime, memory, whoami, ifconfig (ip fallback if missing), ip_addr. Returns actual stdout/stderr, command, account, UID and exit code; no shell or arbitrary arguments.',{command:{type:'string',enum:[...LINUX_COMMANDS]}},['command']),
   descriptor('files_list','List text files in the dedicated MCP workspace (not the host/project directory).'),
   descriptor('files_read','Read a bounded UTF-8 text file from the dedicated MCP workspace.',{name:str(90)},['name']),
   descriptor('memory_list','List recent keys of MCP-namespaced entries in persistent SQLite.'),
@@ -86,12 +87,7 @@ export class McpToolRegistry {
     switch(name){
       case 'si_ask':{if(!this.askModel||!String(args.question).trim())throw new Error('Model query unavailable');return this.askModel(redact(String(args.question)),redact(String(args.context??'')));}
       case 'system_diagnostics':return diagnostics();
-      case 'linux_terminal_info':{
-        if(process.platform!=='linux')throw new Error('Linux required');
-        const commands:Record<string,[string,string[]]>={uname:['/usr/bin/uname',['-srm']],uptime:['/usr/bin/uptime',['-p']],memory:['/usr/bin/free',['-b']]};
-        const [binary,argv]=commands[String(args.command)];
-        const output=await exec(binary,argv,{env:{PATH:'/usr/bin',LANG:'C'},timeout:2000,maxBuffer:8192});return {stdout:redact(output.stdout),exitCode:0,source:'local Linux process'};
-      }
+      case 'linux_terminal_info':return runLinuxDiagnostic(args.command as LinuxCommand);
       case 'files_list':return (await fs.readdir(await this.workspace(),{withFileTypes:true})).filter(e=>e.isFile()&&safeFilename.test(e.name)).slice(0,100).map(e=>e.name);
       case 'files_read':return {name:args.name,content:redact(await this.readFile(args.name))};
       case 'files_create':{const target=await this.filePath(args.name);const content=String(args.content);if((await fs.readdir(path.dirname(target))).length>=100){try{if(await this.readFile(args.name)===content)return {created:false,unchanged:true,name:args.name};}catch{}throw new Error('Workspace file limit');}if(redact(content)!==content)throw new Error('Secret-like content rejected');let fd;try{fd=await fs.open(target,F.O_WRONLY|F.O_CREAT|F.O_EXCL|F.O_NOFOLLOW,0o600);}catch(e:any){if(e.code==='EEXIST'&&await this.readFile(args.name)===content)return {created:false,unchanged:true,name:args.name};throw new Error('File already exists or is inaccessible');}try{await fd.writeFile(content,'utf8');await fd.sync();}finally{await fd.close();}return {created:true,name:args.name};}

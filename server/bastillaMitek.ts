@@ -797,7 +797,7 @@ export class BastillaMitekEngine {
       reactorOutputMw: number;
       orbitVector: string;
     };
-    llmResponder?: () => Promise<{ reply: string; modelId: string }>;
+    llmResponder?: () => Promise<{ reply: string; modelId: string; toolTraces?: import('./types.ts').ToolExecutionTrace[] }>;
   }): Promise<{
     reply: string;
     handledKind:
@@ -811,6 +811,7 @@ export class BastillaMitekEngine {
       | 'attachments_only'
       | 'no_ai_notice';
     modelId?: string;
+    toolTraces?: import('./types.ts').ToolExecutionTrace[];
     task?: MitekTaskRecord | null;
   }> {
     const clean = input.text.trim();
@@ -952,6 +953,7 @@ export class BastillaMitekEngine {
         handledKind: 'llm_conversation',
         modelId: llmRes.modelId,
         reply: llmRes.reply,
+        toolTraces: llmRes.toolTraces,
       };
     }
 

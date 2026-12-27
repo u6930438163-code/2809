@@ -48,7 +48,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
       return parseInteractiveMessage(msg.content);
     }, [isUser, msg.content]);
 
-    const hasWidgets = Boolean(segments?.some((s) => s.kind === 'widget'));
+    const traces = !isUser && Array.isArray(msg.toolTraces) ? msg.toolTraces.slice(0, 20) : [];
+    const hasWidgets = Boolean(segments?.some((s) => s.kind === 'widget') || traces.length);
 
     return (
       <article
@@ -143,6 +144,22 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
               )}
             </div>
           )}
+          {traces.length > 0 && (
+            <details open={traces.some(t=>t.terminal) ? true : undefined} className="mt-3 border border-slate-700 bg-[#07090e] text-xs">
+              <summary className="cursor-pointer select-none px-3 py-2 text-cyan-300 font-mono">Narzędzia serwera · {traces.filter(t=>t.ok).length}/{traces.length} OK</summary>
+              <div className="divide-y divide-slate-800">
+                {traces.map((t,i)=>(<details key={i} open={t.terminal ? true : undefined} className="px-3 py-2">
+                  <summary className="cursor-pointer break-all"><span className={t.ok?'text-emerald-300':'text-amber-300'}>{t.ok?'OK':'NIEPOWODZENIE'}</span> · {t.name} · {t.durationMs} ms</summary>
+                  <p className="text-slate-400 mt-1">{t.summary}</p>
+                  {t.terminal && <div className="mt-2 space-y-1">
+                    <p className="text-slate-400">Host Linux · konto: {t.terminal.account ?? 'niepotwierdzone'} · UID: {t.terminal.uid ?? '—'} · kod wyjścia: {t.terminal.exitCode ?? '—'}</p>
+                    {t.terminal.note && <p className="text-amber-300">{t.terminal.note}</p>}
+                    <pre className="overflow-x-auto whitespace-pre-wrap break-all border border-slate-800 bg-[#05070b] p-2 text-cyan-200 font-mono">$ {t.terminal.command}{'\n'}{t.terminal.stdout}{t.terminal.stderr && ('\n'+t.terminal.stderr)}</pre>
+                  </div>}
+                </details>))}
+              </div>
+            </details>
+          )}
         </div>
       </article>
     );
@@ -152,6 +169,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = React.memo(
     prev.msg.content === next.msg.content &&
     prev.msg.senderName === next.msg.senderName &&
     prev.msg.engine === next.msg.engine &&
+    prev.msg.toolTraces === next.msg.toolTraces &&
     prev.disabled === next.disabled &&
     prev.onTriggerPrompt === next.onTriggerPrompt
 );

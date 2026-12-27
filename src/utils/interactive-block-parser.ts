@@ -1,3 +1,5 @@
+import { extract2809UiBlocks, sanitizeMarkdownUrl } from './interactiveBlockParser.ts';
+export { sanitizeMarkdownUrl };
 export type WidgetTone = 'cyan' | 'emerald' | 'amber' | 'rose' | 'slate';
 
 export interface MetricsWidgetData {
@@ -116,23 +118,6 @@ const SAFE_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 const DEFAULT_SERIES_COLORS = ['#06b6d4', '#10b981', '#f59e0b', '#38bdf8', '#f43f5e'];
 const VALID_TONES = new Set<WidgetTone>(['cyan', 'emerald', 'amber', 'rose', 'slate']);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function sanitizeMarkdownUrl(rawUrl: string): string {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
-      return parsed.toString();
-    }
-    return '';
-  } catch {
-    return '';
-  }
-}
 
 function safeJsonParse(raw: string): unknown {
   return JSON.parse(raw, (key, value) => {
@@ -375,32 +360,23 @@ export function evaluateSimulatorOutput(
   return Number((sumAll * output.multiplier + (output.offset ?? 0)).toFixed(2));
 }
 
-const FENCE_RE = /```2809-ui\s*\n([\s\S]*?)```/g;
-
 export function parseInteractiveMessage(content: string): ParsedMessageSegment[] {
-  if (!content.includes('```2809-ui')) {
-    return [{ kind: 'markdown', content }];
-  }
-
-  const segments: ParsedMessageSegment[] = [];
-  let lastIndex = 0;
-  FENCE_RE.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = FENCE_RE.exec(content)) !== null) {
-    const start = match.index;
-    const end = FENCE_RE.lastIndex;
-
+  const blocks=extract2809UiBlocks(content);
+  if (!blocks.length) return [{kind:'markdown',content}];
+  const segments:ParsedMessageSegment[]=[];
+  let lastIndex=0;
+  for(const block of blocks){
+    const {start,end}=block;
     if (start > lastIndex) {
       const md = content.slice(lastIndex, start).trim();
       if (md) segments.push({ kind: 'markdown', content: md });
     }
 
-    const rawJson = match[1].trim();
+    const rawJson = block.body.trim();
     let parsedWidget: InteractiveWidgetData | null = null;
     try {
       const obj = safeJsonParse(rawJson);
-      parsedWidget = validateInteractiveWidget(obj);
+      parsedWidget = block.incomplete ? null : validateInteractiveWidget(obj);
     } catch {
       parsedWidget = null;
     }

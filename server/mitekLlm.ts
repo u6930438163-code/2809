@@ -1,3 +1,4 @@
+import { replyProfile, widgetsRequested, presentationInstruction, shouldExpand, enrichPresentation } from './chatPresentation.ts';
 import { TurnProviderRouter, routingEnabled, recordCompletion, recordVllmState, getProviderStatus, redactConfiguredSecrets } from './providerRouter.ts';
 import type { MitekDiagnosticsReport, MitekMemoryEntry } from './bastillaMitek.ts';
 import {
@@ -48,6 +49,7 @@ export interface VllmChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
   reasoning_content?: string | null;
+  refusal?: string | null;
   name?: string;
   tool_call_id?: string;
   tool_calls?: VllmToolCall[];
@@ -88,7 +90,7 @@ export interface VllmChatResponse {
 }
 
 export interface MitekLlmClientLike {
-  chat: (params: VllmChatRequest) => Promise<VllmChatResponse>;
+  chat: (params: VllmChatRequest, options?: { finalizationOnly?: boolean }) => Promise<VllmChatResponse>;
 }
 
 export class MitekLlmError extends Error {
@@ -321,6 +323,8 @@ export function buildMitekSystemInstruction(operatorName?: string | null): strin
     '   checklist: {"type":"checklist","items":[{"id":"test","label":"Uruchom test","done":false}]}',
     '   table: {"type":"table","columns":[{"key":"status","label":"Status"}],"rows":[{"status":"do weryfikacji"}]}',
     '   chart: {"type":"chart","chartType":"bar","xKey":"name","series":[{"key":"value","label":"Wynik","color":"#06b6d4"}],"data":[{"name":"przykład","value":1}]}',
+    '   tabs: {"type":"tabs","title":"Szczegóły","tabs":[{"id":"a","label":"Analiza","content":"Treść Markdown"},{"id":"b","label":"Wnioski","content":"Treść Markdown"}]}',
+    '8. Gdy operator prosi o rzeczywistą diagnostykę Linux, użyj linux_terminal_info (enum ifconfig, ip_addr, whoami, uname, uptime, memory), jeśli dostępne. Nie symuluj wyjścia, nie obiecuj uprawnień root. Wynik terminala i lista narzędzi pochodzą z metadanych serwera, nie twórz ich imitacji.',
     '   Używaj wykresów tylko dla realnych lub wyraźnie oznaczonych przykładowych danych, a checklisty do planów i weryfikacji. Nie oznaczaj niewykonanych zadań jako done. Nie generuj HTML, skryptów ani automatycznych akcji; widżet nie zastępuje odpowiedzi tekstowej. Zamknij każdy blok trzema backtickami.',
   ].join('\n');
 }
@@ -549,13 +553,13 @@ export class MitekLlmService {
   private createHttpClient(transport: typeof fetch, baseUrlOverride?: string): MitekLlmClientLike {
     const baseUrl = resolveLocalVllmBaseUrl(baseUrlOverride);
     return {
-      chat: async (params: VllmChatRequest): Promise<VllmChatResponse> => {
+      chat: async (params: VllmChatRequest, options): Promise<VllmChatResponse> => {
         const res = await transport(`${baseUrl}/v1/chat/completions`, {
           method: 'POST',
           headers: buildVllmAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(params),
           redirect: 'error',
-          signal: AbortSignal.timeout(300_000),
+          signal: AbortSignal.timeout(options?.finalizationOnly ? 15_000 : 300_000),
         });
         if (!res.ok) {
           // Don't propagate a raw upstream body that may echo credentials or prompts.
@@ -620,14 +624,16 @@ export class MitekLlmService {
       this.activeServedModelId && isMatchingGptOssModel(this.activeServedModelId)
         ? this.activeServedModelId
         : configuredModel;
-    const fallbackClient = req.clientOverride ?? {chat:(params:VllmChatRequest)=>this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride).chat(params)};
+    const fallbackClient = req.clientOverride ?? {chat:(params:VllmChatRequest, options?:{finalizationOnly?:boolean})=>this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride).chat(params,options)};
     const router = !req.clientOverride && routingEnabled() ? new TurnProviderRouter(fallbackClient, req.transport ?? globalThis.fetch) : null;
     if (!router && !req.clientOverride && process.env.VLLM_ENABLED === 'false') throw new MitekLlmError('vLLM disabled',503,'VLLM_CONFIG');
     const client = router ?? fallbackClient;
     const contextBlock = buildMitekContextBlock(req);
     const baseInstruction = buildMitekSystemInstruction(req.operatorName);
     const systemInstruction = `${router ? baseInstruction.replace(/Jesteś[^\n]*\nNie korzystasz[^\n]*/, 'Jesteś rozmówcą aplikacji 2809. Model jest wybierany przez konfigurację Gemini/vLLM; nie twierdź, że jesteś konkretnym modelem ani że wykonałeś akcję bez dowodu. Nie korzystasz z api.openai.com ani Ollamy.') : baseInstruction}\n\n${router ? contextBlock.replace(/Model konwersacyjny:[^\n]*/, 'Model konwersacyjny: Gemini / vLLM (rzeczywisty dostawca jest raportowany po odpowiedzi)') : contextBlock}`;
-    const messages = buildVllmMessages(req, systemInstruction);
+    const profile=replyProfile(req.text,Boolean(req.attachmentsSummary?.length));
+    const allowWidgets=widgetsRequested(req.text);
+    const messages = buildVllmMessages(req, systemInstruction+'\n\n'+presentationInstruction(profile,allowWidgets));
 
     const toolExecutor = req.executeToolWithTrace ?? req.executeTool;
     const activeTools =
@@ -725,6 +731,7 @@ export class MitekLlmService {
           const callFingerprint = safeMcp && validArgs ? `${callName}:${canonical(callArgs)}` : '';
           if (safeMcp && (!validArgs || !req.tools?.some(t => t.name === callName))) {
             toolOutput = {ok:false,error:'Invalid or unauthorized MCP tool call'};
+            toolTraces.push({name:callName.slice(0,80),ok:false,durationMs:0,summary:'Invalid or unauthorized MCP tool call',mutating:false});
           } else if (safeMcp && completedToolCalls.has(callFingerprint)) {
             toolOutput = completedToolCalls.get(callFingerprint);
           } else if (req.executeToolWithTrace) {
@@ -793,7 +800,9 @@ export class MitekLlmService {
         interimChoice?.message?.role === 'assistant' && typeof interimChoice.message.content === 'string'
           ? stripLeakedContextBlock(interimChoice.message.content)
           : '';
-      if (toolTraces.length > 0 && !interimReply) {
+      let synthesized=false;
+      if (toolTraces.length > 0 && !interimReply && interimChoice?.finish_reason!=='content_filter' && !interimChoice?.message?.refusal) {
+        synthesized=true;
         messages.push({
           role: 'user',
           content:
@@ -809,6 +818,17 @@ export class MitekLlmService {
         });
       }
 
+      // A single, bounded, same-provider presentation pass only for explicit detailed requests.
+      // It cannot execute tools, change providers, or retry a refusal. Keep the original on failure.
+      const draftChoice=lastRes?.choices?.[0];
+      const draft=typeof draftChoice?.message?.content==='string'?stripLeakedContextBlock(draftChoice.message.content):'';
+      if(!synthesized && !draftChoice?.message?.refusal && !draftChoice?.message?.tool_calls?.length && shouldExpand(profile,draft,draftChoice?.finish_reason)){
+        try{
+          const candidate=await client.chat({model:targetModel,messages:[...messages,{role:'assistant',content:draft},{role:'user',content:'Rozwiń odpowiedź końcową zgodnie z profilem RAPORT, wykorzystując już dostępne informacje. Zachowaj wszystkie fakty i ograniczenia, nie dodawaj niepotwierdzonych wyników, nie wywołuj narzędzi. W razie braku danych powiedz to wprost.'}],stream:false,max_tokens:MAX_OUTPUT_TOKENS,temperature:0.4,top_p:0.9},{finalizationOnly:true});
+          const choice=candidate.choices?.[0];const expanded=typeof choice?.message?.content==='string'?stripLeakedContextBlock(choice.message.content):'';
+          if(candidate.model===lastRes?.model && choice?.message?.role==='assistant' && choice.finish_reason==='stop' && !choice.message.refusal && !choice.message.tool_calls?.length && expanded.length>draft.length+80)lastRes=candidate;
+        }catch{/* Preserve the already successful draft. */}
+      }
       const finalChoice = lastRes?.choices?.[0];
       const reportedModel = typeof lastRes?.model === 'string' && lastRes.model.trim() ? lastRes.model.trim() : targetModel;
       if (
@@ -843,6 +863,8 @@ export class MitekLlmService {
         reply = `${reply}${buildUnverifiedClaimWarning(unverifiedClaim.matchedPhrase, toolTraces)}`;
         verificationWarning = true;
       }
+
+      if(!verificationWarning && finalChoice.finish_reason!=='length' && finalChoice.finish_reason!=='content_filter')reply=enrichPresentation(reply,profile,allowWidgets);
 
       if (collectedPdfWidgets.length > 0) {
         reply = appendMissingPdfWidgets(reply, collectedPdfWidgets);

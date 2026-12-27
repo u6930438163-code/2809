@@ -69,23 +69,24 @@ export class TurnProviderRouter implements MitekLlmClientLike {
   public model:string|null=null;
   public fallbackReason:string|null=null;
   constructor(private readonly vllm:MitekLlmClientLike,private readonly transport:typeof fetch=fetch,private readonly env=process.env,private readonly timeoutMs=30_000) {}
-  async chat(request:VllmChatRequest):Promise<VllmChatResponse> {
+  async chat(request:VllmChatRequest, options?:{finalizationOnly?:boolean}):Promise<VllmChatResponse> {
     if (this.provider==='gemini') {
       let cfg:ReturnType<typeof geminiConfig>=null;
       try {
         cfg=geminiConfig(this.env);
         if(!cfg) throw new UpstreamFailure(503,'Gemini not configured');
-        const data=await boundedJSON(await this.transport(`${cfg.base}/chat/completions`,{method:'POST',headers:{Authorization:`Bearer ${cfg.key}`,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(this.timeoutMs),body:JSON.stringify({...request,model:cfg.model,messages:request.messages.map(m=>({...m,content:typeof m.content==='string'?redactConfiguredSecrets(m.content,this.env):m.content}))})})) as VllmChatResponse;
+        const data=await boundedJSON(await this.transport(`${cfg.base}/chat/completions`,{method:'POST',headers:{Authorization:`Bearer ${cfg.key}`,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(options?.finalizationOnly?Math.min(this.timeoutMs,15_000):this.timeoutMs),body:JSON.stringify({...request,model:cfg.model,messages:request.messages.map(m=>({...m,content:typeof m.content==='string'?redactConfiguredSecrets(m.content,this.env):m.content}))})})) as VllmChatResponse;
         const choice=data.choices?.[0];
         // A safety refusal is a valid response; do not retry it on another provider.
         if (!matchingModel(data.model,cfg.model) || choice?.message?.role!=='assistant' || (typeof choice.message.content!=='string' && !Array.isArray(choice.message.tool_calls) && choice.finish_reason!=='content_filter')) throw new UpstreamFailure(502,'Invalid Gemini completion or model mismatch');
         this.model=data.model;setGemini(cfg.model,'READY',null,'completion');return data;
       } catch(e) {
+        if(options?.finalizationOnly)throw e;
         this.fallbackReason=errorReason(e);setGemini(cfg?.model??null,'ERROR',this.fallbackReason);
         if(!fallbackEnabled(this.env)) throw new Error('Gemini unavailable; fallback disabled');
         this.provider='vllm';
       }
     }
-    try {const sanitized={...request,messages:request.messages.map(m=>m.tool_calls?{...m,tool_calls:m.tool_calls.map(({extra_content,...call})=>call)}:m)};const response=await this.vllm.chat(sanitized);if(typeof response.model!=='string'||!response.model.trim()||response.choices?.[0]?.message?.role!=='assistant')throw new UpstreamFailure(502,'Invalid vLLM completion');this.model=response.model;return response;} catch(e){recordVllmState(request.model,'ERROR',errorReason(e));throw e;}
+    try {const sanitized={...request,messages:request.messages.map(m=>m.tool_calls?{...m,tool_calls:m.tool_calls.map(({extra_content,...call})=>call)}:m)};const response=await this.vllm.chat(sanitized,options);if(typeof response.model!=='string'||!response.model.trim()||response.choices?.[0]?.message?.role!=='assistant')throw new UpstreamFailure(502,'Invalid vLLM completion');this.model=response.model;return response;} catch(e){if(!options?.finalizationOnly)recordVllmState(request.model,'ERROR',errorReason(e));throw e;}
   }
 }
