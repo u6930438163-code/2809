@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {PreviewRelayCoordinator} from './previewRelay.ts';
+
+test('Bridge 2809 isolates diagnostic requests and preserves idempotency',async()=>{
+  let state:any,now=100000;
+  const store={get:async()=>structuredClone(state),put:async(_:string,v:unknown)=>{state=structuredClone(v);}};
+  const bridge=new PreviewRelayCoordinator(store as any,()=>now);
+  const post=async(path:string,data:unknown)=>await (await bridge.fetch(new Request('https://internal/do/relay/'+path,{method:'POST',body:JSON.stringify(data)}))).json() as any;
+  const requestId='bridge_test_2809_001';
+  const ask=(question:string,id=requestId)=>post('ask',{requestId:id,question});
+  await post('agent/poll',{});
+  assert.equal((await ask('/2809 gpu')).state,'done');
+  const r=await post('result',{requestId});
+  assert.equal(JSON.parse(r.result.reply).error,'HOST_DIAGNOSTICS_OFFLINE');
+  assert.equal((await post('agent/poll',{})).job,null);
+  assert.equal((await ask('ordinary')).code,'REQUEST_ID_CONFLICT');
+  await post('agent/poll',{hostDiagnostics:true});
+  const id=requestId+'x';
+  assert.equal((await ask('/2809 cpu',id)).state,'queued');
+  assert.equal((await post('agent/poll',{})).job,null);
+  const {job}=await post('agent/poll',{hostDiagnostics:true});
+  const done={requestId:id,claim:job.claim,success:true};
+  assert.equal((await post('agent/complete',{...done,result:{reply:'fake',model:'test',provider:'gemini'}})).code,'RESULT_SOURCE_MISMATCH');
+  const completion={...done,result:{reply:'{}',model:'none',provider:'host-diagnostics'}};
+  assert.equal((await post('agent/complete',completion)).state,'done');
+  assert.equal((await post('agent/complete',completion)).state,'done');
+  now+=51000;
+  assert.equal((await ask('hello',id+'y')).code,'PREVIEW_OFFLINE');
+  await ask('/2809 bridge',id+'z');
+  assert.equal(JSON.parse((await post('result',{requestId:id+'z'})).result.reply).hostDiagnostics,false);
+});
