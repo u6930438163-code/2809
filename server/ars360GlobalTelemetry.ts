@@ -20,3 +20,17 @@ export async function collectGlobalSphereTelemetry(vllmMetricsBody?:string) {
   observationCoveragePercent:100*criteria.filter(c=>c.observed).length/criteria.length,
   optimizationPercent:null};
 }
+
+type SphereSnapshot=Awaited<ReturnType<typeof collectGlobalSphereTelemetry>>;
+let cached:{value:SphereSnapshot;expires:number}|undefined;
+let pending:Promise<SphereSnapshot>|undefined;
+export async function collectCachedSphereTelemetry():Promise<SphereSnapshot>{
+ if(cached&&performance.now()<cached.expires)return structuredClone(cached.value);
+ if(!pending){
+  pending=collectGlobalSphereTelemetry().then(value=>{
+   cached={value,expires:performance.now()+1000};
+   return value;
+  }).finally(()=>{pending=undefined;});
+ }
+ return structuredClone(await pending);
+}
