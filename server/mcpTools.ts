@@ -1,3 +1,4 @@
+import { collectTriangleStatus } from './ars360TriangleStatus.ts';
 import { collectCachedSphereTelemetry } from './ars360GlobalTelemetry.ts';
 import fs from 'node:fs/promises';
 import { node0Capabilities, node0Hash, node0Run, node0GoalPlan, node0FastPlan, node0LearnCost, type Node0Edge } from './node0-coordinator.ts';
@@ -22,6 +23,7 @@ export type ToolArgs=Record<string,unknown>;
 export interface McpMemory { getMemory(key:string):MitekMemoryEntry|null; setMemory(key:string,value:string,tags?:string[]):MitekMemoryEntry; listMemory(limit?:number):MitekMemoryEntry[]; runDiagnostics?():{queueCounts:Record<string,number>}; }
 const descriptor=(name:string,description:string,properties:Record<string,unknown>={},required:string[]=[],write=false,external=false):McpTool=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},annotations:{readOnlyHint:!write,destructiveHint:false,idempotentHint:true,openWorldHint:external}});
 const readTools=[
+  descriptor('ars360_triangle_status','Read scoped evidence-based capability, performance and correctness criteria; unknowns are not verified improvements.'),
   descriptor('ars360_telemetry','Read actual local CPU, RAM, disk and NVIDIA GPU telemetry. Missing measurements remain unknown.'),
   descriptor('ars360_global_telemetry','Read actual host CPU RAM disk and GPU metrics; unavailable values remain unknown.'),
   descriptor('system_diagnostics','Measured host OS and server process diagnostics (not remote VM or simulated telemetry).'),
@@ -98,6 +100,7 @@ export class McpToolRegistry {
   async call(name:string,args:ToolArgs,write=false):Promise<unknown>{
     const d=this.list(write).find(t=>t.name===name);if(!d)throw new Error('Tool not available or permission denied');validate(d,args);
     switch(name){
+      case 'ars360_triangle_status':return collectTriangleStatus();
       case 'ars360_telemetry':return collectCachedSphereTelemetry();
       case 'ars360_global_telemetry':return collectCachedSphereTelemetry();
       case 'node0_goal_plan':return node0GoalPlan({goal:redact(String(args.goal)),...(typeof args.targetPct==='number'?{targetPct:args.targetPct}:{}),...(typeof args.targetValue==='number'?{targetValue:args.targetValue}:{}),...(typeof args.unit==='string'?{unit:args.unit}:{}),...(typeof args.direction==='string'?{direction:args.direction}:{}),...(typeof args.metricMin==='number'?{metricMin:args.metricMin}:{}),...(typeof args.metricMax==='number'?{metricMax:args.metricMax}:{}),...(typeof args.metric==='string'?{metric:redact(args.metric)}:{}),...(typeof args.baseline==='number'?{baseline:args.baseline}:{}),...(typeof args.maxIterations==='number'?{maxIterations:args.maxIterations}:{})},this.list(false),this.node0Evidence);
