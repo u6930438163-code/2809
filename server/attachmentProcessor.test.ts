@@ -248,3 +248,91 @@ test('buildGeminiMultimodalBlocks emits native image and PDF document blocks plu
   assert.equal(blocks[2].type, 'text');
   assert.match(String(blocks[2].text), /Tajne parametry silnika 2809/);
 });
+
+test('attachment upload rejects truncated content, invalid base64 and fractional size', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-integrity-'));
+  try {
+    const vault = new ShipAttachmentVault(tmpDir);
+    const input = {
+      tunnelId: 'tunnel-alpha', uploadId: 'upl_integrity01', totalChunks: 1,
+      chunkIndex: 0, name: 'notes.txt', mimeType: 'text/plain',
+      sizeBytes: 4, dataB64: Buffer.from('abc').toString('base64'),
+    };
+    await assert.rejects(() => vault.receiveChunk(input), /rozmiar/);
+    await assert.rejects(() => vault.receiveChunk({ ...input, sizeBytes: 3.5 }), /rozmiar/);
+    await assert.rejects(() => vault.receiveChunk({ ...input, sizeBytes: 3, dataB64: 'YWJj!!' }), /base64/);
+    const ack = await vault.receiveChunk({ ...input, sizeBytes: 3 });
+    assert.equal(ack.complete, true);
+    assert.equal(vault.resolveAttachmentsForTunnel(input.tunnelId, [input.uploadId])[0].buffer.toString(), 'abc');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('attachment chunks cannot change declared metadata or replace already received bytes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-chunks-'));
+  try {
+    const vault = new ShipAttachmentVault(tmpDir);
+    const first = {
+      tunnelId: 'tunnel-alpha', uploadId: 'upl_integrity02', totalChunks: 2,
+      chunkIndex: 0, name: 'notes.txt', mimeType: 'text/plain',
+      sizeBytes: 4, dataB64: Buffer.from('ab').toString('base64'),
+    };
+    assert.equal((await vault.receiveChunk(first)).complete, false);
+    await assert.rejects(() => vault.receiveChunk({ ...first, sizeBytes: 6 }), /metadanych/);
+    await assert.rejects(() => vault.receiveChunk({ ...first, name: 'other.txt' }), /metadanych/);
+    await assert.rejects(() => vault.receiveChunk({ ...first, dataB64: Buffer.from('xx').toString('base64') }), /fragment/);
+    assert.equal((await vault.receiveChunk(first)).complete, false);
+    const final = { ...first, chunkIndex: 1, dataB64: Buffer.from('cd').toString('base64') };
+    assert.equal((await vault.receiveChunk(final)).complete, true);
+    await assert.rejects(() => vault.receiveChunk({ ...first, totalChunks: 1, sizeBytes: 2 }), /zakończon/);
+    assert.equal(vault.resolveAttachmentsForTunnel(first.tunnelId, [first.uploadId])[0].buffer.toString(), 'abcd');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('attachment upload reserves bounded space and frees expired incomplete uploads', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-quota-'));
+  try {
+    const vault = new ShipAttachmentVault(tmpDir);
+    const input = {
+      tunnelId: 'tunnel-alpha', uploadId: 'upl_quota_000', totalChunks: 2,
+      chunkIndex: 0, name: 'large.txt', sizeBytes: MAX_ATTACHMENT_FILE_BYTES,
+      dataB64: Buffer.from('a').toString('base64'),
+    };
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await vault.receiveChunk({ ...input, uploadId: 'upl_quota_00' + i })).complete, false);
+    }
+    await assert.rejects(() => vault.receiveChunk({ ...input, uploadId: 'upl_quota_003' }), /Limit oczekujących/);
+    vault.pruneStale(Date.now() + 46 * 60 * 1000);
+    assert.equal((await vault.receiveChunk({ ...input, uploadId: 'upl_quota_003' })).complete, false);
+    const empty = await vault.receiveChunk({
+      ...input, uploadId: 'upl_empty_001', totalChunks: 1, sizeBytes: 0, dataB64: '',
+    });
+    assert.equal(empty.attachment?.sizeBytes, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('concurrent final uploads with the same ID cannot overwrite a stored file', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship2809-concurrent-'));
+  try {
+    const vault = new ShipAttachmentVault(tmpDir);
+    const input = {
+      tunnelId: 'tunnel-alpha', uploadId: 'upl_concur_001', totalChunks: 1,
+      chunkIndex: 0, name: 'notes.txt', sizeBytes: 3,
+      dataB64: Buffer.from('abc').toString('base64'),
+    };
+    const first = vault.receiveChunk(input);
+    await assert.rejects(() => vault.receiveChunk({
+      ...input, dataB64: Buffer.from('xxx').toString('base64'),
+    }), /finalizacja|zakończon/);
+    assert.equal((await first).complete, true);
+    assert.equal(fs.readdirSync(path.join(tmpDir, 'data', 'attachments')).length, 1);
+    assert.equal(vault.resolveAttachmentsForTunnel(input.tunnelId, [input.uploadId])[0].buffer.toString(), 'abc');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

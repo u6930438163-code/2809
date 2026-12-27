@@ -15,6 +15,7 @@ export const MAX_EXTRACTED_TEXT_CHARS = 120_000;
 const MAX_PREVIEW_DATA_URL_LENGTH = 96_000;
 const STALE_TTL_MS = 45 * 60 * 1000;
 const MAX_STORED_FILES = 60;
+const MAX_PENDING_UPLOADS = 60;
 
 export interface ResolvedChatAttachment {
   meta: ChatAttachmentMeta;
@@ -473,6 +474,7 @@ export class ShipAttachmentVault {
   private readonly baseDir: string;
   private readonly pending = new Map<string, PendingUpload>();
   private readonly stored = new Map<string, StoredAttachmentRecord>();
+  private readonly finalizing = new Set<string>();
 
   constructor(workspaceRoot: string) {
     this.baseDir = path.resolve(workspaceRoot, 'data', 'attachments');
@@ -494,7 +496,7 @@ export class ShipAttachmentVault {
 
   public pruneStale(nowMs = Date.now()): void {
     for (const [key, item] of this.pending.entries()) {
-      if (nowMs - item.createdAtMs > STALE_TTL_MS) {
+      if (!this.finalizing.has(key) && nowMs - item.createdAtMs > STALE_TTL_MS) {
         this.pending.delete(key);
       }
     }
@@ -554,7 +556,7 @@ export class ShipAttachmentVault {
       throw new Error('Nieprawidłowy indeks fragmentu załącznika.');
     }
     if (
-      !Number.isFinite(params.sizeBytes) ||
+      !Number.isSafeInteger(params.sizeBytes) ||
       params.sizeBytes < 0 ||
       params.sizeBytes > MAX_ATTACHMENT_FILE_BYTES
     ) {
@@ -566,16 +568,35 @@ export class ShipAttachmentVault {
       throw new Error('Brak danych binarnych fragmentu załącznika.');
     }
 
+    if (params.dataB64.length > 4 * Math.ceil(MAX_CHUNK_RAW_BYTES / 3)) {
+      throw new Error('Fragment załącznika przekracza maksymalny rozmiar 6 MB.');
+    }
     const chunkBuffer = Buffer.from(params.dataB64, 'base64');
+    if (chunkBuffer.toString('base64') !== params.dataB64) {
+      throw new Error('Nieprawidłowe kodowanie base64 fragmentu załącznika.');
+    }
     if (chunkBuffer.length > MAX_CHUNK_RAW_BYTES) {
       throw new Error('Fragment załącznika przekracza maksymalny rozmiar 6 MB.');
     }
 
     const scopedKey = `${params.tunnelId}:${params.uploadId}`;
+    if (this.stored.has(scopedKey) || this.finalizing.has(scopedKey)) {
+      throw new Error('Przesyłanie załącznika zostało zakończone lub trwa jego finalizacja.');
+    }
+    const safeName = sanitizeAttachmentName(params.name);
+    const mimeType = inferAttachmentMime(safeName, params.mimeType);
     let entry = this.pending.get(scopedKey);
     if (!entry) {
-      const safeName = sanitizeAttachmentName(params.name);
-      const mimeType = inferAttachmentMime(safeName, params.mimeType);
+      if (chunkBuffer.length > params.sizeBytes) {
+        throw new Error('Fragment przekracza zadeklarowany rozmiar pliku.');
+      }
+      const reservedBytes = Array.from(this.pending.values()).reduce(
+        (total, upload) => total + upload.declaredSizeBytes, 0
+      );
+      if (this.pending.size >= MAX_PENDING_UPLOADS ||
+          reservedBytes + params.sizeBytes > MAX_TOTAL_ATTACHMENTS_BYTES) {
+        throw new Error('Limit oczekujących załączników został osiągnięty. Spróbuj ponownie później.');
+      }
       entry = {
         uploadId: params.uploadId,
         tunnelId: params.tunnelId,
@@ -589,22 +610,24 @@ export class ShipAttachmentVault {
         createdAtMs: Date.now(),
       };
       this.pending.set(scopedKey, entry);
-    } else if (entry.tunnelId !== params.tunnelId || entry.totalChunks !== params.totalChunks) {
+    } else if (
+      entry.tunnelId !== params.tunnelId || entry.totalChunks !== params.totalChunks ||
+      entry.declaredSizeBytes !== params.sizeBytes || entry.name !== safeName || entry.mimeType !== mimeType
+    ) {
       throw new Error('Niezgodność sesji lub metadanych przesyłanego załącznika.');
     }
 
-    if (!entry.chunks.has(params.chunkIndex)) {
+    const previous = entry.chunks.get(params.chunkIndex);
+    if (previous && !previous.equals(chunkBuffer)) {
+      throw new Error('Próba zmiany już odebranego fragmentu załącznika.');
+    }
+    if (!previous) {
+      if (entry.receivedBytes + chunkBuffer.length > entry.declaredSizeBytes) {
+        throw new Error('Fragment przekracza zadeklarowany rozmiar pliku.');
+      }
       entry.receivedBytes += chunkBuffer.length;
-    } else {
-      entry.receivedBytes += chunkBuffer.length - (entry.chunks.get(params.chunkIndex)?.length || 0);
+      entry.chunks.set(params.chunkIndex, chunkBuffer);
     }
-    if (entry.receivedBytes > MAX_ATTACHMENT_FILE_BYTES) {
-      this.pending.delete(scopedKey);
-      throw new Error(
-        `Plik przekracza maksymalny rozmiar ${formatBytesCompact(MAX_ATTACHMENT_FILE_BYTES)}.`
-      );
-    }
-    entry.chunks.set(params.chunkIndex, chunkBuffer);
 
     if (entry.chunks.size < entry.totalChunks) {
       return {
@@ -613,6 +636,11 @@ export class ShipAttachmentVault {
         totalChunks: entry.totalChunks,
         complete: false,
       };
+    }
+
+    if (entry.receivedBytes !== entry.declaredSizeBytes) {
+      this.pending.delete(scopedKey);
+      throw new Error('Rzeczywisty rozmiar pliku nie odpowiada zadeklarowanemu rozmiarowi.');
     }
 
     // Reassemble all chunks in strict index order
@@ -624,48 +652,52 @@ export class ShipAttachmentVault {
       }
       ordered.push(part);
     }
-    this.pending.delete(scopedKey);
-
-    const fullBuffer = Buffer.concat(ordered);
-    const sha256Short = crypto.createHash('sha256').update(fullBuffer).digest('hex').slice(0, 12);
-    const category = classifyAttachmentCategory(entry.name, entry.mimeType);
-    const extracted = await extractAttachmentText(fullBuffer, entry.name, entry.mimeType, category);
-
-    const storageName = `${crypto.randomUUID()}.bin`;
-    const filePath = this.resolveSafePath(storageName);
-    fs.writeFileSync(filePath, fullBuffer, { mode: 0o600 });
+    this.finalizing.add(scopedKey);
     try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      // ignore non-POSIX fs
+      const fullBuffer = Buffer.concat(ordered);
+      const sha256Short = crypto.createHash('sha256').update(fullBuffer).digest('hex').slice(0, 12);
+      const category = classifyAttachmentCategory(entry.name, entry.mimeType);
+      const extracted = await extractAttachmentText(fullBuffer, entry.name, entry.mimeType, category);
+
+      const storageName = `${crypto.randomUUID()}.bin`;
+      const filePath = this.resolveSafePath(storageName);
+      fs.writeFileSync(filePath, fullBuffer, { mode: 0o600 });
+      try {
+        fs.chmodSync(filePath, 0o600);
+      } catch {
+        // ignore non-POSIX fs
+      }
+
+      const meta: ChatAttachmentMeta = {
+        id: entry.uploadId,
+        name: entry.name,
+        mimeType: entry.mimeType,
+        sizeBytes: fullBuffer.length,
+        category,
+        sha256Short,
+        extractedSummary: extracted.summary,
+        ...(entry.previewDataUrl ? { previewDataUrl: entry.previewDataUrl } : {}),
+      };
+
+      this.stored.set(scopedKey, {
+        meta,
+        tunnelId: entry.tunnelId,
+        filePath,
+        extractedText: extracted.text,
+        createdAtMs: Date.now(),
+      });
+
+      return {
+        uploadId: entry.uploadId,
+        chunkIndex: params.chunkIndex,
+        totalChunks: entry.totalChunks,
+        complete: true,
+        attachment: meta,
+      };
+    } finally {
+      this.pending.delete(scopedKey);
+      this.finalizing.delete(scopedKey);
     }
-
-    const meta: ChatAttachmentMeta = {
-      id: entry.uploadId,
-      name: entry.name,
-      mimeType: entry.mimeType,
-      sizeBytes: fullBuffer.length,
-      category,
-      sha256Short,
-      extractedSummary: extracted.summary,
-      ...(entry.previewDataUrl ? { previewDataUrl: entry.previewDataUrl } : {}),
-    };
-
-    this.stored.set(scopedKey, {
-      meta,
-      tunnelId: entry.tunnelId,
-      filePath,
-      extractedText: extracted.text,
-      createdAtMs: Date.now(),
-    });
-
-    return {
-      uploadId: entry.uploadId,
-      chunkIndex: params.chunkIndex,
-      totalChunks: entry.totalChunks,
-      complete: true,
-      attachment: meta,
-    };
   }
 
   public resolveAttachmentsForTunnel(
