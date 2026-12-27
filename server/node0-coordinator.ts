@@ -50,10 +50,11 @@ export function node0Capabilities(catalog:Declaration[],evidence:ReadonlySet<str
       {label:'Workspace file fingerprint',from:'files_read.content',to:'node0_sha256.text',state:'CANDIDATE'}
     ],note:'Pairs and subsets are mathematical possibilities. A flow is verified only by a successful node0_run_readonly execution; access is not extended.'};
 }
-function parsePlan(raw:string,allowed:Set<string>):{steps:Step[];deps:Map<string,Set<string>>}{
+function parsePlan(raw:string,allowed:Set<string>):{steps:Step[];deps:Map<string,Set<string>>;parallelism:number}{
   if(Buffer.byteLength(raw)>12_000)throw new Error('NODE0: plan too large');
   const data:unknown=JSON.parse(raw);checkTree(data);
-  if(!object(data)||Object.keys(data).some(k=>k!=='steps')||!Array.isArray(data.steps)||data.steps.length<1||data.steps.length>6)throw new Error('NODE0: expected 1–6 steps');
+  if(!object(data)||Object.keys(data).some(k=>!['steps','parallelism'].includes(k))||!Array.isArray(data.steps)||data.steps.length<1||data.steps.length>6)throw new Error('NODE0: expected 1–6 steps');
+  const parallelism=data.parallelism??3;if(typeof parallelism!=='number'||!Number.isInteger(parallelism)||parallelism<1||parallelism>3)throw new Error('NODE0: parallelism must be 1–3');
   const steps:Step[]=[];const ids=new Set<string>();const deps=new Map<string,Set<string>>();
   for(const s of data.steps){
     if(!object(s)||Object.keys(s).some(k=>!['id','tool','args','dependsOn'].includes(k))||typeof s.id!=='string'||!idPattern.test(s.id)||ids.has(s.id)||typeof s.tool!=='string'||!allowed.has(s.tool)||!object(s.args??{}))throw new Error('NODE0: invalid step or denied tool');
@@ -76,11 +77,11 @@ function parsePlan(raw:string,allowed:Set<string>):{steps:Step[];deps:Map<string
     const ready=steps.filter(s=>!visited.has(s.id)&&[...deps.get(s.id)!].every(d=>visited.has(d)));
     if(!ready.length)throw new Error('NODE0: dependency cycle');for(const s of ready)visited.add(s.id);
   }
-  return {steps,deps};
+  return {steps,deps,parallelism};
 }
 export async function node0Run(raw:string,catalog:Declaration[],call:(name:string,args:JsonObject)=>Promise<unknown>){
   const allowed=new Set(catalog.filter(composeAllowed).map(t=>t.name));
-  const {steps,deps}=parsePlan(raw,allowed);
+  const {steps,deps,parallelism}=parsePlan(raw,allowed);
   const results=new Map<string,State>();const flows:{from:string;to:string;path:unknown[];inputPath:(string|number)[];state:string}[]=[];
   const maxOutput=48*1024;let stored=0;const start=Date.now();
   function resolve(v:unknown,target:Step,inputPath:(string|number)[]):unknown{
@@ -101,11 +102,11 @@ export async function node0Run(raw:string,catalog:Declaration[],call:(name:strin
     }
     return v;
   }
-  // Deterministic topological order; no automatic retries or task dispatch.
-  while(results.size<steps.length){
-    const step=steps.find(s=>!results.has(s.id)&&[...deps.get(s.id)!].every(d=>results.has(d)))!;
-    if([...deps.get(step.id)!].some(d=>results.get(d)!.state!=='OK')){results.set(step.id,{state:'BLOCKED',error:'Dependency failed'});continue;}
-    if(Date.now()-start>10_000){results.set(step.id,{state:'BLOCKED',error:'Plan time budget reached'});continue;}
+  // Independent read-only steps may overlap, but dependent steps wait for actual results.
+  // Limit concurrent calls and commit output budget in stable plan order.
+  async function executeStep(step:Step):Promise<{state:State;size:number}>{
+    if([...deps.get(step.id)!].some(d=>results.get(d)!.state!=='OK'))return {state:{state:'BLOCKED',error:'Dependency failed'},size:0};
+    if(Date.now()-start>10_000)return {state:{state:'BLOCKED',error:'Plan time budget reached'},size:0};
     const t=Date.now();
     try{
       const args=resolve(step.args,step,[]) as JsonObject;checkTree(args);
@@ -113,14 +114,23 @@ export async function node0Run(raw:string,catalog:Declaration[],call:(name:strin
       const value=await call(step.tool,args);
       if(value===null||value===undefined||(object(value)&&value.ok===false))throw new Error('Tool failed or returned no data');
       const size=Buffer.byteLength(JSON.stringify(value));
-      if(stored+size>maxOutput)throw new Error('Output budget reached');
-      stored+=size;results.set(step.id,{state:'OK',value,durationMs:Date.now()-t});
-    }catch{results.set(step.id,{state:'ERROR',error:'Tool failed, invalid arguments/path, or output limit; not retried',durationMs:Date.now()-t});}
+      if(size>maxOutput)throw new Error('Output budget reached');
+      return {state:{state:'OK',value,durationMs:Date.now()-t},size};
+    }catch{return {state:{state:'ERROR',error:'Tool failed, invalid arguments/path, or output limit; not retried',durationMs:Date.now()-t},size:0};}
+  }
+  while(results.size<steps.length){
+    const ready=steps.filter(s=>!results.has(s.id)&&[...deps.get(s.id)!].every(d=>results.has(d))).slice(0,parallelism);
+    const batch=await Promise.all(ready.map(executeStep));
+    for(let i=0;i<ready.length;i++){
+      const outcome=batch[i];
+      if(stored+outcome.size>maxOutput)results.set(ready[i].id,{state:'ERROR',error:'Output budget reached; tool not repeated',durationMs:outcome.state.durationMs});
+      else{stored+=outcome.size;results.set(ready[i].id,outcome.state);}
+    }
   }
   for(const f of flows)f.state=results.get(f.from)?.state==='OK'&&results.get(f.to)?.state==='OK'?'VERIFIED':'NOT_VERIFIED';
   const ok=[...results.values()].every(s=>s.state==='OK');
   return {ok,source:'actual scoped MCP tool execution',state:ok?'COMPLETED':'PARTIAL_OR_FAILED',
-    counts:{steps:steps.length,successful:[...results.values()].filter(s=>s.state==='OK').length,verifiedFlows:flows.filter(f=>f.state==='VERIFIED').length},
+    parallelism,durationMs:Date.now()-start,counts:{steps:steps.length,successful:[...results.values()].filter(s=>s.state==='OK').length,verifiedFlows:flows.filter(f=>f.state==='VERIFIED').length},
     steps:steps.map(s=>({id:s.id,tool:s.tool,...results.get(s.id)})),flows,
     antisphericalEvidence:flows.map(f=>({...f,classification:f.state==='VERIFIED'?'KNOWN':'HOLD'}))};
 }
@@ -224,30 +234,31 @@ export function node0FastPlan(args:{source:string;target:string;argsJson?:string
   // A* over (tool, hops) states. Heuristic: minimum remaining directed hops
   // times the smallest eligible positive edge cost. It never overestimates this graph.
   const viable=[...edges.values()].filter(e=>(policy!=='verified-only'||e.measured)&&argsFor(e.to,e));
-  const outgoing=new Map<string,Node0Edge[]>(),incoming=new Map<string,string[]>();
+  const outgoing=new Map<string,Node0Edge[]>(),incoming=new Map<string,string[]>(),costs=new Map<Node0Edge,number>();
   const weight=(e:Node0Edge)=>e.costMs+(e.measured?0:100)+(e.samples&&e.samples>1?Math.sqrt(Math.max(0,e.varianceAccumulator??0)/(e.samples-1)):0);
   let minCost=Infinity;
   for(const e of viable){
-    outgoing.set(e.from,[...(outgoing.get(e.from)??[]),e]);incoming.set(e.to,[...(incoming.get(e.to)??[]),e.from]);minCost=Math.min(minCost,weight(e));
+    let out=outgoing.get(e.from);if(!out){out=[];outgoing.set(e.from,out);}out.push(e);let inc=incoming.get(e.to);if(!inc){inc=[];incoming.set(e.to,inc);}inc.push(e.from);const cost=weight(e);costs.set(e,cost);minCost=Math.min(minCost,cost);
   }
   const remaining=new Map<string,number>([[args.target,0]]),queue=[args.target];
   for(let i=0;i<queue.length;i++)for(const p of incoming.get(queue[i])??[])if(!remaining.has(p)){remaining.set(p,remaining.get(queue[i])!+1);queue.push(p);}
   type Route={cost:number;path:Node0Edge[];nodes:string[]};
-  type Item=Route&{priority:number;node:string;h:number};
+  type Item={cost:number;priority:number;node:string;h:number;parent?:Item;edge?:Node0Edge};
   const heap:Item[]=[];
   function push(v:Item){let i=heap.length;heap.push(v);while(i>0){const p=(i-1)>>1;if(heap[p].priority<=heap[i].priority)break;[heap[p],heap[i]]=[heap[i],heap[p]];i=p;}}
   function pop(){const v=heap[0],last=heap.pop()!;if(heap.length){heap[0]=last;let i=0;for(;;){let child=i*2+1;if(child>=heap.length)break;if(child+1<heap.length&&heap[child+1].priority<heap[child].priority)child++;if(heap[i].priority<=heap[child].priority)break;[heap[i],heap[child]]=[heap[child],heap[i]];i=child;}}return v;}
-  const h0=remaining.get(args.source),g=new Map<string,number>();let best:Route|undefined,explored=0;
+  const h0=remaining.get(args.source),indexes=new Map([...allowed.keys()].map((name,i)=>[name,i]));
+  const stride=hops+1,g=new Float64Array(allowed.size*stride);g.fill(Infinity);const stateKey=(node:string,h:number)=>indexes.get(node)!*stride+h;let best:Route|undefined,explored=0;
   const heuristic=(node:string)=>{const n=remaining.get(node);return n===0?0:n===undefined?Infinity:n*minCost;};
-  if(h0!==undefined&&h0<=hops){push({node:args.source,h:0,cost:0,priority:heuristic(args.source),path:[],nodes:[args.source]});g.set(JSON.stringify([args.source,0]),0);}
+  if(h0!==undefined&&h0<=hops){push({node:args.source,h:0,cost:0,priority:heuristic(args.source)});g[stateKey(args.source,0)]=0;}
   while(heap.length){
-    const from=pop();if(from.cost!==g.get(JSON.stringify([from.node,from.h])))continue;
-    if(from.node===args.target){best=from;break;}
+    const from=pop();if(from.cost!==g[stateKey(from.node,from.h)])continue;
+    if(from.node===args.target){const path:Node0Edge[]=[],nodes:string[]=[];let item:Item|undefined=from;while(item){nodes.push(item.node);if(item.edge)path.push(item.edge);item=item.parent;}best={cost:from.cost,path:path.reverse(),nodes:nodes.reverse()};break;}
     if(from.h>=hops)continue;
     for(const e of outgoing.get(from.node)??[]){
       const n=remaining.get(e.to),h=from.h+1;if(n===undefined||h+n>hops)continue;explored++;
-      const cost=from.cost+weight(e),key=JSON.stringify([e.to,h]);if(cost>=(g.get(key)??Infinity))continue;g.set(key,cost);
-      push({node:e.to,h,cost,priority:cost+heuristic(e.to),path:[...from.path,e],nodes:[...from.nodes,e.to]});
+      const cost=from.cost+costs.get(e)!,key=stateKey(e.to,h);if(cost>=g[key])continue;g[key]=cost;
+      push({node:e.to,h,cost,priority:cost+heuristic(e.to),parent:from,edge:e});
     }
   }
   if(!best)return {ok:false,state:'HOLD_NO_ROUTE',explored,knownEdges:edges.size,note:'No route in this bounded, authorized graph. More reviewed edges or arguments may be needed.'};
@@ -267,4 +278,13 @@ export function node0LearnCost(edge:Node0Edge,previous?:Node0Edge):Node0Edge{
   if(!n)return {...edge,costMs:sample,measured:true,samples:1,varianceAccumulator:0};
   const delta=sample-previous!.costMs,newMean=previous!.costMs+delta/(n+1);
   return {...edge,measured:true,costMs:newMean,samples:n+1,varianceAccumulator:(previous!.varianceAccumulator??0)+delta*(sample-newMean)};
+}
+
+/** One-pass answer verification prompt. No extra inference call, no privilege change. */
+export function node0VerificationInstruction(question:string,mode=process.env.MITEK_NODE0_VERIFY_MODE??'auto'):string{
+  if(mode==='off')return '';
+  const q=question.normalize('NFD').replace(/\p{M}/gu,'').replace(/ł/g,'l').toLowerCase();
+  const technical=/\b(?:oblicz|wylicz|matematyk\w*|rowna\w*|dowod\w*|sprawdz|zweryfikuj|weryfik\w*|test\w*|audyt\w*|diagnostyk\w*|json|kod\w*|program\w*|algorytm\w*|benchmark\w*|calculate|verify|audit|proof|code|tool|compare|latency)\b|\d\s*[%+*/−=]/.test(q);
+  if(mode!=='always'&&!technical)return '';
+  return 'WERYFIKACJA NODE0: Najpierw rozwiąż zadanie, niezależnie sprawdź rachunek, warunki logiczne, format i dowód z narzędzia. Popraw wykryty błąd przed finalną odpowiedzią. Gdy dowodu brak, zaznacz brak potwierdzenia. Nie ujawniaj prywatnego toku rozumowania. Nie wykonuj dodatkowych operacji bez wymaganej autoryzacji.';
 }
