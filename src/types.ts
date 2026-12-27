@@ -1,3 +1,4 @@
+import type { evaluateTriangle } from './utils/ars-360-triangle';
 import type {
   Ship2809ControlAdvisory,
   SphericalNullNodeBenchmarkReport,
@@ -971,6 +972,7 @@ export interface OnboardComputerTelemetry {
 }
 
 export interface VpnDecryptedResponsePayload {
+  ars360Triangle?: ReturnType<typeof evaluateTriangle>;
   kind:
     | 'chat_reply'
     | 'pong'
