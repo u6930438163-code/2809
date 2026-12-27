@@ -180,19 +180,21 @@ export function node0GoalPlan(args:{goal:string;targetPct?:number;targetValue?:n
   };
 }
 
-export type Node0Edge={from:string;to:string;outputPath:(string|number)[];inputKey:string;costMs:number;measured:boolean};
+export type Node0Edge={from:string;to:string;outputPath:(string|number)[];inputKey:string;costMs:number;measured:boolean;samples?:number;varianceAccumulator?:number};
 const candidateEdges:Node0Edge[]=[
   {from:'system_diagnostics',to:'node0_sha256',outputPath:['architecture'],inputKey:'text',costMs:5,measured:false},
   {from:'github_main_head',to:'node0_sha256',outputPath:['sha'],inputKey:'text',costMs:1000,measured:false},
   {from:'files_read',to:'node0_sha256',outputPath:['content'],inputKey:'text',costMs:10,measured:false},
 ];
-export function node0FastPlan(args:{source:string;target:string;argsJson?:string;edgesJson?:string;maxHops?:number},catalog:Declaration[],observed:Node0Edge[]=[]){
+export function node0FastPlan(args:{source:string;target:string;argsJson?:string;edgesJson?:string;maxHops?:number;policy?:string},catalog:Declaration[],observed:Node0Edge[]=[]){
   const allowed=new Map(catalog.filter(composeAllowed).map(t=>[t.name,t]));
   if(!allowed.has(args.source)||!allowed.has(args.target))throw new Error('NODE0: unknown or disallowed endpoint');
   const hops=Math.min(5,Math.max(0,Math.floor(args.maxHops??5)));
-  const baseArgs:unknown=JSON.parse(args.argsJson||'{}');
-  checkTree(baseArgs);
-  if(!object(baseArgs)||Object.entries(baseArgs).some(([k,v])=>!allowed.has(k)||!object(v)))throw new Error('NODE0: invalid base arguments');
+  const policy=args.policy??'explore';if(!['explore','verified-only'].includes(policy))throw new Error('NODE0: invalid routing policy');
+  const parsedBase:unknown=JSON.parse(args.argsJson||'{}');
+  checkTree(parsedBase);
+  if(!object(parsedBase)||Object.entries(parsedBase).some(([k,v])=>!allowed.has(k)||!object(v)))throw new Error('NODE0: invalid base arguments');
+  const baseArgs:JsonObject=parsedBase;
   // Caller-proposed edges are hypotheses only. "measured" is never accepted from callers.
   const proposed:unknown=JSON.parse(args.edgesJson||'[]');checkTree(proposed);
   if(!Array.isArray(proposed)||proposed.length>128)throw new Error('NODE0: invalid candidate edge list');
@@ -203,7 +205,7 @@ export function node0FastPlan(args:{source:string;target:string;argsJson?:string
        !safeKey(v.inputKey)||typeof v.costMs!=='number'||!Number.isFinite(v.costMs)||v.costMs<0||v.costMs>120_000)throw new Error('NODE0: invalid or denied edge');
     const target=allowed.get(v.to)!;
     if(target.inputSchema&&!Object.hasOwn(target.inputSchema.properties,v.inputKey))throw new Error('NODE0: target argument not declared');
-    const e:Node0Edge={from:v.from,to:v.to,outputPath:v.outputPath as (string|number)[],inputKey:v.inputKey,costMs:Math.max(1,v.costMs),measured};
+    const e:Node0Edge={from:v.from,to:v.to,outputPath:v.outputPath as (string|number)[],inputKey:v.inputKey,costMs:Math.max(1,v.costMs),measured,...(measured&&typeof v.samples==='number'?{samples:v.samples}:{}),...(measured&&typeof v.varianceAccumulator==='number'?{varianceAccumulator:v.varianceAccumulator}:{})};
     const key=JSON.stringify([e.from,e.to,e.outputPath,e.inputKey]);const old=edges.get(key);
     if(!old||measured||!old.measured)edges.set(key,e);
   }
@@ -219,28 +221,50 @@ export function node0FastPlan(args:{source:string;target:string;argsJson?:string
     return value;
   }
   if(!argsFor(args.source))return {ok:false,state:'HOLD_ARGUMENTS',error:'Missing/unknown source arguments'};
+  // A* over (tool, hops) states. Heuristic: minimum remaining directed hops
+  // times the smallest eligible positive edge cost. It never overestimates this graph.
+  const viable=[...edges.values()].filter(e=>(policy!=='verified-only'||e.measured)&&argsFor(e.to,e));
+  const outgoing=new Map<string,Node0Edge[]>(),incoming=new Map<string,string[]>();
+  const weight=(e:Node0Edge)=>e.costMs+(e.measured?0:100)+(e.samples&&e.samples>1?Math.sqrt(Math.max(0,e.varianceAccumulator??0)/(e.samples-1)):0);
+  let minCost=Infinity;
+  for(const e of viable){
+    outgoing.set(e.from,[...(outgoing.get(e.from)??[]),e]);incoming.set(e.to,[...(incoming.get(e.to)??[]),e.from]);minCost=Math.min(minCost,weight(e));
+  }
+  const remaining=new Map<string,number>([[args.target,0]]),queue=[args.target];
+  for(let i=0;i<queue.length;i++)for(const p of incoming.get(queue[i])??[])if(!remaining.has(p)){remaining.set(p,remaining.get(queue[i])!+1);queue.push(p);}
   type Route={cost:number;path:Node0Edge[];nodes:string[]};
-  let layer=new Map<string,Route>([[args.source,{cost:0,path:[],nodes:[args.source]}]]);
-  let best:Route|undefined=args.source===args.target?layer.get(args.source):undefined;
-  let explored=0;
-  // Bounded positive-cost shortest walk dynamic program on a layered graph.
-  // Search graph edges, never enumerate the power set. Positive costs make cycles unhelpful in an optimum.
-  for(let h=1;h<=hops;h++){
-    const next=new Map<string,Route>();
-    for(const e of edges.values()){
-      const prior=layer.get(e.from);if(!prior||!argsFor(e.to,e))continue;explored++;
-      const cost=prior.cost+e.costMs+(e.measured?0:100);
-      const old=next.get(e.to);if(!old||cost<old.cost)next.set(e.to,{cost,path:[...prior.path,e],nodes:[...prior.nodes,e.to]});
+  type Item=Route&{priority:number;node:string;h:number};
+  const heap:Item[]=[];
+  function push(v:Item){let i=heap.length;heap.push(v);while(i>0){const p=(i-1)>>1;if(heap[p].priority<=heap[i].priority)break;[heap[p],heap[i]]=[heap[i],heap[p]];i=p;}}
+  function pop(){const v=heap[0],last=heap.pop()!;if(heap.length){heap[0]=last;let i=0;for(;;){let child=i*2+1;if(child>=heap.length)break;if(child+1<heap.length&&heap[child+1].priority<heap[child].priority)child++;if(heap[i].priority<=heap[child].priority)break;[heap[i],heap[child]]=[heap[child],heap[i]];i=child;}}return v;}
+  const h0=remaining.get(args.source),g=new Map<string,number>();let best:Route|undefined,explored=0;
+  const heuristic=(node:string)=>{const n=remaining.get(node);return n===0?0:n===undefined?Infinity:n*minCost;};
+  if(h0!==undefined&&h0<=hops){push({node:args.source,h:0,cost:0,priority:heuristic(args.source),path:[],nodes:[args.source]});g.set(JSON.stringify([args.source,0]),0);}
+  while(heap.length){
+    const from=pop();if(from.cost!==g.get(JSON.stringify([from.node,from.h])))continue;
+    if(from.node===args.target){best=from;break;}
+    if(from.h>=hops)continue;
+    for(const e of outgoing.get(from.node)??[]){
+      const n=remaining.get(e.to),h=from.h+1;if(n===undefined||h+n>hops)continue;explored++;
+      const cost=from.cost+weight(e),key=JSON.stringify([e.to,h]);if(cost>=(g.get(key)??Infinity))continue;g.set(key,cost);
+      push({node:e.to,h,cost,priority:cost+heuristic(e.to),path:[...from.path,e],nodes:[...from.nodes,e.to]});
     }
-    const here=next.get(args.target);if(here&&(!best||here.cost<best.cost))best=here;
-    layer=next;if(!layer.size)break;
   }
   if(!best)return {ok:false,state:'HOLD_NO_ROUTE',explored,knownEdges:edges.size,note:'No route in this bounded, authorized graph. More reviewed edges or arguments may be needed.'};
   const steps=best.nodes.map((tool,i)=>{
     const incoming=i?best!.path[i-1]:undefined;
     return {id:'s'+i,tool,args:{...argsFor(tool,incoming),...(incoming?{[incoming.inputKey]:{$from:'s'+(i-1),path:incoming.outputPath}}:{})}};
   });
-  return {ok:true,state:'PLAN_READY',estimatedCostWithUncertaintyPenalty:best.cost,explored,maxHops:hops,knownEdges:edges.size,
+  return {ok:true,state:'PLAN_READY',estimatedCostWithUncertaintyPenalty:best.cost,explored,maxHops:hops,policy,algorithm:'A* with admissible hop lower bound',knownEdges:edges.size,
     route:best.path,plan:{steps},planJson:JSON.stringify({steps}),
-    note:'Minimum estimated cost over modeled routes and hop budget, not measured global optimum. Each untested edge has a 100-point uncertainty penalty; execution must verify the result.'};
+    note:'Minimum estimated cost over modeled routes and hop budget, not measured global optimum. Each untested edge has a 100-point penalty; measured costs add sample standard deviation when available. Execution must verify the result.'};
+}
+
+/** Welford stable online mean and variance; no invented training data. */
+export function node0LearnCost(edge:Node0Edge,previous?:Node0Edge):Node0Edge{
+  const sample=Math.min(120_000,Math.max(1,edge.costMs));
+  const n=previous?.samples??0;
+  if(!n)return {...edge,costMs:sample,measured:true,samples:1,varianceAccumulator:0};
+  const delta=sample-previous!.costMs,newMean=previous!.costMs+delta/(n+1);
+  return {...edge,measured:true,costMs:newMean,samples:n+1,varianceAccumulator:(previous!.varianceAccumulator??0)+delta*(sample-newMean)};
 }
