@@ -140,6 +140,47 @@ export const SHIP_MCP_TOOLS: McpToolDescriptor[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'si2809_status',
+    description:
+      'Sprawdza rzeczywisty status połączenia wychodzącego mostu AI Studio 2809 (czy agent relay jest online i czas ostatniego kontaktu).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'si2809_ask',
+    description:
+      'Wysyła tekstowe pytanie do aktywnego modelu Statku 2809 przez kolejkowany most relay i zwraca identyfikator żądania (requestId) do odczytu przez si2809_result.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Pytanie tekstowe do modelu (1–2000 znaków).' },
+        context: { type: 'string', description: 'Opcjonalny jawny kontekst (maks. 8000 znaków).' },
+        requestId: {
+          type: 'string',
+          description: 'Opcjonalny unikalny identyfikator żądania (16–128 znaków: A-Z, a-z, 0-9, _, -).',
+        },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'si2809_result',
+    description:
+      'Pobiera status lub rzeczywistą odpowiedź modelu dla żądania wysłanego wcześniej przez si2809_ask.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        requestId: { type: 'string', description: 'Identyfikator requestId zwrócony przez si2809_ask.' },
+      },
+      required: ['requestId'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function recordMcpAudit(
@@ -402,11 +443,95 @@ export async function executeMcpTool(
     return { data: { systemEvents: events.results, mcpAudit: mcpLogs.results } };
   }
 
+  if (name === 'si2809_status' || name === 'si2809_ask' || name === 'si2809_result') {
+    const agentToken = (env.RELAY_AGENT_TOKEN || '').trim();
+    const clientToken = (env.MCP_AUTH_TOKEN || '').trim();
+    if (
+      agentToken.length < 32 ||
+      clientToken.length < 32 ||
+      agentToken === clientToken ||
+      agentToken === (env.BACKEND_AUTH_TOKEN || '').trim() ||
+      agentToken === (env.MCP_WRITE_TOKEN || '').trim()
+    ) {
+      return {
+        isError: true,
+        data: { ok: false, code: 'RELAY_UNCONFIGURED', error: 'Konfiguracja tokenów relay jest niekompletna lub nieseparowana.' },
+      };
+    }
+    if (!env.SHIP_AGENT_DO) {
+      return {
+        isError: true,
+        data: { ok: false, code: 'RELAY_STORAGE_UNAVAILABLE', error: 'Durable Object SHIP_AGENT_DO jest niedostępny.' },
+      };
+    }
+    const stub = env.SHIP_AGENT_DO.get(env.SHIP_AGENT_DO.idFromName('ship-2809-preview-relay-v1'));
+
+    if (name === 'si2809_status') {
+      const res = await stub.fetch('https://do.internal/do/relay/status', { method: 'GET' });
+      const data = await res.json().catch(() => ({ ok: false, code: 'RELAY_INVALID_RESPONSE' }));
+      return { isError: !res.ok, data };
+    }
+
+    if (name === 'si2809_ask') {
+      const question = typeof args.question === 'string' ? args.question : '';
+      if (!question.trim() || question.length > 2000) {
+        return {
+          isError: true,
+          data: { ok: false, code: 'INVALID_QUESTION', error: 'Pole question musi mieć długość 1–2000 znaków.' },
+        };
+      }
+      const context = args.context === undefined ? '' : typeof args.context === 'string' ? args.context : null;
+      if (context === null || context.length > 8000) {
+        return {
+          isError: true,
+          data: { ok: false, code: 'INVALID_CONTEXT', error: 'Pole context musi być tekstem maks. 8000 znaków.' },
+        };
+      }
+      const rawId = args.requestId;
+      const requestId =
+        rawId === undefined
+          ? `req_${crypto.randomUUID().replace(/-/g, '')}`
+          : typeof rawId === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(rawId)
+            ? rawId
+            : null;
+      if (!requestId) {
+        return {
+          isError: true,
+          data: { ok: false, code: 'INVALID_REQUEST_ID', error: 'Nieprawidłowy format requestId (16–128 znaków [A-Za-z0-9_-]).' },
+        };
+      }
+      const res = await stub.fetch('https://do.internal/do/relay/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId, question, context }),
+      });
+      const data = await res.json().catch(() => ({ ok: false, code: 'RELAY_INVALID_RESPONSE' }));
+      return { isError: !res.ok, data };
+    }
+
+    const requestId = typeof args.requestId === 'string' ? args.requestId.trim() : '';
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(requestId)) {
+      return {
+        isError: true,
+        data: { ok: false, code: 'INVALID_ID', error: 'Wymagany poprawny identyfikator requestId (16–128 znaków [A-Za-z0-9_-]).' },
+      };
+    }
+    const res = await stub.fetch('https://do.internal/do/relay/result', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, code: 'RELAY_INVALID_RESPONSE' }));
+    return { isError: !res.ok, data };
+  }
+
   return { isError: true, data: { error: `Nieznane narzędzie MCP: ${name}` } };
 }
 
-const WRITE_TOOLS=new Set(['ship_memory_write','ship_kv_set','ship_file_write','ship_job_enqueue']);
-function toolsForRole(writeAllowed:boolean){return SHIP_MCP_TOOLS.filter(t=>writeAllowed||!WRITE_TOOLS.has(t.name));}
+const WRITE_TOOLS = new Set(['ship_memory_write', 'ship_kv_set', 'ship_file_write', 'ship_job_enqueue']);
+function toolsForRole(writeAllowed: boolean) {
+  return SHIP_MCP_TOOLS.filter((t) => writeAllowed || !WRITE_TOOLS.has(t.name));
+}
 
 async function handleRpcCall(
   req: JsonRpcRequest,
@@ -487,7 +612,13 @@ async function handleRpcCall(
         error: { code: -32602, message: 'Missing tool name in tools/call' },
       };
     }
-    if(!toolsForRole(writeAllowed).some(tool=>tool.name===toolName))return {jsonrpc:'2.0',id,error:{code:-32602,message:'Tool unavailable or write permission denied'}};
+    if (!toolsForRole(writeAllowed).some((tool) => tool.name === toolName)) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: 'Tool unavailable or write permission denied' },
+      };
+    }
     const exec = await executeMcpTool(toolName, args, env);
     await recordMcpAudit(env, {
       sessionId,
@@ -536,7 +667,7 @@ export async function handleMcpStreamableHttpRequest(
     );
   }
 
-  const writeAllowed=auth.principal==='mcp-write-client';
+  const writeAllowed = auth.principal === 'mcp-write-client';
   const rawSessionHeader = (request.headers.get('mcp-session-id') || '').trim();
   const sessionId = /^[a-zA-Z0-9._-]{8,96}$/.test(rawSessionHeader)
     ? rawSessionHeader
@@ -656,7 +787,7 @@ export async function handleMcpStreamableHttpRequest(
     const responses: JsonRpcResponse[] = [];
     for (const item of parsedBody) {
       if (item && typeof item === 'object') {
-        const res = await handleRpcCall(item as JsonRpcRequest, env, sessionId,writeAllowed);
+        const res = await handleRpcCall(item as JsonRpcRequest, env, sessionId, writeAllowed);
         if (res) responses.push(res);
       }
     }
@@ -677,7 +808,7 @@ export async function handleMcpStreamableHttpRequest(
     );
   }
 
-  const single = await handleRpcCall(parsedBody as JsonRpcRequest, env, sessionId,writeAllowed);
+  const single = await handleRpcCall(parsedBody as JsonRpcRequest, env, sessionId, writeAllowed);
   if (!single) {
     return new Response(null, { status: 202, headers: responseHeaders });
   }

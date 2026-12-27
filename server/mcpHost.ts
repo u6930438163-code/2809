@@ -8,6 +8,16 @@ import { mitekLlmService } from './mitekLlm.ts';
 
 const PROTOCOLS=['2025-11-25','2025-06-18','2025-03-26'];
 const SESSION_TTL=10*60_000;
+const MAX_SESSIONS_TOTAL=32;
+const MAX_SESSIONS_PER_PRINCIPAL=12;
+const UNSAFE_KEYS=new Set(['__proto__','constructor','prototype']);
+function hasUnsafeObjectKey(value:unknown,depth=0):boolean{
+  if(depth>12)return true;
+  if(!value||typeof value!=='object')return false;
+  if(Array.isArray(value))return value.some(item=>hasUnsafeObjectKey(item,depth+1));
+  for(const k of Object.keys(value)){if(UNSAFE_KEYS.has(k)||hasUnsafeObjectKey((value as Record<string,unknown>)[k],depth+1))return true;}
+  return false;
+}
 type Id=string|number|null;
 type Rpc={jsonrpc:'2.0';id:Id;result?:unknown;error?:{code:number;message:string}};
 type Session={id:string;auth:string;write:boolean;version:string;initialized:boolean;last:number;requests:Map<string,{fingerprint:string;response:Promise<Rpc>}>};
@@ -44,7 +54,7 @@ export function hasMcpOperatorAuthorization(req:Request){return safeTransport(re
 function accepts(header:string|undefined,media:string){return (header||'').split(',').some(v=>{const [type,...params]=v.trim().toLowerCase().split(';');return (type===media||type==='*/*')&&!params.some(p=>/^\s*q=0(?:\.0*)?\s*$/.test(p));});}
 
 /** Authenticated 2025 Streamable HTTP (JSON responses; optional GET/SSE not offered). */
-export function mountMcpHost(app:Express,registry:McpToolRegistry){
+export function mountMcpHost(app:Express,registry:McpToolRegistry,getRelayStatus?:()=>Record<string,unknown>){
   registerLocalMcpRegistry(registry);
   const restRequests=new Map<string,{fingerprint:string;at:number;result:Promise<{ok:boolean;result?:unknown;error?:string}>}>();
   const sessions=new Map<string,Session>();const limiter=new SlidingWindowRateLimiter({windowMs:60_000,maxRequests:120,maxKeys:1000});let concurrent=0;
@@ -61,7 +71,7 @@ export function mountMcpHost(app:Express,registry:McpToolRegistry){
   app.get('/health',(_req,res)=>{res.setHeader('Cache-Control','no-store');res.json({ok:true,service:'2809',mcpEnabled:mcpTransportEnabled()});});
   app.get('/api/models',gate,async(_req,res)=>{await refresh();res.json({models:getProviderStatus().providers.map(({provider,model,state,proof,checkedAt})=>({provider,id:model,state,proof,checkedAt}))});});
   app.get('/api/providers/status',gate,async(_req,res)=>{await refresh();res.json(getProviderStatus());});
-  app.get('/api/mcp/status',gate,async(_req,res)=>{await registry.probeSandbox();res.json({enabled:true,transport:'streamable-http',clientMode:process.env.MCP_CLIENT_MODE||'streamable-http',directApi:true,protocolVersions:PROTOCOLS,auth:'bearer',...registry.status(),activeSessions:[...sessions.values()].filter(s=>Date.now()-s.last<=SESSION_TTL).length});});
+  app.get('/api/mcp/status',gate,async(_req,res)=>{await registry.probeSandbox();res.json({enabled:true,transport:'streamable-http',clientMode:process.env.MCP_CLIENT_MODE||'streamable-http',directApi:true,protocolVersions:PROTOCOLS,auth:'bearer',...registry.status(),activeSessions:[...sessions.values()].filter(s=>Date.now()-s.last<=SESSION_TTL).length,...(getRelayStatus?{relay:getRelayStatus()}:{})});});
   // Server-side REST adapter for hosts that cannot use an external MCP URL.
   // Deliberately read-only even for the separate MCP write credential.
   app.get('/api/mcp/tools',gate,async(_req,res)=>{await registry.probeSandbox();res.json({tools:registry.list(false)});});
@@ -69,7 +79,7 @@ export function mountMcpHost(app:Express,registry:McpToolRegistry){
     if(!req.is('application/json')){res.status(415).json({ok:false,error:'application/json required'});return;}
     const body=req.body,headerKey=req.get('Idempotency-Key');const bodyKey=object(body)&&typeof body.requestId==='string'?body.requestId:undefined;const key=headerKey??bodyKey;
     if(headerKey&&bodyKey&&headerKey!==bodyKey){res.status(400).json({ok:false,error:'Idempotency key conflict'});return;}
-    if(!object(body)||Object.keys(body).some(k=>!['name','arguments','requestId'].includes(k))||typeof body.name!=='string'||(body.arguments!==undefined&&!object(body.arguments))||!key||!/^[a-zA-Z0-9_-]{8,128}$/.test(key)){res.status(400).json({ok:false,error:'Invalid request or missing Idempotency-Key'});return;}
+    if(!object(body)||hasUnsafeObjectKey(body)||Object.keys(body).some(k=>!['name','arguments','requestId'].includes(k))||typeof body.name!=='string'||(body.arguments!==undefined&&!object(body.arguments))||!key||!/^[a-zA-Z0-9_-]{8,128}$/.test(key)){res.status(400).json({ok:false,error:'Invalid request or missing Idempotency-Key'});return;}
     const principal=res.locals.mcpPrincipal as {fingerprint:string};const cacheKey=hash(principal.fingerprint+':'+key),fingerprint=hash(JSON.stringify([body.name,body.arguments??{}]));const now=Date.now();
     for(const [k,v] of restRequests)if(now-v.at>SESSION_TTL)restRequests.delete(k);
     const cached=restRequests.get(cacheKey);if(cached){if(cached.fingerprint!==fingerprint){res.status(409).json({ok:false,error:'Idempotency key conflict'});return;}res.json(await cached.result);return;}
@@ -89,11 +99,12 @@ export function mountMcpHost(app:Express,registry:McpToolRegistry){
     if(!req.is('application/json')){res.status(415).json(error(null,-32600,'application/json required'));return;}
     if(!accepts(req.get('Accept'),'application/json')||!accepts(req.get('Accept'),'text/event-stream')){res.status(406).json(error(null,-32600,'Accept application/json and text/event-stream'));return;}
     const body=req.body;
-    if(!object(body)||body.jsonrpc!=='2.0'||typeof body.method!=='string'||(Object.hasOwn(body,'id')&&!(typeof body.id==='string'&&body.id.length<=128||typeof body.id==='number'&&Number.isSafeInteger(body.id)))||(body.params!==undefined&&!object(body.params))){res.status(400).json(error(null,-32600,'Invalid JSON-RPC request'));return;}
+    if(!object(body)||hasUnsafeObjectKey(body)||body.jsonrpc!=='2.0'||typeof body.method!=='string'||(Object.hasOwn(body,'id')&&!(typeof body.id==='string'&&body.id.length<=128||typeof body.id==='number'&&Number.isSafeInteger(body.id)))||(body.params!==undefined&&!object(body.params))){res.status(400).json(error(null,-32600,'Invalid JSON-RPC request'));return;}
     const notification=!Object.hasOwn(body,'id');const id=(body.id??null) as Id;const params=(body.params??{}) as Record<string,unknown>;
     if(body.method==='initialize'){
       if(notification||session||typeof params.protocolVersion!=='string'||!object(params.capabilities)||!object(params.clientInfo)||typeof params.clientInfo.name!=='string'||typeof params.clientInfo.version!=='string'){res.status(400).json(error(id,-32602,'Invalid initialize'));return;}
-      if(sessions.size>=32){res.status(503).json(error(id,-32000,'Session limit'));return;}
+      let principalSessions=0;for(const s of sessions.values())if(s.auth===principal.fingerprint)principalSessions++;
+      if(sessions.size>=MAX_SESSIONS_TOTAL||principalSessions>=MAX_SESSIONS_PER_PRINCIPAL){res.status(503).json(error(id,-32000,'Session limit'));return;}
       const version=PROTOCOLS.includes(params.protocolVersion)?params.protocolVersion:PROTOCOLS[0];
       const newSession:Session={id:crypto.randomUUID(),auth:principal.fingerprint,write:principal.write,version,initialized:false,last:now,requests:new Map()};sessions.set(newSession.id,newSession);
       res.setHeader('Mcp-Session-Id',newSession.id);res.json(ok(id,{protocolVersion:version,capabilities:{tools:{listChanged:false},resources:{subscribe:false,listChanged:false}},serverInfo:{name:'2809-local-mcp',version:'1.0.0'}}));return;

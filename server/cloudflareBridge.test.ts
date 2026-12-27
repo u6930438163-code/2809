@@ -78,7 +78,10 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
     CLOUDFLARE_WORKER_NAME: 'ship-2809-edge',
     BACKEND_AUTH_TOKEN: 'backend-secret-2809-0000000000000000',
     MCP_AUTH_TOKEN: 'mcp-secret-2809-000000000000000000000',
-    SHIP_AGENT_DO:{idFromName:()=>({toString:()=> 'fixture'}),get:()=>({fetch:async()=>Response.json({allowed:true,retryAfterSeconds:0})})},
+    SHIP_AGENT_DO: {
+      idFromName: () => ({ toString: () => 'fixture' }),
+      get: () => ({ fetch: async () => Response.json({ allowed: true, retryAfterSeconds: 0 }) }),
+    },
     SHIP_KV: {
       get: async () => null,
       put: async () => {},
@@ -127,7 +130,7 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
     const report = await bridge.probeEcosystem({ fetchImpl: customFetch });
     assert.equal(report.tokenVerified, true);
     assert.equal(report.mcpHandshakeOk, true);
-    assert.equal(report.mcpToolsCount, 5);
+    assert.equal(report.mcpToolsCount, 8);
     assert.equal(report.components.find((c) => c.id === 'worker')?.status, 'CONNECTED');
     assert.equal(report.components.find((c) => c.id === 'mcp')?.status, 'CONNECTED');
     assert.equal(report.components.find((c) => c.id === 'github_sync')?.status, 'CONNECTED');

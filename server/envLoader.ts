@@ -61,6 +61,43 @@ function formatEnvValue(val: string): string {
   return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+function readPersistentVaultKeyFile(workspaceRoot: string): { key?: string; epoch?: string } {
+  const vaultKeyPath = path.join(workspaceRoot, 'data', '.vault-key');
+  if (!fs.existsSync(vaultKeyPath)) return {};
+  try {
+    const parsed = parseEnvContent(fs.readFileSync(vaultKeyPath, 'utf8'));
+    const key = (parsed.SHIP_2809_VAULT_KEY || '').trim();
+    const epoch = (parsed.SHIP_2809_VAULT_EPOCH || '').trim();
+    return {
+      ...(key.length >= 16 ? { key } : {}),
+      ...(epoch ? { epoch } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function writePersistentVaultKeyFile(workspaceRoot: string, key: string, epoch: string): void {
+  try {
+    const dataDir = path.join(workspaceRoot, 'data');
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const vaultKeyPath = path.join(dataDir, '.vault-key');
+    const tmpPath = `${vaultKeyPath}.tmp`;
+    const body = [
+      '# Statek Kosmiczny 2809 · Trwały klucz sejfu (chmod 0600)',
+      `SHIP_2809_VAULT_KEY=${formatEnvValue(key)}`,
+      `SHIP_2809_VAULT_EPOCH=${formatEnvValue(epoch)}`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(tmpPath, body, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, vaultKeyPath);
+    fs.chmodSync(vaultKeyPath, 0o600);
+  } catch {
+    // non-fatal on read-only paths
+  }
+}
+
 export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
   envPath: string;
   devVarsPath: string;
@@ -71,6 +108,7 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
   const devVarsPath = path.join(workspaceRoot, '.dev.vars');
   const existing = fs.existsSync(envPath) ? parseEnvContent(fs.readFileSync(envPath, 'utf8')) : {};
   const existingDevVars = fs.existsSync(devVarsPath) ? parseEnvContent(fs.readFileSync(devVarsPath, 'utf8')) : {};
+  const persistentVault = readPersistentVaultKeyFile(workspaceRoot);
 
   const pick = (key: string, fallback = ''): string => {
     const fromProc = (process.env[key] || '').trim();
@@ -105,9 +143,11 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
   if (pick('RELAY_ENABLED') === 'true' && !relayToken) {
     relayToken = crypto.randomBytes(32).toString('base64url');
     generatedKeys.push('RELAY_AGENT_TOKEN');
+  } else if (relayToken) {
+    preservedKeys.push('RELAY_AGENT_TOKEN');
   }
 
-  let vaultKey = pick('SHIP_2809_VAULT_KEY');
+  let vaultKey = pick('SHIP_2809_VAULT_KEY') || persistentVault.key || '';
   if (vaultKey.length < 16) {
     vaultKey = crypto.randomBytes(48).toString('base64url');
     generatedKeys.push('SHIP_2809_VAULT_KEY');
@@ -115,8 +155,9 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     preservedKeys.push('SHIP_2809_VAULT_KEY');
   }
 
-  const rawEpoch = Number(pick('SHIP_2809_VAULT_EPOCH', '1'));
+  const rawEpoch = Number(pick('SHIP_2809_VAULT_EPOCH') || persistentVault.epoch || '1');
   const vaultEpoch = Number.isSafeInteger(rawEpoch) && rawEpoch >= 1 ? String(rawEpoch) : '1';
+  writePersistentVaultKeyFile(workspaceRoot, vaultKey, vaultEpoch);
 
   const rawAcct = pick('CLOUDFLARE_ACCOUNT_ID', '8b4fc8cc0b4ff64c37b130683d86face');
   const normalizedAcct = rawAcct.match(/[a-f0-9]{32}/i)?.[0]?.toLowerCase() || '8b4fc8cc0b4ff64c37b130683d86face';
@@ -146,6 +187,10 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['CF_ACCESS_CLIENT_SECRET', pick('CF_ACCESS_CLIENT_SECRET')],
     ['CF_AI_GATEWAY_URL', pick('CF_AI_GATEWAY_URL')],
     ['MCP_SERVER_URL', pick('MCP_SERVER_URL')],
+    ['MCP_ENABLED', pick('MCP_ENABLED', 'true')],
+    ['MCP_TRANSPORT', pick('MCP_TRANSPORT', 'streamable-http')],
+    ['MCP_CLIENT_MODE', pick('MCP_CLIENT_MODE', 'local-api')],
+    ['MCP_SI_ASK_ENABLED', pick('MCP_SI_ASK_ENABLED', 'true')],
     ['MCP_AUTH_TOKEN', mcpToken],
     ['BACKEND_AUTH_TOKEN', backendToken],
     ['RELAY_ENABLED', pick('RELAY_ENABLED', 'false')],
@@ -232,7 +277,39 @@ export function persistVaultKeyToEnv(
   fs.renameSync(tmpPath, envPath);
   fs.chmodSync(envPath, 0o600);
 
+  writePersistentVaultKeyFile(workspaceRoot, cleanKey, String(safeEpoch));
   process.env.SHIP_2809_VAULT_KEY = cleanKey;
   process.env.SHIP_2809_VAULT_EPOCH = String(safeEpoch);
 }
+
+export function persistVllmConfigToEnv(
+  workspaceRoot: string,
+  config: { baseUrl?: string; modelId?: string }
+): { baseUrl: string; modelId: string } {
+  const envPath = path.join(workspaceRoot, '.env');
+  const existing = fs.existsSync(envPath) ? parseEnvContent(fs.readFileSync(envPath, 'utf8')) : {};
+
+  const nextBaseUrl = (config.baseUrl ?? process.env.VLLM_BASE_URL ?? existing.VLLM_BASE_URL ?? 'http://127.0.0.1:8100').trim();
+  const nextModelId = (config.modelId ?? process.env.VLLM_MODEL ?? existing.VLLM_MODEL ?? 'openai/gpt-oss-20b').trim();
+
+  existing.VLLM_BASE_URL = nextBaseUrl;
+  existing.VLLM_MODEL = nextModelId;
+
+  const lines = [
+    '# Statek Kosmiczny 2809 · Lokalne zmienne VM (gitignored, chmod 0600)',
+    ...Object.entries(existing).map(([k, v]) => `${k}=${formatEnvValue(v)}`),
+    '',
+  ];
+  const tmpPath = `${envPath}.tmp`;
+  fs.writeFileSync(tmpPath, lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(tmpPath, 0o600);
+  fs.renameSync(tmpPath, envPath);
+  fs.chmodSync(envPath, 0o600);
+
+  process.env.VLLM_BASE_URL = nextBaseUrl;
+  process.env.VLLM_MODEL = nextModelId;
+
+  return { baseUrl: nextBaseUrl, modelId: nextModelId };
+}
+
 
