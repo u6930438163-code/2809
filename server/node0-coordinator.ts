@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 
 type JsonObject = Record<string, unknown>;
-type Declaration = {name:string;annotations:{readOnlyHint:boolean;destructiveHint:boolean;idempotentHint:boolean;openWorldHint:boolean}};
+type Declaration = {name:string;inputSchema?:{properties:Record<string,unknown>;required?:string[]};annotations:{readOnlyHint:boolean;destructiveHint:boolean;idempotentHint:boolean;openWorldHint:boolean}};
 type State = {state:'OK'|'ERROR'|'BLOCKED';value?:unknown;error?:string;durationMs?:number};
 type Step = {id:string;tool:string;args:JsonObject;dependsOn:string[]};
-export const NODE0_TOOL_NAMES = ['node0_capabilities','node0_run_readonly','node0_sha256'] as const;
+export const NODE0_TOOL_NAMES = ['node0_capabilities','node0_run_readonly','node0_sha256','node0_goal_plan','node0_compose_fast'] as const;
 // Exact policy: discover the full catalogue but only compose reviewed read-only primitives.
 // Future unknown tools are visible in the map and denied until the policy is reviewed.
 export const NODE0_COMPOSABLE = new Set([
@@ -123,4 +123,124 @@ export async function node0Run(raw:string,catalog:Declaration[],call:(name:strin
     counts:{steps:steps.length,successful:[...results.values()].filter(s=>s.state==='OK').length,verifiedFlows:flows.filter(f=>f.state==='VERIFIED').length},
     steps:steps.map(s=>({id:s.id,tool:s.tool,...results.get(s.id)})),flows,
     antisphericalEvidence:flows.map(f=>({...f,classification:f.state==='VERIFIED'?'KNOWN':'HOLD'}))};
+}
+
+/** Goal-to-experiment planner. Instructions only; arbitrary domains, explicit measurements. */
+export function node0GoalPlan(args:{goal:string;targetPct?:number;targetValue?:number;metric?:string;unit?:string;direction?:string;baseline?:number;metricMin?:number;metricMax?:number;maxIterations?:number},catalog:Declaration[],evidence:ReadonlySet<string>=new Set()){
+  const {goal,targetPct,targetValue,baseline}=args;
+  if(!goal.trim()||Buffer.byteLength(goal)>2000)throw new Error('NODE0: invalid goal');
+  if(targetPct!==undefined&&(!Number.isFinite(targetPct)||targetPct<=0||targetPct>10000))throw new Error('NODE0: invalid relative target');
+  if(targetPct!==undefined&&targetValue!==undefined)throw new Error('NODE0: choose relative or absolute target');
+  for(const n of [targetValue,baseline,args.metricMin,args.metricMax])if(n!==undefined&&!Number.isFinite(n))throw new Error('NODE0: nonfinite measurement');
+  const modelGoal=/gpt|\bmodel\b|inteligenc|task success|skutecznoś[cć]/i.test(goal);
+  const metric=args.metric?.trim()||(modelGoal?'task_success_pct':null);
+  const unit=args.unit?.trim()||(metric?.endsWith('_pct')?'%':null);
+  const direction=args.direction||'increase';
+  if(!['increase','decrease'].includes(direction))throw new Error('NODE0: direction must be increase/decrease');
+  if((metric&&Buffer.byteLength(metric)>120)||(unit&&Buffer.byteLength(unit)>40))throw new Error('NODE0: metric/unit too long');
+  const min=args.metricMin??(unit==='%'?0:undefined),max=args.metricMax??(unit==='%'?100:undefined);
+  if(min!==undefined&&max!==undefined&&min>max)throw new Error('NODE0: invalid bounds');
+  if(baseline!==undefined&&((min!==undefined&&baseline<min)||(max!==undefined&&baseline>max)))throw new Error('NODE0: baseline outside metric bounds');
+  const maxIterations=Math.max(1,Math.min(12,Math.floor(args.maxIterations??6)));
+  const target=targetValue??(baseline===undefined||targetPct===undefined?null:baseline+(direction==='increase'?1:-1)*baseline*targetPct/100);
+  const conflicts:string[]=[];
+  if(targetPct!==undefined&&baseline!==undefined&&baseline<=0)conflicts.push('Relative improvement requires a positive baseline. Use an absolute target instead.');
+  if(target!==null&&((max!==undefined&&target>max)||(min!==undefined&&target<min)))conflicts.push('Target lies outside declared metric bounds.');
+  if(target!==null&&baseline!==undefined&&(direction==='increase'?target<=baseline:target>=baseline))conflicts.push('Target does not improve baseline in declared direction.');
+  const missing:string[]=[];
+  if(!metric)missing.push('Define a measurable success metric and unit.');
+  if(targetPct===undefined&&targetValue===undefined)missing.push('Define relative improvement percentage or absolute target value.');
+  if(baseline===undefined)missing.push('Measure baseline before interventions.');
+  const map=node0Capabilities(catalog,evidence);
+  const hypotheses=modelGoal?[
+    {id:'H1',hypothesis:'Structured tool routing and explicit evidence improve task completion.',test:'Compare the same held-out tasks using current routing and a candidate NODE0 workflow; retain only verified results.'},
+    {id:'H2',hypothesis:'Better relevant context improves answer correctness.',test:'Compare baseline vs bounded retrieval of approved data; hide expected answers and measure factual errors.'},
+    {id:'H3',hypothesis:'A verification pass reduces unsupported claims.',test:'Compare accuracy and false-claim rate with/without an independent check; record latency and task failures.'}
+  ]:[
+    {id:'H1',hypothesis:'A reviewed tool-to-tool composition can remove a missing operation or repeated manual work.',test:'Enumerate relevant inputs and outputs, execute only compatible authorized flows on test data, compare the declared metric.'},
+    {id:'H2',hypothesis:'A missing measurement, constraint or integration is limiting the outcome.',test:'Classify blockers as HOLD or EXCLUDED; choose one measurable hypothesis and test separately against baseline.'},
+    {id:'H3',hypothesis:'Reordering or tuning allowed steps can improve the metric without regressions.',test:'Compare one controlled variant at a time; measure resources, correctness, safety and failure rate.'}
+  ];
+  return {
+    ok:true,kind:'GOAL_EXPERIMENT_PLAN',goal,metric,unit,direction,metricAssumption:!args.metric&&modelGoal?'Task success on a fixed benchmark; not general intelligence.':null,
+    relativeImprovementPct:targetPct??null,baseline:baseline??null,target,maxIterations,missing,
+    state:conflicts.length?'CONFLICT':!metric||targetPct===undefined&&targetValue===undefined?'HOLD_METRIC':baseline===undefined?'HOLD_BASELINE':'READY_FOR_EXPERIMENT',
+    acceptanceRule:targetPct!==undefined?'direction-adjusted (after - before) / before * 100 >= targetPct, with before > 0':'after satisfies absolute target in the declared direction',
+    note:'Instructions and hypotheses, not proof of improvement. The search is bounded. An inaccessible or unmeasurable goal remains HOLD.',
+    sphere:{knownTools:map.composable,verifiedFlows:map.verifiedPairs},
+    antisphere:{counts:map.antisphere,HOLD:hypotheses,EXCLUDED:['unauthorized access or privilege escalation','automatic persistent changes by this planner','treating graph combinations or generated text as evidence of improvement'],CONFLICT:conflicts},
+    instructions:[
+      'Define metric, unit, bounds, target, constraints and reproducible acceptance test. Identify unavailable prerequisites; do not claim access to unconnected resources.',
+      baseline===undefined?'Measure the baseline; record sample counts, errors, resource use and unavailable tools.':'Treat the provided baseline as user-supplied until reproduced on the same measurement procedure.',
+      'Check NODE0 capability/evidence map. Select a relevant HOLD hypothesis and use only explicitly permitted tools; construct a plan with exact input/output references.',
+      'Compare one controlled candidate against the unchanged baseline, record failure cases and regressions, and verify on independent test data when possible.',
+      'Retain only demonstrated improvements; stop on target, impossibility, resource/iteration budget or user decision. Never imply success for untested variants.',
+      'Return evidence (before, after, direction-adjusted change, sample sizes, failure cases), and instructions for review before any persistent changes.'
+    ]
+  };
+}
+
+export type Node0Edge={from:string;to:string;outputPath:(string|number)[];inputKey:string;costMs:number;measured:boolean};
+const candidateEdges:Node0Edge[]=[
+  {from:'system_diagnostics',to:'node0_sha256',outputPath:['architecture'],inputKey:'text',costMs:5,measured:false},
+  {from:'github_main_head',to:'node0_sha256',outputPath:['sha'],inputKey:'text',costMs:1000,measured:false},
+  {from:'files_read',to:'node0_sha256',outputPath:['content'],inputKey:'text',costMs:10,measured:false},
+];
+export function node0FastPlan(args:{source:string;target:string;argsJson?:string;edgesJson?:string;maxHops?:number},catalog:Declaration[],observed:Node0Edge[]=[]){
+  const allowed=new Map(catalog.filter(composeAllowed).map(t=>[t.name,t]));
+  if(!allowed.has(args.source)||!allowed.has(args.target))throw new Error('NODE0: unknown or disallowed endpoint');
+  const hops=Math.min(5,Math.max(0,Math.floor(args.maxHops??5)));
+  const baseArgs:unknown=JSON.parse(args.argsJson||'{}');
+  checkTree(baseArgs);
+  if(!object(baseArgs)||Object.entries(baseArgs).some(([k,v])=>!allowed.has(k)||!object(v)))throw new Error('NODE0: invalid base arguments');
+  // Caller-proposed edges are hypotheses only. "measured" is never accepted from callers.
+  const proposed:unknown=JSON.parse(args.edgesJson||'[]');checkTree(proposed);
+  if(!Array.isArray(proposed)||proposed.length>128)throw new Error('NODE0: invalid candidate edge list');
+  const edges=new Map<string,Node0Edge>();
+  function add(v:unknown,measured:boolean){
+    if(!object(v)||typeof v.from!=='string'||typeof v.to!=='string'||!allowed.has(v.from)||!allowed.has(v.to)||v.from===v.to||
+       !Array.isArray(v.outputPath)||v.outputPath.length>8||!v.outputPath.every(k=>safeKey(k)||(typeof k==='number'&&Number.isInteger(k)&&k>=0&&k<100))||
+       !safeKey(v.inputKey)||typeof v.costMs!=='number'||!Number.isFinite(v.costMs)||v.costMs<0||v.costMs>120_000)throw new Error('NODE0: invalid or denied edge');
+    const target=allowed.get(v.to)!;
+    if(target.inputSchema&&!Object.hasOwn(target.inputSchema.properties,v.inputKey))throw new Error('NODE0: target argument not declared');
+    const e:Node0Edge={from:v.from,to:v.to,outputPath:v.outputPath as (string|number)[],inputKey:v.inputKey,costMs:Math.max(1,v.costMs),measured};
+    const key=JSON.stringify([e.from,e.to,e.outputPath,e.inputKey]);const old=edges.get(key);
+    if(!old||measured||!old.measured)edges.set(key,e);
+  }
+  for(const e of candidateEdges)if(allowed.has(e.from)&&allowed.has(e.to))add(e,false);
+  for(const e of proposed)add(e,false);
+  for(const e of observed)if(allowed.has(e.from)&&allowed.has(e.to))add(e,true);
+  function argsFor(name:string,incoming?:Node0Edge){
+    const value=(baseArgs[name]??{}) as JsonObject;
+    if(incoming&&Object.hasOwn(value,incoming.inputKey))return null;
+    const result={...value,...(incoming?{[incoming.inputKey]:{}}:{})};
+    const schema=allowed.get(name)?.inputSchema;
+    if(schema&&(Object.keys(result).some(k=>!Object.hasOwn(schema.properties,k))||(schema.required??[]).some(k=>!Object.hasOwn(result,k))))return null;
+    return value;
+  }
+  if(!argsFor(args.source))return {ok:false,state:'HOLD_ARGUMENTS',error:'Missing/unknown source arguments'};
+  type Route={cost:number;path:Node0Edge[];nodes:string[]};
+  let layer=new Map<string,Route>([[args.source,{cost:0,path:[],nodes:[args.source]}]]);
+  let best:Route|undefined=args.source===args.target?layer.get(args.source):undefined;
+  let explored=0;
+  // Bounded positive-cost shortest walk dynamic program on a layered graph.
+  // Search graph edges, never enumerate the power set. Positive costs make cycles unhelpful in an optimum.
+  for(let h=1;h<=hops;h++){
+    const next=new Map<string,Route>();
+    for(const e of edges.values()){
+      const prior=layer.get(e.from);if(!prior||!argsFor(e.to,e))continue;explored++;
+      const cost=prior.cost+e.costMs+(e.measured?0:100);
+      const old=next.get(e.to);if(!old||cost<old.cost)next.set(e.to,{cost,path:[...prior.path,e],nodes:[...prior.nodes,e.to]});
+    }
+    const here=next.get(args.target);if(here&&(!best||here.cost<best.cost))best=here;
+    layer=next;if(!layer.size)break;
+  }
+  if(!best)return {ok:false,state:'HOLD_NO_ROUTE',explored,knownEdges:edges.size,note:'No route in this bounded, authorized graph. More reviewed edges or arguments may be needed.'};
+  const steps=best.nodes.map((tool,i)=>{
+    const incoming=i?best!.path[i-1]:undefined;
+    return {id:'s'+i,tool,args:{...argsFor(tool,incoming),...(incoming?{[incoming.inputKey]:{$from:'s'+(i-1),path:incoming.outputPath}}:{})}};
+  });
+  return {ok:true,state:'PLAN_READY',estimatedCostWithUncertaintyPenalty:best.cost,explored,maxHops:hops,knownEdges:edges.size,
+    route:best.path,plan:{steps},planJson:JSON.stringify({steps}),
+    note:'Minimum estimated cost over modeled routes and hop budget, not measured global optimum. Each untested edge has a 100-point uncertainty penalty; execution must verify the result.'};
 }
