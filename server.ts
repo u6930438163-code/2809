@@ -1,3 +1,4 @@
+import { collectTriangleStatus } from './server/ars360TriangleStatus';
 import { createPreviewRelayAgent } from './server/previewRelay.ts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -485,6 +486,7 @@ async function startServer() {
           shipTelemetry: store.getState().shipTelemetry,
           computerTelemetry: collectOnboardComputerTelemetry(store),
           messagesAppended: [], allMessages: store.getState().messages,
+          ars360Triangle: await collectTriangleStatus().catch(() => undefined),
         };
       } else if (payload.kind === 'ping') {
         await mitekLlmService.checkAvailability().catch(() => undefined);
