@@ -312,9 +312,12 @@ export class ARS360UniversalEngine {
     const matches: RelationResult<{ members: [TA, TB] | [TB, TA] }>[] = [];
     for (const a of setA) {
       for (const b of setB) {
-        const rel = this.R(a, b);
-        if (rel.residualR <= maxResidualDeg + EPSILON) {
-          matches.push(rel);
+        // Reject non-matching pairs before constructing full relation objects.
+        // Use the same distance and residual rules as R to preserve results.
+        const distance = sphereAngularDistance(a.theta, b.theta);
+        const residual = isZeroResidual(distance) ? 0 : distance;
+        if (residual <= maxResidualDeg + EPSILON) {
+          matches.push(this.R(a, b));
         }
       }
     }
