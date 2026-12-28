@@ -114,6 +114,7 @@ function getModelBadge(channel: ChatTarget, model?: ChatModelTelemetry): {
   label: string;
   toneClass: string;
 } {
+  if (model?.upstreamProvider === 'gemini' && model.status === 'READY') return {label: `AWARYJNY · ${model.upstreamModel ?? 'Gemini'}`, toneClass:'text-amber-300'};
   if (channel === 'chan_bastilla_mitek') {
     return {
       label: 'BASTILLA MITEK · ARS-360 SUBAGENT (openai/gpt-oss-20b · Cloudflare Workers AI)',
@@ -483,7 +484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               Węzeł pozaziemski: <strong className="text-purple-300">L2-HALO-2809</strong> ·{' '}
             </>
           ) : null}
-          {isCfGpuBridge ? (
+          {chatModel?.upstreamProvider === 'gemini' ? (<>Ostatni dostawca: <strong className="text-amber-300">{chatModel.upstreamModel ?? 'Gemini'}</strong> (fallback)</>) : isCfGpuBridge ? (
             <>
               Live: <strong className="text-cyan-300">{chatModel?.upstreamModel ?? '@cf/openai/gpt-oss-20b'}</strong> @{' '}
               <code className="text-slate-300">127.0.0.1:8100</code>
@@ -493,7 +494,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               Model: <strong className="text-cyan-300">{chatModel?.modelId ?? 'openai/gpt-oss-20b'}</strong> ({gptOssSecurity?.pinnedHfWeights ?? 'huihui-ai/Huihui-gpt-oss-20b-abliterated'})
             </>
           )}{' '}
-          · Gemini wyłączone · {isVpnConnected ? 'VPN E2E aktywny' : 'Tunel VPN E2E rozłączony (FAIL-CLOSED)'}
+          · {chatModel?.geminiFallbackConfigured ? 'Gemini awaryjne' : 'Gemini niedostępne'} · {isVpnConnected ? 'VPN E2E aktywny' : 'Tunel VPN E2E rozłączony (FAIL-CLOSED)'}
         </span>
         <div className="flex items-center gap-2">
           {!isVpnConnected && (
@@ -949,7 +950,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <h3 className="font-display text-sm font-semibold text-amber-300">
                   Kanał Wyłączny · chan_gpt_oss
                 </h3>
-                <span className="text-emerald-300 font-semibold">STRICT_VLLM_ONLY</span>
+                <span className="text-emerald-300 font-semibold">{chatModel?.geminiFallbackConfigured ? 'GPT-OSS + GEMINI FALLBACK' : 'STRICT_VLLM_ONLY'}</span>
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Model GPT-OSS 20B</span>
@@ -959,7 +960,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Gemini / Inne kanały</span>
-                <span className="text-rose-300 font-semibold">USUNIĘTE · VPN E2E ONLY</span>
+                <span className="text-rose-300 font-semibold">{chatModel?.geminiFallbackConfigured ? 'GEMINI AWARYJNE · VPN E2E' : 'WYŁĄCZONE · VPN E2E ONLY'}</span>
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Odrzucone fallbacki</span>

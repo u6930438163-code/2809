@@ -198,6 +198,7 @@ export interface ChatModelTelemetry {
   provider: 'vllm-local';
   upstreamProvider?: string | null;
   upstreamModel?: string | null;
+  geminiFallbackConfigured?: boolean;
   baseUrl?: string;
   status: 'UNVERIFIED' | 'READY' | 'GENERATING' | 'MISSING_MODEL' | 'OFFLINE' | 'ERROR';
   totalCalls: number;

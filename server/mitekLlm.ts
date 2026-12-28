@@ -14,6 +14,7 @@ import {
   isMutatingToolName,
 } from './mitekActionGuard.ts';
 import { redactConfiguredSecrets } from './security.ts';
+import { geminiFallbackConfigured, isGeminiFallbackResponse } from './geminiFallbackPolicy.ts';
 import type {
   AutonomyState,
   ChatAttachmentMeta,
@@ -459,7 +460,7 @@ function buildVllmMessages(req: MitekConversationRequest, systemInstruction: str
       msgs.push({ role: 'user', content: `Wynik systemowy (dane):\n${m.content.slice(0, 4000)}` });
     } else {
       const eng = (m.engine || '').toLowerCase();
-      if (eng.includes('gemini') || eng.includes('fail-closed') || m.content.includes('STRICT_VLLM_ONLY · FAIL-CLOSED')) {
+      if (eng.includes('fail-closed') || m.content.includes('STRICT_VLLM_ONLY · FAIL-CLOSED')) {
         continue;
       }
       const cleaned = stripLeakedContextBlock(m.content);
@@ -553,6 +554,7 @@ export class MitekLlmService {
       provider: 'vllm-local',
       upstreamProvider: this.upstreamProvider,
       upstreamModel: this.upstreamModel,
+      geminiFallbackConfigured: geminiFallbackConfigured(),
       baseUrl: resolveSafeBaseUrlForLog(),
       status: this.pending > 0 ? 'GENERATING' : this.status,
       totalCalls: this.totalCalls,
@@ -656,13 +658,13 @@ export class MitekLlmService {
     return this.getChatModelTelemetry();
   }
 
-  private createHttpClient(transport: typeof fetch, baseUrlOverride?: string): MitekLlmClientLike {
+  private createHttpClient(transport: typeof fetch, baseUrlOverride?: string, allowGeminiFallback = true): MitekLlmClientLike {
     const baseUrl = resolveLocalVllmBaseUrl(baseUrlOverride);
     return {
       chat: async (params: VllmChatRequest, options): Promise<VllmChatResponse> => {
         const res = await transport(`${baseUrl}/v1/chat/completions`, {
           method: 'POST',
-          headers: buildVllmAuthHeaders({ 'Content-Type': 'application/json' }),
+          headers: buildVllmAuthHeaders({ 'Content-Type': 'application/json', 'X-2809-Gemini-Fallback': allowGeminiFallback ? 'allow' : 'deny' }),
           body: JSON.stringify(params),
           redirect: 'error',
           signal: AbortSignal.timeout(options?.finalizationOnly ? 15_000 : 300_000),
@@ -757,7 +759,8 @@ export class MitekLlmService {
         'MODEL_FORBIDDEN'
       );
     }
-    const client = req.clientOverride ?? this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride);
+    const allowGeminiFallback = !req.commandMode && req.sourceSurface !== 'root_console';
+    const client = req.clientOverride ?? this.createHttpClient(req.transport ?? globalThis.fetch, req.baseUrlOverride, allowGeminiFallback);
     const contextBlock = buildMitekContextBlock(req);
     const commandBlock = req.commandMode
       ? `\n\n${buildGptOssCommandSystemNotice(req.text, req.sourceSurface ?? 'chat')}`
@@ -832,6 +835,10 @@ export class MitekLlmService {
         }
 
         const choice = lastRes.choices?.[0];
+        if (lastRes.upstream_provider === 'gemini') {
+          if (!allowGeminiFallback || !isGeminiFallbackResponse(lastRes) || choice?.message?.tool_calls?.length) throw new MitekLlmError('Gemini fallback cannot execute tools', 502, 'VLLM_INVALID_REPLY');
+          break;
+        }
         const toolCalls = Array.isArray(choice?.message?.tool_calls) ? choice!.message!.tool_calls! : [];
         if (!toolsEnabled || !toolExecutor || toolCalls.length === 0 || round === maxToolRounds) {
           break;
@@ -979,7 +986,7 @@ export class MitekLlmService {
       // It cannot execute tools, change providers, or retry a refusal. Keep the original on failure.
       const draftChoice=lastRes?.choices?.[0];
       const draft=typeof draftChoice?.message?.content==='string'?stripLeakedContextBlock(draftChoice.message.content):'';
-      if(!synthesized && !draftChoice?.message?.refusal && !draftChoice?.message?.tool_calls?.length && shouldExpand(profile,draft,draftChoice?.finish_reason)){
+      if(!synthesized && !isGeminiFallbackResponse(lastRes ?? {}) && !draftChoice?.message?.refusal && !draftChoice?.message?.tool_calls?.length && shouldExpand(profile,draft,draftChoice?.finish_reason)){
         try{
           const candidate=await client.chat({model:targetModel,messages:[...messages,{role:'assistant',content:draft},{role:'user',content:'Rozwiń odpowiedź końcową zgodnie z profilem RAPORT, wykorzystując już dostępne informacje. Zachowaj wszystkie fakty i ograniczenia, nie dodawaj niepotwierdzonych wyników, nie wywołuj narzędzi. W razie braku danych powiedz to wprost.'}],stream:false,max_tokens:MAX_OUTPUT_TOKENS,temperature:0.4,top_p:0.9},{finalizationOnly:true});
           const choice=candidate.choices?.[0];const expanded=typeof choice?.message?.content==='string'?stripLeakedContextBlock(choice.message.content):'';
@@ -987,6 +994,7 @@ export class MitekLlmService {
         }catch{/* Preserve the already successful draft. */}
       }
       const finalChoice = lastRes?.choices?.[0];
+      const isGemini = Boolean(allowGeminiFallback && lastRes && isGeminiFallbackResponse(lastRes));
       const reportedModel = typeof lastRes?.model === 'string' && lastRes.model.trim() ? lastRes.model.trim() : targetModel;
       const rawContent =
         typeof finalChoice?.message?.content === 'string' ? finalChoice.message.content : '';
@@ -997,7 +1005,7 @@ export class MitekLlmService {
 
       if (
         !lastRes ||
-        !isMatchingGptOssModel(reportedModel) ||
+        (!isMatchingGptOssModel(reportedModel) && !isGemini) ||
         finalChoice?.message?.role !== 'assistant' ||
         (typeof finalChoice.message.content !== 'string' && !rawReasoning.trim())
       ) {
@@ -1040,9 +1048,10 @@ export class MitekLlmService {
 
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       const tps = measuredTokensPerSecond(lastRes.usage?.completion_tokens, latencyMs);
-      this.activeServedModelId = reportedModel;
+      if (!isGemini) this.activeServedModelId = reportedModel;
       if (typeof lastRes.upstream_provider === 'string') this.upstreamProvider = lastRes.upstream_provider;
       if (typeof lastRes.upstream_model === 'string') this.upstreamModel = lastRes.upstream_model;
+      if (isGemini) recordCompletion('gemini', reportedModel);
       this.totalCalls += 1;
       this.lastLatencyMs = latencyMs;
       this.lastTokensPerSecond = tps;

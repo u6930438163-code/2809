@@ -28,6 +28,7 @@ import {
 } from './server/binaryHyperspaceEngine.ts';
 import { shipCloudflareBridge } from './server/cloudflareBridge.ts';
 import { cfGptOssBridge } from './server/cfGptOssBridge.ts';
+import { geminiFallbackConfigured } from './server/geminiFallbackPolicy.ts';
 import { startGlobalLocalCfHost } from './server/localCfWorkerHost.ts';
 import { shipAlex1Hyperspace } from './server/alex1HyperspaceEngine.ts';
 import { shipDebianOs } from './server/debianOsEngine.ts';
@@ -116,12 +117,13 @@ async function startServer() {
     PRIMARY_PROVIDER: 'vllm',
     FALLBACK_PROVIDER: 'none',
     VLLM_ENABLED: 'true',
+    GEMINI_FALLBACK_ENABLED: 'true',
   })) {
     if (!process.env[k]?.trim()) process.env[k] = v;
   }
-  process.env.AUTO_FALLBACK = 'false';
+  process.env.AUTO_FALLBACK = String(geminiFallbackConfigured());
   process.env.PRIMARY_PROVIDER = 'vllm';
-  process.env.FALLBACK_PROVIDER = 'none';
+  process.env.FALLBACK_PROVIDER = geminiFallbackConfigured() ? 'gemini' : 'none';
 
   let bridgeHost = '127.0.0.1';
   let bridgePort = 8100;
@@ -547,14 +549,15 @@ async function startServer() {
       },
     };
     const report = await mitekLlmService.generateReply(sharedReq);
+    const gemini = /^gemini-/i.test(report.modelId);
     return {
       reply: report.reply,
-      provider: 'vllm',
+      provider: gemini ? 'gemini' : 'vllm',
       model: report.modelId,
       latencyMs: report.latencyMs,
-      fallbackReason: null,
+      fallbackReason: gemini ? 'GPT-OSS upstream unavailable' : null,
       toolsInvoked: report.toolsInvoked ?? [],
-      source: 'actual configured GPT-OSS 20B model response',
+      source: gemini ? 'actual Gemini fallback response' : 'actual configured GPT-OSS 20B model response',
     };
   });
   const previewRelay =

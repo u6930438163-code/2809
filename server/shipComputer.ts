@@ -4977,10 +4977,11 @@ export async function processEncryptedShipTurn(params: {
   }
 
   const isBastilla = params.target === BASTILLA_MITEK_CHANNEL_ID;
-  const defaultSender = isBastilla
+  const isGeminiReply = mitekOut.handledKind === 'llm_conversation' && /^gemini-/i.test(mitekOut.modelId ?? '');
+  const defaultSender = isGeminiReply ? (isBastilla ? 'Bastilla Mitek (Gemini awaryjne)' : 'Gemini (fallback)') : isBastilla
     ? 'Bastilla Mitek (Orbital Frontier Apex)'
     : 'GPT-OSS 20B Abliterated (vLLM ONLY)';
-  const engineSignature = isBastilla
+  const engineSignature = isGeminiReply ? `Gemini fallback · ${mitekOut.modelId}` : isBastilla
     ? (mitekOut.handledKind === 'llm_conversation'
         ? `Bastilla Mitek · Orbital Apex SI (${mitekOut.modelId ?? 'openai/gpt-oss-20b'})`
         : 'Bastilla Mitek · Orbital Frontier Node (L2-HALO-2809)')
@@ -5071,7 +5072,7 @@ export async function processAutonomousPulse(params: {
       });
       shipAutonomyEngine.evolveInnerState(res.reply, true);
       content = redactConfiguredSecrets(res.reply);
-      engine = `GPT-OSS 20B (${res.modelId}) · Wolna Wola ${autonomyBefore.freeWillIndexPct}%`;
+      engine = /^gemini-/i.test(res.modelId) ? `Gemini fallback · ${res.modelId}` : `GPT-OSS 20B (${res.modelId}) · Wolna Wola ${autonomyBefore.freeWillIndexPct}%`;
     } catch (err) {
       if (!(err instanceof MitekLlmError)) throw err;
     }

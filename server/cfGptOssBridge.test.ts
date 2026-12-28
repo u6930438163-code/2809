@@ -6,6 +6,7 @@ import {
   CF_BRIDGE_SERVED_MODEL,
   CF_GPT_OSS_UPSTREAM_MODEL,
   cfGptOssBridge,
+  CloudflareGptOssBridge,
 } from './cfGptOssBridge.ts';
 import { MitekLlmService } from './mitekLlm.ts';
 
@@ -29,6 +30,8 @@ const envSnapshot = {
   CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
   CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
   VLLM_API_KEY: process.env.VLLM_API_KEY,
+  GEMINI_FALLBACK_ENABLED: process.env.GEMINI_FALLBACK_ENABLED,
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   VLLM_FALLBACK_ENABLED: process.env.VLLM_FALLBACK_ENABLED,
   VLLM_FALLBACK_BASE_URL: process.env.VLLM_FALLBACK_BASE_URL,
   VLLM_FALLBACK_MODEL: process.env.VLLM_FALLBACK_MODEL,
@@ -230,6 +233,7 @@ describe('Cloudflare GPT-OSS 20B loopback bridge', () => {
     process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
     process.env.VLLM_API_KEY = 'secret-vllm-key';
     process.env.VLLM_FALLBACK_ENABLED = 'false';
+    process.env.GEMINI_FALLBACK_ENABLED = 'false';
     globalThis.fetch = (async (input, init) => {
       const url = String(input);
       if (url.startsWith('https://api.cloudflare.com/')) return new Response('daily free allocation of 10,000 neurons', {status:429});
@@ -241,6 +245,43 @@ describe('Cloudflare GPT-OSS 20B loopback bridge', () => {
     assert.equal(res.status,429);
     const models = await originalFetch(`http://127.0.0.1:${port}/v1/models`, {headers:{Authorization:'Bearer secret-vllm-key'}});
     assert.equal(models.status,429);
+  });
+
+  it('switches to explicitly enabled Gemini after Cloudflare daily quota, with truthful model metadata', async () => {
+    const port = await getFreeLoopbackPort();
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-test';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
+    process.env.VLLM_API_KEY = 'secret-vllm-key';
+    process.env.VLLM_FALLBACK_ENABLED = 'false';
+    process.env.GEMINI_FALLBACK_ENABLED = 'true';
+    process.env.GEMINI_API_KEY = 'test-fixture-key';
+    let cfCalls = 0, geminiCalls = 0;
+    const bridge = new CloudflareGptOssBridge((key) => {
+      assert.equal(key, 'test-fixture-key');
+      return {models:{generateContent: async (req: any) => {
+        geminiCalls++;
+        assert.ok(!req.config.tools, 'no tool permissions on Gemini fallback');
+        assert.match(JSON.stringify(req.contents), /previous answer/);
+        return {modelVersion:'gemini-3.5-flash-lite',text:'Gemini test response',candidates:[{finishReason:'STOP'}]};
+      }}} as any;
+    });
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('https://api.cloudflare.com/')) {cfCalls++;return new Response('daily free allocation of 10,000 neurons', {status:429});}
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      await bridge.startIfNeeded({host:'127.0.0.1',port});
+      const payload = {model:'openai/gpt-oss-20b',messages:[{role:'user',content:'old question'},{role:'assistant',content:'previous answer'},{role:'user',content:'test'}],tools:[{type:'function',function:{name:'example',parameters:{type:'object'}}}]};
+      for(let i=0;i<2;i++) {
+        const res = await originalFetch(`http://127.0.0.1:${port}/v1/chat/completions`,{method:'POST',headers:{Authorization:'Bearer secret-vllm-key','Content-Type':'application/json'},body:JSON.stringify(payload)});
+        assert.equal(res.status,200);const json=await res.json() as any;
+        assert.equal(json.model,'gemini-3.5-flash-lite');assert.equal(json.upstream_model,json.model);assert.equal(json.upstream_provider,'gemini');assert.equal(json.choices[0].message.content,'Gemini test response');
+      }
+      assert.equal(cfCalls,1);assert.equal(geminiCalls,2);
+      const models = await originalFetch(`http://127.0.0.1:${port}/v1/models`,{headers:{Authorization:'Bearer secret-vllm-key'}});
+      const m = (await models.json() as any).data[0];assert.equal(m.owned_by,'gemini');assert.equal(m.upstream_model,'gemini-3.5-flash-lite');
+    } finally {await bridge.stop();}
   });
 
 });
