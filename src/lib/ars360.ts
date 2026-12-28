@@ -567,7 +567,7 @@ export function evaluateAcceptanceMatrix(params: {
       label: 'GitHub Sync (u6930438163-code/2809)',
       status: githubSynced ? 'PASS' : 'BLOCKED',
       evidence: githubSynced
-        ? 'Repozytorium u6930438163-code/2809 (main) zsynchronizowane'
+        ? 'Repozytorium u6930438163-code/2809 (system-2810) — dwukierunkowy auto-sync aktywny'
         : 'Katalog roboczy nie ma zainicjalizowanego .git ani GITHUB_TOKEN; przygotowano deploy/deploy.sh',
     },
     {

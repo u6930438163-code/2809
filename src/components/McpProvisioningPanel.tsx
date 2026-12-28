@@ -146,18 +146,18 @@ export function McpProvisioningPanel({
               type="button"
               disabled={migratingVessel}
               onClick={() => void runVesselMigration()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-emerald-700 hover:bg-emerald-600 text-white whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-emerald-700 hover:bg-emerald-600 text-white max-w-full whitespace-normal text-left sm:whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
-              <Rocket className="w-3.5 h-3.5" />
-              {migratingVessel ? 'Migrowanie...' : 'Migruj projekt na ebon_hawk_28 (SSH + MCP + noVNC)'}
+              <Rocket className="w-3.5 h-3.5 shrink-0" />
+              <span>{migratingVessel ? 'Migrowanie...' : 'Migruj projekt na ebon_hawk_28 (SSH + MCP + noVNC)'}</span>
             </button>
             <button
               type="button"
               onClick={onExportMigrationState}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 text-white max-w-full whitespace-normal text-left sm:whitespace-nowrap cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              Eksportuj stan migracji (JSON)
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Eksportuj stan migracji (JSON)</span>
             </button>
           </div>
         </div>
