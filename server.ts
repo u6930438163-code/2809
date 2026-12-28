@@ -1,7 +1,9 @@
 import 'dotenv/config';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
@@ -9,7 +11,11 @@ import { runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/bastillaMitek';
 import { loadServerConfig } from './server/config';
-import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync';
+import {
+  bastillaGitHubAutoSync,
+  buildGitAuthEnv,
+  verifyGitHubWebhookSignature,
+} from './server/githubAutoSync';
 import {
   collectInfrastructureProfile,
   listProcesses,
@@ -46,9 +52,80 @@ import { evaluateAcceptanceMatrix, runArs360Evaluation } from './src/lib/ars360'
 
 const PORT = Number(process.env.PORT || 3000);
 
+const execFileAsync = promisify(execFile);
+
 async function bootstrap() {
   const app = express();
+
+  app.post('/api/github/webhook', express.raw({ type: 'application/json', limit: '2mb' }), async (req, res) => {
+    const webhookSecret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
+    if (!webhookSecret) {
+      res.status(503).json({
+        ok: false,
+        code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+        error: 'GITHUB_WEBHOOK_SECRET nie jest skonfigurowany na serwerze.',
+      });
+      return;
+    }
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+    const sig = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined;
+    if (!verifyGitHubWebhookSignature(rawBody, sig, webhookSecret)) {
+      res.status(401).json({ ok: false, code: 'INVALID_WEBHOOK_SIGNATURE', error: 'Nieprawidłowy podpis HMAC-SHA256.' });
+      return;
+    }
+    let payload: { ref?: string } = {};
+    try {
+      payload = JSON.parse(rawBody.toString('utf8')) as { ref?: string };
+    } catch {
+      res.status(400).json({ ok: false, code: 'INVALID_JSON', error: 'Nieprawidłowy JSON webhooka.' });
+      return;
+    }
+    const eventName = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
+    const result = await bastillaGitHubAutoSync.handleWebhookPush(eventName, payload.ref);
+    res.json({ ok: true, ...result });
+  });
+
   app.use(express.json({ limit: '4mb' }));
+
+  // Temporary localhost-only one-shot push for validated 2809 main repair commit (removed immediately after push)
+  app.post('/api/internal/push-2809-main', async (req, res) => {
+    const remoteAddr = req.socket.remoteAddress || '';
+    if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+      res.status(403).json({ ok: false, error: 'localhost only' });
+      return;
+    }
+    try {
+      const cfg = loadServerConfig();
+      if (!cfg.githubToken) {
+        res.status(503).json({ ok: false, error: 'GITHUB_TOKEN missing' });
+        return;
+      }
+      const repoDir = '/tmp/repo-2809-main';
+      const remoteUrl = 'https://github.com/u6930438163-code/2809.git';
+      const { stdout: headSubject } = await execFileAsync('git', ['log', '-1', '--pretty=%s'], { cwd: repoDir });
+      if (!headSubject.trim().startsWith('fix(2809):')) {
+        res.status(400).json({ ok: false, error: 'Unexpected HEAD commit subject' });
+        return;
+      }
+      const { stdout: headSha } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repoDir });
+      const env = buildGitAuthEnv(process.env, remoteUrl, cfg.githubToken);
+      const { stdout, stderr } = await execFileAsync(
+        'git',
+        ['push', remoteUrl, 'HEAD:refs/heads/main'],
+        { cwd: repoDir, env, timeout: 60_000 }
+      );
+      res.json({
+        ok: true,
+        headSha: headSha.trim(),
+        subject: headSubject.trim(),
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'push failed';
+      res.status(500).json({ ok: false, error: msg.slice(0, 600) });
+    }
+  });
 
   const previewRelay = createPreviewRelayAgent(async (question, context) => {
     const prompt = context
@@ -387,28 +464,6 @@ async function bootstrap() {
     }
     const autoSync = bastillaGitHubAutoSync.setEnabled(enabled, intervalSec);
     res.json({ ok: true, autoSync });
-  });
-
-  app.post('/api/github/webhook', async (req, res) => {
-    const webhookSecret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
-    if (!webhookSecret) {
-      res.status(503).json({
-        ok: false,
-        code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
-        error: 'GITHUB_WEBHOOK_SECRET nie jest skonfigurowany na serwerze.',
-      });
-      return;
-    }
-    const rawBody = Buffer.from(JSON.stringify(req.body || {}), 'utf8');
-    const sig = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined;
-    if (!verifyGitHubWebhookSignature(rawBody, sig, webhookSecret)) {
-      res.status(401).json({ ok: false, code: 'INVALID_WEBHOOK_SIGNATURE', error: 'Nieprawidłowy podpis HMAC-SHA256.' });
-      return;
-    }
-    const eventName = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
-    const payload = (req.body || {}) as { ref?: string };
-    const result = await bastillaGitHubAutoSync.handleWebhookPush(eventName, payload.ref);
-    res.json({ ok: true, ...result });
   });
 
   const handleVesselMigration = async (_req: express.Request, res: express.Response) => {

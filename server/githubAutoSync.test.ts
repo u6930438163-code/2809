@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,8 +9,10 @@ import { loadServerConfig } from './config';
 import {
   BastillaGitHubAutoSync,
   buildGitAuthEnv,
+  computeExponentialBackoffMs,
   containsSecretPatterns,
   isSafeSyncPath,
+  verifyGitHubWebhookSignature,
 } from './githubAutoSync';
 
 function runGit(cwd: string, args: string[]): string {
@@ -74,6 +77,24 @@ test('buildGitAuthEnv strips GITHUB_TOKEN and applies extraHeader only on HTTPS 
   assert.equal(envLocal.GIT_CONFIG_COUNT, undefined);
 });
 
+test('computeExponentialBackoffMs scales exponentially and caps at maxMs', () => {
+  assert.equal(computeExponentialBackoffMs(0, 5000, 300000), 0);
+  assert.equal(computeExponentialBackoffMs(1, 5000, 300000), 5000);
+  assert.equal(computeExponentialBackoffMs(2, 5000, 300000), 10000);
+  assert.equal(computeExponentialBackoffMs(3, 5000, 300000), 20000);
+  assert.equal(computeExponentialBackoffMs(10, 5000, 300000), 300000);
+});
+
+test('verifyGitHubWebhookSignature validates HMAC-SHA256 using constant-time comparison', () => {
+  const secret = 'bastilla-2810-webhook-test-secret';
+  const payload = Buffer.from('{"ref":"refs/heads/system-2810"}', 'utf8');
+  const validSig = `sha256=${crypto.createHmac('sha256', secret).update(payload).digest('hex')}`;
+  assert.equal(verifyGitHubWebhookSignature(payload, validSig, secret), true);
+  assert.equal(verifyGitHubWebhookSignature(payload, 'sha256=deadbeef', secret), false);
+  assert.equal(verifyGitHubWebhookSignature(payload, undefined, secret), false);
+  assert.equal(verifyGitHubWebhookSignature(payload, validSig, ''), false);
+});
+
 test('BastillaGitHubAutoSync initializes .git, pushes local commits, pulls peer updates, and merges non-conflicting divergence', async () => {
   const fx = createTempRepoFixture();
   try {
@@ -130,7 +151,7 @@ test('BastillaGitHubAutoSync initializes .git, pushes local commits, pulls peer 
   }
 });
 
-test('BastillaGitHubAutoSync aborts cleanly on merge conflicts and refuses secret commits', async () => {
+test('BastillaGitHubAutoSync aborts cleanly on merge conflicts, applies backoff on error, and recovers', async () => {
   const fx = createTempRepoFixture();
   try {
     fs.writeFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'base line\n', 'utf8');
@@ -144,12 +165,26 @@ test('BastillaGitHubAutoSync aborts cleanly on merge conflicts and refuses secre
     });
     assert.equal((await syncer.runNow()).lastStatus, 'SYNCED');
 
-    // Secret detection blocks commit cleanly
+    // Secret detection blocks commit cleanly and increments failure counter
     fs.writeFileSync(path.join(fx.workspaceDir, 'leak.ts'), `const t = "${'ghp_' + 'z'.repeat(24)}";\n`, 'utf8');
     const blocked = await syncer.runNow();
     assert.equal(blocked.lastStatus, 'ERROR');
+    assert.equal(blocked.consecutiveFailures, 1);
+    assert.ok(blocked.nextRetryAt);
     assert.match(blocked.lastDetail || '', /sekret/i);
     fs.unlinkSync(path.join(fx.workspaceDir, 'leak.ts'));
+
+    // Recovery resets failure counter and backoff
+    const recovered = await syncer.runNow();
+    assert.equal(recovered.lastStatus, 'SYNCED');
+    assert.equal(recovered.consecutiveFailures, 0);
+    assert.equal(recovered.nextRetryAt, null);
+
+    // Webhook handler triggers sync only for matching branch
+    const ignored = await syncer.handleWebhookPush('push', 'refs/heads/other');
+    assert.equal(ignored.triggered, false);
+    const triggered = await syncer.handleWebhookPush('push', 'refs/heads/system-2810');
+    assert.equal(triggered.triggered, true);
 
     // Conflict divergence aborts merge without leaving MERGE_HEAD
     runGit(fx.root, ['clone', '-b', 'system-2810', fx.bareDir, fx.peerDir]);
