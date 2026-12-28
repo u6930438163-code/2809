@@ -1,0 +1,331 @@
+import crypto from 'node:crypto';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createPreviewRelayAgent,
+  PREVIEW_EDGE,
+  previewRelayCredentials,
+} from './previewRelay';
+
+interface RelayJob {
+  id: string;
+  question?: string;
+  context?: string;
+  state: 'queued' | 'claimed' | 'done' | 'failed';
+  claim?: string;
+  result?: { reply: string; model: string; provider: string; source: string };
+}
+
+function createBridge2809Fixture(tokens: {
+  agentToken: string;
+  clientToken: string;
+  chatgptToken: string;
+}) {
+  let now = Date.now();
+  let lastPoll = 0;
+  let forceOutage = false;
+  const jobs: RelayJob[] = [];
+  const ONLINE_TTL = 50_000;
+
+  const handleEdgeRequest = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (forceOutage) {
+      return Response.json({ ok: false, code: 'RELAY_UNAVAILABLE' }, { status: 503 });
+    }
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const auth = new Headers(init?.headers).get('Authorization') || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+
+    if (url.pathname === '/api/relay/status') {
+      if (bearer !== tokens.clientToken && bearer !== tokens.chatgptToken) {
+        return Response.json({ ok: false, code: 'READ_TOKEN_REQUIRED' }, { status: 403 });
+      }
+      return Response.json({
+        ok: true,
+        mode: 'outbound-preview',
+        agentOnline: lastPoll > 0 && now - lastPoll < ONLINE_TTL,
+        lastContactAt: lastPoll ? new Date(lastPoll).toISOString() : null,
+      });
+    }
+
+    if (url.pathname === '/api/relay/ask') {
+      if (bearer !== tokens.clientToken && bearer !== tokens.chatgptToken) {
+        return Response.json({ ok: false, code: 'READ_TOKEN_REQUIRED' }, { status: 403 });
+      }
+      if (!lastPoll || now - lastPoll >= ONLINE_TTL) {
+        return Response.json({ ok: false, code: 'PREVIEW_OFFLINE' }, { status: 503 });
+      }
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        requestId: string;
+        question: string;
+        context?: string;
+      };
+      jobs.push({
+        id: body.requestId,
+        question: body.question,
+        context: body.context || '',
+        state: 'queued',
+      });
+      return Response.json({ ok: true, requestId: body.requestId, state: 'queued' }, { status: 202 });
+    }
+
+    if (url.pathname === '/api/relay/result') {
+      if (bearer !== tokens.clientToken && bearer !== tokens.chatgptToken) {
+        return Response.json({ ok: false, code: 'READ_TOKEN_REQUIRED' }, { status: 403 });
+      }
+      const body = JSON.parse(String(init?.body || '{}')) as { requestId: string };
+      const job = jobs.find((j) => j.id === body.requestId);
+      if (!job) {
+        return Response.json({ ok: false, code: 'UNKNOWN_REQUEST' }, { status: 404 });
+      }
+      return Response.json(
+        {
+          ok: job.state !== 'failed',
+          requestId: job.id,
+          state: job.state,
+          ...(job.state === 'done' ? { result: job.result } : {}),
+        },
+        { status: job.state === 'done' || job.state === 'failed' ? 200 : 202 }
+      );
+    }
+
+    if (url.pathname === '/api/relay/agent/poll') {
+      if (bearer !== tokens.agentToken) {
+        return Response.json({ ok: false, code: 'AGENT_AUTH_REQUIRED' }, { status: 401 });
+      }
+      lastPoll = now;
+      const queued = jobs.find((j) => j.state === 'queued');
+      if (!queued) {
+        return Response.json({ ok: true, job: null });
+      }
+      queued.state = 'claimed';
+      queued.claim = crypto.randomUUID();
+      const jobPayload = {
+        requestId: queued.id,
+        claim: queued.claim,
+        question: queued.question,
+        context: queued.context,
+      };
+      delete queued.question;
+      delete queued.context;
+      return Response.json({ ok: true, job: jobPayload });
+    }
+
+    if (url.pathname === '/api/relay/agent/complete') {
+      if (bearer !== tokens.agentToken) {
+        return Response.json({ ok: false, code: 'AGENT_AUTH_REQUIRED' }, { status: 401 });
+      }
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        requestId: string;
+        claim: string;
+        success: boolean;
+        result?: { reply: string; model: string; provider: string };
+      };
+      const job = jobs.find((j) => j.id === body.requestId);
+      if (!job || job.claim !== body.claim) {
+        return Response.json({ ok: false, code: 'STALE_CLAIM' }, { status: 409 });
+      }
+      job.state = body.success ? 'done' : 'failed';
+      if (body.success && body.result) {
+        job.result = {
+          ...body.result,
+          source: 'actual configured model response through preview relay',
+        };
+      }
+      return Response.json({ ok: true, state: job.state });
+    }
+
+    return Response.json({ ok: false, code: 'UNKNOWN_RELAY_PATH' }, { status: 404 });
+  };
+
+  return {
+    transport: handleEdgeRequest as typeof fetch,
+    setOutage(value: boolean) {
+      forceOutage = value;
+    },
+    advance(ms: number) {
+      now += ms;
+    },
+  };
+}
+
+test('previewRelayCredentials enforces token isolation and never fabricates configured status', () => {
+  const client = 'c'.repeat(40);
+  const backend = 'b'.repeat(40);
+  const chatgpt = 's'.repeat(40);
+  const agent = 'a'.repeat(40);
+
+  assert.equal(previewRelayCredentials({ MCP_AUTH_TOKEN: client, BACKEND_AUTH_TOKEN: backend }), null);
+  assert.equal(
+    previewRelayCredentials({ MCP_AUTH_TOKEN: client, RELAY_AGENT_TOKEN: 'too-short' }),
+    null
+  );
+  assert.equal(
+    previewRelayCredentials({ MCP_AUTH_TOKEN: client, RELAY_AGENT_TOKEN: client }),
+    null
+  );
+  assert.equal(
+    previewRelayCredentials({ BACKEND_AUTH_TOKEN: backend, RELAY_AGENT_TOKEN: backend }),
+    null
+  );
+  assert.equal(
+    previewRelayCredentials({ RELAY_CHATGPT_TOKEN: chatgpt, RELAY_AGENT_TOKEN: chatgpt }),
+    null
+  );
+
+  const valid = previewRelayCredentials({
+    MCP_AUTH_TOKEN: client,
+    BACKEND_AUTH_TOKEN: backend,
+    RELAY_CHATGPT_TOKEN: chatgpt,
+    RELAY_AGENT_TOKEN: agent,
+  });
+  assert.equal(valid?.agent, agent);
+  assert.equal(valid?.client, client);
+
+  // Even when only RELAY_AGENT_TOKEN is provisioned in AI Studio Secrets, agent auth is valid
+  const agentOnly = previewRelayCredentials({ RELAY_AGENT_TOKEN: agent });
+  assert.equal(agentOnly?.agent, agent);
+});
+
+test('outbound-preview transitions bridge from PREVIEW_OFFLINE/agentOnline=false to online and completes two-way ChatGPT <-> Bastilla Mitek round-trip', async () => {
+  const agentToken = 'a'.repeat(40);
+  const clientToken = 'c'.repeat(40);
+  const chatgptToken = 's'.repeat(40);
+  const fixture = createBridge2809Fixture({ agentToken, clientToken, chatgptToken });
+
+  const ask = async (question: string, context: string) => ({
+    reply: `Bastilla Mitek: ${question} [ctx:${context}] [secret:${agentToken}]`,
+    model: 'gemini-3.5-flash-lite',
+    provider: 'Google Gemini API (Fallback)',
+    toolsInvoked: [{ name: 'host_inspect', ok: true }],
+  });
+
+  const relay = createPreviewRelayAgent(ask, fixture.transport, {
+    RELAY_ENABLED: 'true',
+    RELAY_AGENT_TOKEN: agentToken,
+    MCP_AUTH_TOKEN: clientToken,
+    RELAY_CHATGPT_TOKEN: chatgptToken,
+  });
+
+  // Before polling: edge reports agentOnline=false, PREVIEW_OFFLINE, UNKNOWN_REQUEST
+  const offlineStatus = (await (
+    await fixture.transport(`${PREVIEW_EDGE}/api/relay/status`, {
+      headers: { Authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json()) as { agentOnline: boolean };
+  assert.equal(offlineStatus.agentOnline, false);
+
+  const offlineAsk = await fixture.transport(`${PREVIEW_EDGE}/api/relay/ask`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: 'req-offline-check-0001', question: 'Status?' }),
+  });
+  assert.equal(offlineAsk.status, 503);
+  assert.equal(((await offlineAsk.json()) as { code: string }).code, 'PREVIEW_OFFLINE');
+
+  const missingResult = await fixture.transport(`${PREVIEW_EDGE}/api/relay/result`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: 'req-offline-check-0001' }),
+  });
+  assert.equal(missingResult.status, 404);
+  assert.equal(((await missingResult.json()) as { code: string }).code, 'UNKNOWN_REQUEST');
+
+  // Heartbeat / poll tick brings bridge online
+  assert.equal(await relay.tick(), true);
+  const onlineStatus = (await (
+    await fixture.transport(`${PREVIEW_EDGE}/api/relay/status`, {
+      headers: { Authorization: `Bearer ${chatgptToken}` },
+    })
+  ).json()) as { agentOnline: boolean };
+  assert.equal(onlineStatus.agentOnline, true);
+
+  // Two-way round trip from ChatGPT token -> bridge -> Bastilla Mitek -> result
+  const queued = await fixture.transport(`${PREVIEW_EDGE}/api/relay/ask`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requestId: 'req-chatgpt-mitek-0001',
+      question: 'Sprawdź stan statku',
+      context: 'ebon_hawk_28',
+    }),
+  });
+  assert.equal(queued.status, 202);
+
+  assert.equal(await relay.tick(), true);
+
+  const resultResp = await fixture.transport(`${PREVIEW_EDGE}/api/relay/result`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: 'req-chatgpt-mitek-0001' }),
+  });
+  assert.equal(resultResp.status, 200);
+  const body = (await resultResp.json()) as {
+    state: string;
+    result: { reply: string; model: string; provider: string };
+  };
+  assert.equal(body.state, 'done');
+  assert.match(body.result.reply, /Bastilla Mitek: Sprawdź stan statku/);
+  assert.equal(body.result.reply.includes(agentToken), false);
+  assert.equal(body.result.model, 'gemini-3.5-flash-lite');
+  assert.equal(relay.getStatus().jobsCompleted, 1);
+  relay.stop();
+});
+
+test('outbound-preview auto-reconnects after transient edge outage and rejects legacy /2809 commands', async () => {
+  const agentToken = 'a'.repeat(40);
+  const clientToken = 'c'.repeat(40);
+  const chatgptToken = 's'.repeat(40);
+  const fixture = createBridge2809Fixture({ agentToken, clientToken, chatgptToken });
+
+  let modelCalls = 0;
+  const relay = createPreviewRelayAgent(
+    async (question) => {
+      modelCalls++;
+      return {
+        reply: question,
+        model: 'gpt-oss-20b',
+        provider: 'Cloudflare Workers AI',
+      };
+    },
+    fixture.transport,
+    {
+      RELAY_ENABLED: 'true',
+      RELAY_AGENT_TOKEN: agentToken,
+      MCP_AUTH_TOKEN: clientToken,
+      RELAY_CHATGPT_TOKEN: chatgptToken,
+    }
+  );
+
+  // Outage triggers error tracking without crashing
+  fixture.setOutage(true);
+  assert.equal(await relay.tick(), false);
+  assert.equal(relay.getStatus().consecutiveFailures, 1);
+  assert.equal(relay.getStatus().lastErrorCode, 'RELAY_HTTP_503');
+  assert.equal(relay.getStatus().online, false);
+
+  // Edge recovers -> reconnect tick clears error counter and brings bridge back online
+  fixture.setOutage(false);
+  assert.equal(await relay.tick(), true);
+  assert.equal(relay.getStatus().consecutiveFailures, 0);
+  assert.equal(relay.getStatus().lastErrorCode, null);
+
+  // Legacy /2809 slash command is rejected without calling model
+  await fixture.transport(`${PREVIEW_EDGE}/api/relay/ask`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: 'req-legacy-cmd-0001', question: '/2809 cpu' }),
+  });
+  assert.equal(await relay.tick(), true);
+  assert.equal(modelCalls, 0);
+  assert.equal(relay.getStatus().jobsFailed, 1);
+
+  const failedResult = (await (
+    await fixture.transport(`${PREVIEW_EDGE}/api/relay/result`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${chatgptToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-legacy-cmd-0001' }),
+    })
+  ).json()) as { state: string };
+  assert.equal(failedResult.state, 'failed');
+  relay.stop();
+});

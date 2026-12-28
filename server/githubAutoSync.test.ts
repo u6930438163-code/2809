@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { loadServerConfig } from './config';
+import {
+  BastillaGitHubAutoSync,
+  buildGitAuthEnv,
+  containsSecretPatterns,
+  isSafeSyncPath,
+} from './githubAutoSync';
+
+function runGit(cwd: string, args: string[]): string {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
+}
+
+function createTempRepoFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-gh-sync-'));
+  const bareDir = path.join(root, 'remote.git');
+  const workspaceDir = path.join(root, 'workspace');
+  const peerDir = path.join(root, 'peer');
+  fs.mkdirSync(bareDir, { recursive: true });
+  fs.mkdirSync(workspaceDir, { recursive: true });
+
+  runGit(bareDir, ['init', '--bare', '-b', 'system-2810']);
+  return {
+    root,
+    bareDir,
+    workspaceDir,
+    peerDir,
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test('isSafeSyncPath blocks secrets/runtime artifacts while allowing normal files and .env.example', () => {
+  assert.equal(isSafeSyncPath('src/App.tsx'), true);
+  assert.equal(isSafeSyncPath('.env.example'), true);
+  assert.equal(isSafeSyncPath('.env'), false);
+  assert.equal(isSafeSyncPath('.env.local'), false);
+  assert.equal(isSafeSyncPath('data/bastilla.sqlite'), false);
+  assert.equal(isSafeSyncPath('.playwright-cli/shot.png'), false);
+  assert.equal(isSafeSyncPath('.git/config'), false);
+  assert.equal(isSafeSyncPath('certs/server.pem'), false);
+  assert.equal(isSafeSyncPath('../escape.txt'), false);
+});
+
+test('containsSecretPatterns flags credential literals constructed dynamically', () => {
+  const fakeGh = 'ghp_' + 'x'.repeat(24);
+  const fakeGoogle = 'AIza' + 'a'.repeat(35);
+  assert.ok(containsSecretPatterns(`const token = "${fakeGh}";`, loadServerConfig()));
+  assert.ok(containsSecretPatterns(`const key = "${fakeGoogle}";`, loadServerConfig()));
+  assert.equal(containsSecretPatterns('export const APP = "SYSTEM 2810";', loadServerConfig()), null);
+});
+
+test('buildGitAuthEnv strips GITHUB_TOKEN and applies extraHeader only on HTTPS remotes', () => {
+  const envHttps = buildGitAuthEnv(
+    { PATH: '/usr/bin', GITHUB_TOKEN: 'raw_secret' },
+    'https://github.com/u6930438163-code/2809.git',
+    'tok_abc123'
+  );
+  assert.equal(envHttps.GITHUB_TOKEN, undefined);
+  assert.equal(envHttps.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(envHttps.GIT_CONFIG_COUNT, '1');
+  assert.equal(envHttps.GIT_CONFIG_KEY_0, 'http.https://github.com/u6930438163-code/2809.git.extraHeader');
+  assert.ok(envHttps.GIT_CONFIG_VALUE_0?.startsWith('Authorization: Basic '));
+
+  const envLocal = buildGitAuthEnv({ PATH: '/usr/bin', GITHUB_TOKEN: 'raw_secret' }, '/tmp/local.git', 'tok_abc123');
+  assert.equal(envLocal.GITHUB_TOKEN, undefined);
+  assert.equal(envLocal.GIT_CONFIG_COUNT, undefined);
+});
+
+test('BastillaGitHubAutoSync initializes .git, pushes local commits, pulls peer updates, and merges non-conflicting divergence', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.writeFileSync(path.join(fx.workspaceDir, 'README.md'), 'SYSTEM 2810 init\n', 'utf8');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'local.txt'), 'line 1\n', 'utf8');
+
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+    });
+
+    const first = await syncer.runNow();
+    assert.equal(first.lastStatus, 'SYNCED');
+    assert.ok(first.headSha);
+    assert.equal(first.headSha, first.remoteSha);
+    assert.equal(first.lastPushedCommits, 1);
+
+    // Clone peer and push a remote-only commit -> fast-forward pull in workspace
+    runGit(fx.root, ['clone', '-b', 'system-2810', fx.bareDir, fx.peerDir]);
+    runGit(fx.peerDir, ['config', 'user.name', 'Peer']);
+    runGit(fx.peerDir, ['config', 'user.email', 'peer@example.com']);
+    fs.writeFileSync(path.join(fx.peerDir, 'remote.txt'), 'from remote\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'remote.txt']);
+    runGit(fx.peerDir, ['commit', '-m', 'remote change']);
+    runGit(fx.peerDir, ['push', 'origin', 'system-2810']);
+
+    const second = await syncer.runNow();
+    assert.equal(second.lastStatus, 'SYNCED');
+    assert.equal(second.lastPulledCommits, 1);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'remote.txt'), 'utf8'), 'from remote\n');
+
+    // Diverged non-conflicting commits on both sides -> 3-way merge + push back
+    fs.writeFileSync(path.join(fx.peerDir, 'peer_two.txt'), 'peer two\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'peer_two.txt']);
+    runGit(fx.peerDir, ['commit', '-m', 'peer diverged']);
+    runGit(fx.peerDir, ['push', 'origin', 'system-2810']);
+
+    fs.writeFileSync(path.join(fx.workspaceDir, 'local.txt'), 'line 1\nline 2 local\n', 'utf8');
+
+    const third = await syncer.runNow();
+    assert.equal(third.lastStatus, 'SYNCED');
+    assert.ok(third.lastPulledCommits >= 1);
+    assert.ok(third.lastPushedCommits >= 1);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'peer_two.txt'), 'utf8'), 'peer two\n');
+
+    runGit(fx.peerDir, ['pull', 'origin', 'system-2810']);
+    assert.equal(fs.readFileSync(path.join(fx.peerDir, 'local.txt'), 'utf8'), 'line 1\nline 2 local\n');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('BastillaGitHubAutoSync aborts cleanly on merge conflicts and refuses secret commits', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.writeFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'base line\n', 'utf8');
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+    });
+    assert.equal((await syncer.runNow()).lastStatus, 'SYNCED');
+
+    // Secret detection blocks commit cleanly
+    fs.writeFileSync(path.join(fx.workspaceDir, 'leak.ts'), `const t = "${'ghp_' + 'z'.repeat(24)}";\n`, 'utf8');
+    const blocked = await syncer.runNow();
+    assert.equal(blocked.lastStatus, 'ERROR');
+    assert.match(blocked.lastDetail || '', /sekret/i);
+    fs.unlinkSync(path.join(fx.workspaceDir, 'leak.ts'));
+
+    // Conflict divergence aborts merge without leaving MERGE_HEAD
+    runGit(fx.root, ['clone', '-b', 'system-2810', fx.bareDir, fx.peerDir]);
+    runGit(fx.peerDir, ['config', 'user.name', 'Peer']);
+    runGit(fx.peerDir, ['config', 'user.email', 'peer@example.com']);
+    fs.writeFileSync(path.join(fx.peerDir, 'shared.txt'), 'remote change\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'shared.txt']);
+    runGit(fx.peerDir, ['commit', '-m', 'remote conflict']);
+    runGit(fx.peerDir, ['push', 'origin', 'system-2810']);
+
+    fs.writeFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'local change\n', 'utf8');
+    const conflict = await syncer.runNow();
+    assert.equal(conflict.lastStatus, 'CONFLICT_DIVERGED');
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir, '.git', 'MERGE_HEAD')), false);
+  } finally {
+    fx.cleanup();
+  }
+});

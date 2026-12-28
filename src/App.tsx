@@ -1,0 +1,605 @@
+import { Menu, Orbit, RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SubagentStatusSnapshot } from '../server/bastillaMitek';
+import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
+import type { GitHubAuditStatus } from '../server/migration';
+import type { ProvisioningArtifact } from '../server/provisioning';
+import { AgentChatPanel } from './components/AgentChatPanel';
+import { Alex1AuditPanel } from './components/Alex1AuditPanel';
+import { Ars360Panel } from './components/Ars360Panel';
+import { McpProvisioningPanel } from './components/McpProvisioningPanel';
+import { OverviewPanel } from './components/OverviewPanel';
+import { StatusBadge } from './components/StatusBadge';
+import { TerminalWorkspace } from './components/TerminalWorkspace';
+import { evaluateAcceptanceMatrix } from './lib/ars360';
+import type {
+  AcceptanceReportItem,
+  AcceptanceSuiteResult,
+  Ars360Report,
+  Audit2809Report,
+  ChatMessage,
+  InfrastructureProfile,
+  Priorytet0Verification,
+} from './lib/types';
+
+type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification';
+
+const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
+
+const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
+  { id: 'chat', label: 'Mostek i Czat' },
+  { id: 'ebon_hawk_28', label: 'Statek ebon_hawk_28' },
+  { id: 'terminal', label: 'Terminal PTY' },
+  { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
+  { id: 'mcp', label: 'MCP i Provisioning' },
+  { id: 'verification', label: 'Weryfikacja i Stan' },
+];
+
+export default function App() {
+  // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
+  const [section, setSection] = useState<ActiveSection>('chat');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [verification, setVerification] = useState<Priorytet0Verification | null>(null);
+  const [subagentStatus, setSubagentStatus] = useState<SubagentStatusSnapshot | null>(null);
+  const [infra, setInfra] = useState<InfrastructureProfile | null>(null);
+  const [audit2809, setAudit2809] = useState<Audit2809Report | null>(null);
+  const [acceptanceSuite, setAcceptanceSuite] = useState<AcceptanceSuiteResult | null>(null);
+  const [arsReport, setArsReport] = useState<Ars360Report | null>(null);
+  const [artifacts, setArtifacts] = useState<ProvisioningArtifact[]>([]);
+  const [githubAudit, setGithubAudit] = useState<GitHubAuditStatus | null>(null);
+  const [githubAutoSync, setGithubAutoSync] = useState<GitHubAutoSyncStatus | null>(null);
+  const [syncingGithub, setSyncingGithub] = useState(false);
+  const [novncUrl, setNovncUrl] = useState<string | null>(null);
+
+  const [loadingVerification, setLoadingVerification] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [runningAcceptance, setRunningAcceptance] = useState(false);
+  const [runningArs, setRunningArs] = useState(false);
+  const [sendingChat, setSendingChat] = useState(false);
+  const sendingChatRef = useRef(false);
+
+  const [terminalTested, setTerminalTested] = useState(false);
+  const [mcpTested, setMcpTested] = useState(false);
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const saved = localStorage.getItem(CHAT_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as ChatMessage[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [messages]);
+
+  const loadAudit2809 = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const resp = await fetch('/api/audit/2809');
+      if (resp.ok) {
+        setAudit2809((await resp.json()) as Audit2809Report);
+      }
+    } catch {
+      // Ignore transient fetch failure
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
+  const loadInitialState = useCallback(async (refreshVerify = false) => {
+    setLoadingVerification(true);
+
+    if (refreshVerify) {
+      try {
+        let localSnapshot: ChatMessage[] = [];
+        try {
+          const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+          if (raw) localSnapshot = JSON.parse(raw) as ChatMessage[];
+        } catch {
+          localSnapshot = [];
+        }
+        const resp = await fetch('/api/system/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientMessages: localSnapshot }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.verification) setVerification(data.verification);
+          if (data.subagent) setSubagentStatus(data.subagent);
+          if (data.infra) setInfra(data.infra);
+          if (data.audit2809) setAudit2809(data.audit2809);
+          if (data.githubAudit) setGithubAudit(data.githubAudit);
+          if (data.githubAutoSync) setGithubAutoSync(data.githubAutoSync);
+          if (Array.isArray(data.artifacts)) setArtifacts(data.artifacts);
+          setNovncUrl(data.novncUrl || null);
+          if (Array.isArray(data.chatMessages) && data.chatMessages.length > 0) {
+            setMessages(data.chatMessages);
+          }
+          setLoadingVerification(false);
+          return;
+        }
+      } catch {
+        // Fall through to individual endpoints if sync fails
+      }
+    }
+
+    const infraTask = fetch('/api/infra')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setInfra(d);
+      })
+      .catch(() => {});
+
+    const provTask = fetch('/api/provisioning')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p) => {
+        if (p) {
+          setArtifacts(p.artifacts || []);
+          setNovncUrl(p.novncUrl || null);
+        }
+      })
+      .catch(() => {});
+
+    const stateTask = fetch('/api/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st) => {
+        if (st && Array.isArray(st.chatMessages) && st.chatMessages.length > 0) {
+          setMessages(st.chatMessages);
+        }
+      })
+      .catch(() => {});
+
+    const auditTask = fetch('/api/github/sync/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.autoSync) setGithubAutoSync(d.autoSync);
+        if (d?.audit) setGithubAudit(d.audit);
+      })
+      .catch(() => {
+        fetch('/api/migration/github-audit')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((a) => {
+            if (a) setGithubAudit(a);
+          })
+          .catch(() => {});
+      });
+
+    const audit2809Task = loadAudit2809();
+
+    const subagentTask = fetch('/api/subagent/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => {
+        if (s) setSubagentStatus(s);
+      })
+      .catch(() => {});
+
+    const verTask = fetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((v) => {
+        if (v) setVerification(v);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingVerification(false));
+
+    await Promise.all([infraTask, provTask, stateTask, auditTask, audit2809Task, subagentTask, verTask]);
+  }, [loadAudit2809]);
+
+  useEffect(() => {
+    void loadInitialState(false);
+  }, [loadInitialState]);
+
+  const handleRunAcceptance = async () => {
+    setRunningAcceptance(true);
+    try {
+      const resp = await fetch('/api/acceptance/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminalTested, mcpTested }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as AcceptanceSuiteResult;
+        setAcceptanceSuite(data);
+      }
+    } finally {
+      setRunningAcceptance(false);
+    }
+  };
+
+  const handleRunArs360 = async () => {
+    setRunningArs(true);
+    try {
+      const resp = await fetch('/api/ars360/run', { method: 'POST' });
+      if (resp.ok) {
+        setArsReport(await resp.json());
+      }
+    } finally {
+      setRunningArs(false);
+    }
+  };
+
+  const handleSendMessage = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || sendingChatRef.current) return;
+    sendingChatRef.current = true;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: trimmed,
+      timestamp: new Date().toISOString(),
+    };
+    const cleanHistory = messages
+      .filter(
+        (m) =>
+          m.content.trim().length > 0 &&
+          m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
+          !m.content.trim().startsWith('Błąd wykonania:')
+      )
+      .slice(-14)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    setMessages((prev) => [...prev, userMsg]);
+    setSendingChat(true);
+
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: trimmed,
+          history: cleanHistory,
+          clientMessageId: userMsg.id,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Błąd komunikacji z backendem SI');
+      }
+
+      const aiMsg: ChatMessage = {
+        id: data.assistantMessage?.id || `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        content: data.content,
+        provider: data.provider,
+        modelId: data.modelId,
+        requestedAgent: data.requestedAgent,
+        fallbackUsed: data.fallbackUsed,
+        fallbackReason: data.fallbackReason,
+        latencyMs: data.latencyMs,
+        timestamp: data.assistantMessage?.timestamp || new Date().toISOString(),
+        executionDetails: data.executionDetails || [],
+      };
+      setMessages((prev) => [...prev, aiMsg]);
+
+      // Refresh background telemetry without overwriting active chat messages state
+      fetch('/api/subagent/status')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (s) setSubagentStatus(s);
+        })
+        .catch(() => {});
+
+      if (Array.isArray(aiMsg.executionDetails) && aiMsg.executionDetails.length > 0) {
+        fetch('/api/verify?refresh=1')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((v) => {
+            if (v) setVerification(v);
+          })
+          .catch(() => {});
+        fetch('/api/infra')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d) setInfra(d);
+          })
+          .catch(() => {});
+      }
+    } catch (err: unknown) {
+      const errMsg: ChatMessage = {
+        id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        content: `Błąd wykonania: ${err instanceof Error ? err.message : 'Nieznany błąd'}`,
+        provider: 'System Error',
+        modelId: 'none',
+        timestamp: new Date().toISOString(),
+        executionDetails: [],
+      };
+      setMessages((prev) => [...prev, errMsg]);
+    } finally {
+      sendingChatRef.current = false;
+      setSendingChat(false);
+    }
+  };
+
+  const handleClearChat = async () => {
+    setMessages([]);
+    await fetch('/api/chat', { method: 'DELETE' }).catch(() => {});
+  };
+
+  const handleExportMigrationState = async () => {
+    const localSnapshot: Record<string, unknown> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k) localSnapshot[k] = localStorage.getItem(k);
+    }
+    const resp = await fetch('/api/migration/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(localSnapshot),
+    });
+    if (!resp.ok) return;
+    const bundle = await resp.json();
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bastilla-migration-state-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRunGitHubSync = async () => {
+    setSyncingGithub(true);
+    try {
+      const resp = await fetch('/api/github/sync/run', { method: 'POST' });
+      const data = await resp.json().catch(() => null);
+      if (data?.autoSync) setGithubAutoSync(data.autoSync);
+      if (data?.audit) setGithubAudit(data.audit);
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
+  const handleToggleGitHubAutoSync = async (enabled: boolean) => {
+    setSyncingGithub(true);
+    try {
+      const resp = await fetch('/api/github/sync/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (data?.autoSync) setGithubAutoSync(data.autoSync);
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
+  const acceptanceReport: AcceptanceReportItem[] =
+    acceptanceSuite?.report ??
+    (infra && verification
+      ? evaluateAcceptanceMatrix({
+          infra,
+          verification,
+          terminalTested,
+          mcpTested,
+          guiAvailable: Boolean(verification?.graphicsDesktopUrl || novncUrl),
+          githubSynced: Boolean(
+            (githubAudit?.gitInitialized && githubAudit?.remoteConfigured) ||
+              githubAutoSync?.lastStatus === 'SYNCED'
+          ),
+          databaseReady: true,
+          privateAccessUrl: verification?.graphicsDesktopUrl || null,
+        })
+      : []);
+
+  const vesselConnected =
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_MCP' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH_AND_MCP' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_LOCAL_VM';
+
+  return (
+    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
+      {/* Bastilla OS 3-Zone Top Bar */}
+      <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          {/* Zone 1: SYSTEM 2810 wordmark */}
+          <div
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+            role="img"
+            aria-label="SYSTEM 2810 · Bastilla OS"
+          >
+            <span className="grid place-items-center w-9 h-9 border border-cyan-500/50 bg-cyan-500/10 text-cyan-300">
+              <Orbit className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-none">
+              <span className="font-mono text-[9px] font-semibold tracking-[0.24em] text-cyan-400">
+                SYSTEM
+              </span>
+              <span className="font-display text-lg font-bold tracking-[0.08em] text-white">
+                2810
+              </span>
+            </span>
+          </div>
+
+          {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
+          <nav className="hidden xl:flex items-center gap-5" aria-label="Nawigacja główna">
+            {NAV_ITEMS.map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setSection(item.id)}
+                  className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    active
+                      ? 'text-cyan-400 border-cyan-400'
+                      : 'text-slate-300 border-transparent hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: CTAs + Mobile Menu */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-400">
+              <span>{verification?.ACTUAL_MODEL_ID || '...'}</span>
+              {verification && <StatusBadge status={verification.EBON_HAWK_28_CONNECTION_STATUS} />}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadInitialState(true)}
+              disabled={loadingVerification}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-cyan-700/70 bg-cyan-950/30 text-cyan-200 hover:border-cyan-400 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingVerification ? 'animate-spin' : ''}`} />
+              <span>Odśwież stan</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? 'Zamknij menu' : 'Otwórz menu'}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="xl:hidden p-2 border border-slate-800 text-slate-200 hover:text-white cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile / Tablet Navigation Bar */}
+        {mobileMenuOpen && (
+          <nav className="xl:hidden border-t border-slate-800 px-4 py-2.5 flex flex-wrap gap-2 bg-[#0a0e16]">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  section === item.id
+                    ? 'bg-cyan-500 text-slate-950 font-semibold'
+                    : 'text-slate-300 border border-slate-800 bg-[#0d1118]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
+      </header>
+
+      {/* Compact Bastilla OS Status Strip (Honest Real Telemetry) */}
+      <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className={vesselConnected ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+              {vesselConnected
+                ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (DEBIAN 13 SSH/MCP)'
+                : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · EBON_HAWK_28: BRAK POŚWIADCZEŃ`}
+            </span>
+            <span className="hidden sm:inline text-cyan-300">
+              {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
+            </span>
+            <span className="hidden lg:inline text-slate-400">
+              Silnik: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {section !== 'ebon_hawk_28' && (
+              <button
+                type="button"
+                onClick={() => setSection('ebon_hawk_28')}
+                className="px-2 py-0.5 border border-slate-700 bg-[#0b1018] text-slate-200 hover:border-cyan-500 cursor-pointer"
+              >
+                Mostek / Audyt ebon_hawk_28
+              </button>
+            )}
+            {section !== 'verification' && (
+              <button
+                type="button"
+                onClick={() => setSection('verification')}
+                className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-600/80 text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
+              >
+                Panel Weryfikacji
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
+        {section === 'chat' && (
+          <AgentChatPanel
+            messages={messages}
+            verification={verification}
+            subagentStatus={subagentStatus}
+            sending={sendingChat}
+            onSendMessage={(txt) => void handleSendMessage(txt)}
+            onClearHistory={() => void handleClearChat()}
+          />
+        )}
+
+        {section === 'ebon_hawk_28' && (
+          <Alex1AuditPanel
+            audit={audit2809}
+            infra={infra}
+            verification={verification}
+            loading={loadingAudit}
+            onRefreshAudit={() => void loadAudit2809()}
+            onNavigateTab={(tab) => setSection(tab)}
+          />
+        )}
+
+        {section === 'terminal' && (
+          <TerminalWorkspace
+            infra={infra}
+            novncUrl={novncUrl}
+            onTerminalVerified={() => setTerminalTested(true)}
+          />
+        )}
+
+        {section === 'ars360' && (
+          <Ars360Panel
+            report={arsReport}
+            running={runningArs}
+            onRunArs360={() => void handleRunArs360()}
+          />
+        )}
+
+        {section === 'mcp' && (
+          <McpProvisioningPanel
+            artifacts={artifacts}
+            githubAudit={githubAudit}
+            githubAutoSync={githubAutoSync}
+            syncingGithub={syncingGithub}
+            onRunGitHubSync={() => void handleRunGitHubSync()}
+            onToggleGitHubAutoSync={(enabled) => void handleToggleGitHubAutoSync(enabled)}
+            onMcpTested={() => setMcpTested(true)}
+            onExportMigrationState={() => void handleExportMigrationState()}
+          />
+        )}
+
+        {section === 'verification' && (
+          <OverviewPanel
+            verification={verification}
+            infra={infra}
+            acceptanceReport={acceptanceReport}
+            acceptanceSuite={acceptanceSuite}
+            loadingVerification={loadingVerification}
+            runningAcceptance={runningAcceptance}
+            onRefreshVerification={() => void loadInitialState(true)}
+            onRunAcceptanceSuite={() => void handleRunAcceptance()}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
