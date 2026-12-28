@@ -380,6 +380,7 @@ function buildMissionSystemPrompt(mission: GptOssMissionRecord, workspaceName: s
     '- `MCP` (`server/mcpHost.ts`) — serwer protokołu MCP Streamable HTTP z autoryzacją bearer',
     '- `GPT-OSS 20B Subagent` (`server/gptOssSubagent.ts`) — autonomiczny wykonawca misji R/W z rollbackiem',
     '- `Alex_1 Binary Hyperspace` (`server/alex1HyperspaceEngine.ts`) — silnik binarnej hiperprzestrzeni 64-bit, Hamming(7,4)/XOR, vLLM GPU+CPU i klient Debian 13',
+    '- `Archiwum aktualizacji SI (30 dni)` (`docs/SI-UPDATES-2026-12.md`, `docs/SI-UPDATES-2026-12.json`) — pobrany rejestr aktualizacji SI z 13 repozytoriów `u6930438163-code` (w tym `2809`, `Mitek_1 / Lambda_SI_Starship_2809`, `Shadow`, `System_Anastazja_Eira`, `Anastazja_Os`, `System_central`, `Repozytorium_Shadow`, `Project_linux_client`)',
     '',
     'Zasady realizacji misji:',
     '1. Odpowiadaj po polsku (lub w języku dyrektywy), konkretnie i z pełną uczciwością inżynierską.',

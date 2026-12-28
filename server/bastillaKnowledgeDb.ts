@@ -110,6 +110,16 @@ const DEFAULT_SEED_ENTRIES: Array<{
     sourceType: 'system_seed',
     tags: ['quantum-bridge', 'apex-quantum', 'sector-deep-4891'],
   },
+  {
+    id: 'seed-si-updates-2026-12',
+    topic: 'si_updates_last_30_days',
+    category: 'subagent',
+    title: 'Zebrane aktualizacje SI z ostatniego miesiąca (2026-11-28 → 2026-12-28 · 13 repozytoriów)',
+    content:
+      'Zsynchronizowany katalog wszystkich aktualizacji SI z konta GitHub u6930438163-code (docs/SI-UPDATES-2026-12.md oraz docs/SI-UPDATES-2026-12.json): 2809 (ARS-360, NODE0, MCP, Linux diagnostics, Relay, GPT-OSS 20B subagent, Alex_1 + Debian 13), Mitek_1 (Lambda SI: 100 właściwości, Abarkus 156, 63 źródła V69, katalog 001–210, A97–A140, Antysfera), Shadow & System_central (Linux Shadow SI VM, truthful reporting), System_Anastazja_Eira & Anastazja_Os (kanały współdzielone, system binarnoelektryczny), Repozytorium_Shadow, Project_linux_client, AI_Studio_BastillaOS, LISTOPAD, Debian_czysty, xXuniL.',
+    sourceType: 'system_seed',
+    tags: ['si', 'updates', 'lambda-si', 'ars360', 'node0', 'mitek_1', 'alex_1', 'gpt-oss-20b'],
+  },
 ];
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
