@@ -610,6 +610,9 @@ export class BastillaGitHubAutoSync {
         }
       });
       this.fsWatcher.on('error', () => {});
+      if (typeof this.fsWatcher.unref === 'function') {
+        this.fsWatcher.unref();
+      }
     } catch {
       this.fsWatcher = null;
     }
