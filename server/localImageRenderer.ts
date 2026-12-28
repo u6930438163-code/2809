@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
@@ -693,7 +694,11 @@ async function convertPngBufferToFormat(
     };
   }
   const targetArg = format === 'webp' ? 'webp:-' : 'jpeg:-';
-  const child = execFileAsync('/usr/bin/convert', ['png:-', '-strip', '-quality', '88', targetArg], {
+  const imBin =
+    ['/usr/bin/convert', '/usr/bin/magick', '/usr/local/bin/convert', '/usr/local/bin/magick'].find((p) =>
+      fs.existsSync(p)
+    ) ?? 'convert';
+  const child = execFileAsync(imBin, ['png:-', '-strip', '-quality', '88', targetArg], {
     encoding: 'buffer',
     maxBuffer: 12 * 1024 * 1024,
     timeout: 6000,

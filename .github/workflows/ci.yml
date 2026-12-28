@@ -20,4 +20,9 @@ jobs:
           package-manager-cache: false
       - run: npm audit --package-lock-only --audit-level=high
       - run: npm ci --no-audit
+      - name: Ensure ImageMagick for local image renderer tests
+        run: |
+          if ! command -v convert >/dev/null 2>&1 && ! command -v magick >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick
+          fi
       - run: npm run check
