@@ -1,9 +1,7 @@
 import 'dotenv/config';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
@@ -11,11 +9,7 @@ import { runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/bastillaMitek';
 import { loadServerConfig } from './server/config';
-import {
-  bastillaGitHubAutoSync,
-  buildGitAuthEnv,
-  verifyGitHubWebhookSignature,
-} from './server/githubAutoSync';
+import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync';
 import {
   collectInfrastructureProfile,
   listProcesses,
@@ -52,8 +46,6 @@ import { evaluateAcceptanceMatrix, runArs360Evaluation } from './src/lib/ars360'
 
 const PORT = Number(process.env.PORT || 3000);
 
-const execFileAsync = promisify(execFile);
-
 async function bootstrap() {
   const app = express();
 
@@ -86,78 +78,6 @@ async function bootstrap() {
   });
 
   app.use(express.json({ limit: '4mb' }));
-
-  // Temporary localhost-only one-shot push for validated 2809 main repair commit (removed immediately after push)
-  app.post('/api/internal/push-2809-main', async (req, res) => {
-    const remoteAddr = req.socket.remoteAddress || '';
-    if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
-      res.status(403).json({ ok: false, error: 'localhost only' });
-      return;
-    }
-    try {
-      const cfg = loadServerConfig();
-      if (!cfg.githubToken) {
-        res.status(503).json({ ok: false, error: 'GITHUB_TOKEN missing' });
-        return;
-      }
-      const repoDir = '/tmp/repo-2809-main';
-      const remoteUrl = 'https://github.com/u6930438163-code/2809.git';
-      const { stdout: headSubject } = await execFileAsync('git', ['log', '-1', '--pretty=%s'], { cwd: repoDir });
-      if (!headSubject.trim().startsWith('fix(2809):')) {
-        res.status(400).json({ ok: false, error: 'Unexpected HEAD commit subject' });
-        return;
-      }
-      const { stdout: headSha } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repoDir });
-      const env = buildGitAuthEnv(process.env, remoteUrl, cfg.githubToken);
-      const { stdout, stderr } = await execFileAsync(
-        'git',
-        ['push', remoteUrl, 'HEAD:refs/heads/main'],
-        { cwd: repoDir, env, timeout: 60_000 }
-      );
-      res.json({
-        ok: true,
-        headSha: headSha.trim(),
-        subject: headSubject.trim(),
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'push failed';
-      res.status(500).json({ ok: false, error: msg.slice(0, 600) });
-    }
-  });
-
-  // Temporary localhost-only GitHub Actions log reader for CI diagnostics (removed together with push helper)
-  app.get('/api/internal/gh-job-log/:jobId', async (req, res) => {
-    const remoteAddr = req.socket.remoteAddress || '';
-    if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
-      res.status(403).send('localhost only');
-      return;
-    }
-    const jobId = String(req.params.jobId || '').replace(/[^0-9]/g, '');
-    if (!jobId) {
-      res.status(400).send('invalid jobId');
-      return;
-    }
-    const cfg = loadServerConfig();
-    if (!cfg.githubToken) {
-      res.status(503).send('GITHUB_TOKEN missing');
-      return;
-    }
-    const resp = await fetch(
-      `https://api.github.com/repos/u6930438163-code/2809/actions/jobs/${jobId}/logs`,
-      {
-        headers: {
-          Authorization: `Bearer ${cfg.githubToken}`,
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'bastilla-2809-ci-inspector',
-        },
-        redirect: 'follow',
-      }
-    );
-    const text = await resp.text();
-    res.status(resp.status).type('text/plain').send(text);
-  });
 
   const previewRelay = createPreviewRelayAgent(async (question, context) => {
     const prompt = context
