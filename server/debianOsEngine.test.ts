@@ -43,25 +43,29 @@ function makeFakeTunnel(): VpnTunnelPublicState {
   };
 }
 
-test('Debian12OsEngine boots Debian 12.10 (Bookworm) 2809-OS with Autopilot enabled and 10 active systemd units', () => {
+test('Debian13OsEngine boots Debian 13.0 (Trixie) for ship Alex_1 with Autopilot enabled and 13 active systemd units', () => {
   const osEngine = new Debian12OsEngine();
   const s = osEngine.getState();
 
-  assert.equal(s.codename, 'bookworm');
-  assert.equal(s.releaseVersion, '12.10');
-  assert.ok(s.kernelVersion.includes('6.1.129-ship2809'));
+  assert.equal(s.codename, 'trixie');
+  assert.equal(s.releaseVersion, '13.0');
+  assert.equal(s.hostname, 'alex1-debian13');
+  assert.ok(s.kernelVersion.includes('6.12.22-alex1'));
   assert.equal(s.aiIntegrationLevel, 'NATIVE_KERNEL_AND_SYSTEMD');
   assert.equal(s.securityStack.apparmorMode, 'enforce');
   assert.equal(s.securityStack.kernelHardeningScorePct, 100);
   assert.equal(s.pendingSecurityUpdates, 0);
   assert.equal(s.autopilot.enabled, true);
   assert.ok(s.autopilot.cyclesCompleted >= 1);
-  assert.equal(s.services.length, 11);
+  assert.equal(s.services.length, 13);
   assert.ok(!s.services.some((u) => u.unit === 'ship2809-ai-daemon.service'));
   assert.ok(s.services.some((u) => u.unit === 'ars-360-guardian.service' && u.status === 'active'));
   assert.ok(s.services.some((u) => u.unit === 'bastilla-core.service' && u.status === 'active'));
   assert.ok(s.services.some((u) => u.unit === 'bastilla-autopilot.service' && u.status === 'active'));
+  assert.ok(s.services.some((u) => u.unit === 'alex1-hyperspace-bridge.service' && u.status === 'active'));
+  assert.ok(s.services.some((u) => u.unit === 'alex1-debian13-clientd.service' && u.status === 'active'));
   assert.ok(s.services.every((u) => u.status === 'active'));
+  osEngine.stopBackgroundAutopilot();
 });
 
 test('Debian 12 AI Autopilot auto-heals stopped critical systemd services and logs decision', () => {
@@ -79,11 +83,11 @@ test('Debian 12 AI Autopilot auto-heals stopped critical systemd services and lo
   assert.ok(healed.autonomousLog[0]?.decision.includes('vllm-h200-inference.service'));
 });
 
-test('Debian 12 /root shell executes inspection commands and blocks host secret leaks / destructive wipes', () => {
+test('Debian 13 /root shell executes inspection commands and blocks host secret leaks / destructive wipes', () => {
   const osEngine = new Debian12OsEngine();
 
   const uname = osEngine.runShellCommand('uname -a');
-  assert.ok(uname.lastShellOutput.includes('Debian 12.10-2809'));
+  assert.ok(uname.lastShellOutput.includes('Debian 13.0-alex1'));
   assert.equal(uname.lastRootReport?.exitCode, 0);
 
   const nvidia = osEngine.runShellCommand('nvidia-smi');
@@ -157,15 +161,16 @@ test('Debian 12 autopilot controls, APT upgrade, and telemetry attachment work c
   osEngine.stopBackgroundAutopilot();
 
   const comp = collectOnboardComputerTelemetry();
-  assert.equal(comp.vmHypervisor?.debianOs?.releaseVersion, '12.10');
-  assert.equal(comp.vmHypervisor?.debianOs?.codename, 'bookworm');
+  assert.equal(comp.vmHypervisor?.debianOs?.releaseVersion, '13.0');
+  assert.equal(comp.vmHypervisor?.debianOs?.codename, 'trixie');
+  assert.equal(comp.alex1State?.shipName, 'Alex_1');
 });
 
-test('Deterministic chat commands debian 12, autopilot cykl, and /root emit 2809-ui cards and Action Reports', async () => {
+test('Deterministic chat commands debian 13, autopilot cykl, and /root emit 2809-ui cards and Action Reports', async () => {
   const { store, cleanup } = makeTempStore();
   try {
     const res = await processEncryptedShipTurn({
-      text: 'debian 12',
+      text: 'debian 13',
       target: 'ship_2809',
       vpnSeq: 60,
       tunnel: makeFakeTunnel(),
@@ -175,7 +180,8 @@ test('Deterministic chat commands debian 12, autopilot cykl, and /root emit 2809
     assert.equal(res.messagesAppended.length, 2);
     const reply = res.messagesAppended[1];
     assert.ok(reply.content.includes('```2809-ui'));
-    assert.ok(reply.content.includes('Debian 12.10 (Bookworm)'));
+    assert.ok(reply.content.includes('Debian 13.0 (Trixie)'));
+    assert.ok(reply.content.includes('Alex_1'));
     assert.equal(res.computerTelemetry.vmHypervisor?.debianOs?.autopilot.enabled, true);
 
     const beforeCycles = shipDebianOs.getState().autopilot.cyclesCompleted;

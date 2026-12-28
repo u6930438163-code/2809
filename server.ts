@@ -19,6 +19,7 @@ import { bastillaSphericalDaemon } from './server/bastilla-spherical-daemon.ts';
 import { bastillaGitHubAutoSync } from './server/githubAutoSync.ts';
 import { shipCloudflareBridge } from './server/cloudflareBridge.ts';
 import { startGlobalLocalCfHost } from './server/localCfWorkerHost.ts';
+import { shipAlex1Hyperspace } from './server/alex1HyperspaceEngine.ts';
 import { shipDebianOs } from './server/debianOsEngine.ts';
 import { shipVmHypervisor } from './server/vmMigrationEngine.ts';
 import { shipBastillaSubagent } from './server/bastillaSubagent.ts';
@@ -180,6 +181,11 @@ async function startServer() {
   bastillaMitekWorker.start(5_000);
   bastillaSphericalDaemon.start(30_000);
   shipDebianOs.startBackgroundAutopilot(() => broadcastTelemetry());
+  shipAlex1Hyperspace.startAutonomousOperations(
+    30_000,
+    () => broadcastTelemetry(),
+    () => shipDebianOs.getState().services
+  );
   shipGptOssSubagent.setOnChange(() => {
     revision = crypto.randomUUID();
     broadcastTelemetry();
@@ -417,6 +423,8 @@ async function startServer() {
         auditLog: store.getState().vpnAuditLog.slice(0, 40),
         honeypotSelfTestToken: shipDefenseSystem.getSelfTestToken(),
       });
+
+      shipAlex1Hyperspace.touchHeartbeat(shipDebianOs.getState().services);
 
       broadcastTelemetry();
       res.json({
@@ -774,6 +782,52 @@ async function startServer() {
           ...(gptOssMission ? { gptOssMission } : {}),
           ...(gptOssRollbackResult ? { gptOssRollbackResult } : {}),
         };
+      } else if (payload.kind === 'alex1_control') {
+        const services = shipDebianOs.getState().services;
+        if (payload.action === 'connect_client') {
+          shipDebianOs.controlService('alex1-hyperspace-bridge.service', 'start');
+          shipDebianOs.controlService('alex1-debian13-clientd.service', 'start');
+          shipAlex1Hyperspace.connectClient(shipDebianOs.getState().services);
+        } else if (payload.action === 'disconnect_client') {
+          shipAlex1Hyperspace.disconnectClient(services);
+        } else if (payload.action === 'sync_debian13') {
+          shipAlex1Hyperspace.syncDebian13(services);
+        } else if (payload.action === 'hyperspace_jump') {
+          const updated = shipAlex1Hyperspace.hyperspaceJump(payload.sectorId, services);
+          store.addDirective(
+            `Alex_1 (Binarna Hiperprzestrzeń) · Sektor ${updated.currentSector.id} (${updated.currentSector.address64Hex})`
+          );
+        } else if (payload.action === 'toggle_binary_shield') {
+          shipAlex1Hyperspace.toggleBinaryShield(payload.enabled, services);
+        } else if (payload.action === 'set_binary_sector' && payload.sectorId) {
+          shipAlex1Hyperspace.setBinarySector(payload.sectorId, services);
+        } else if (payload.action === 'toggle_autonomy') {
+          const current = shipAlex1Hyperspace.getState(services);
+          shipAlex1Hyperspace.setAutonomyEnabled(
+            typeof payload.enabled === 'boolean' ? payload.enabled : !current.autonomy.enabled,
+            services
+          );
+        } else if (payload.action === 'run_autonomy_cycle') {
+          shipAlex1Hyperspace.runAutonomousCycle('manual_trigger', services);
+        } else if (payload.action === 'set_vllm_mode' && payload.computeMode) {
+          shipAlex1Hyperspace.setVllmComputeMode(payload.computeMode, services);
+        } else if (payload.action === 'set_vllm_quant' && payload.quantization) {
+          shipAlex1Hyperspace.setVllmQuantization(payload.quantization, services);
+        } else if (payload.action === 'claim_command') {
+          const updated = shipAlex1Hyperspace.claimCommand(payload.commander, services);
+          store.addDirective(`Dowództwo Alex_1: ${updated.commandAuthority.commander} (AUTO ON)`);
+        } else if (payload.action === 'sync_si_ai_modules') {
+          shipAlex1Hyperspace.syncSiAiModules(WORKSPACE_ROOT, services);
+        }
+
+        responsePayload = {
+          kind: 'alex1_updated',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+        };
       } else if (payload.kind === 'autonomy_control') {
         // zachowane dla zgodności protokołu; tryb GPT-OSS 20B działa bez fałszywej autonomii
         responsePayload = {
@@ -928,6 +982,7 @@ async function startServer() {
     bastillaSphericalDaemon.stop();
     bastillaGitHubAutoSync.stop();
     shipDebianOs.stopBackgroundAutopilot();
+    shipAlex1Hyperspace.stopAutonomousOperations();
     shipGptOssSubagent.setOnChange(null);
   });
 

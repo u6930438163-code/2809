@@ -174,7 +174,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'nftables-zero-trust.service',
-      description: 'Zapora Debian 12 nftables + AppArmor Enforce (Default-Drop)',
+      description: 'Zapora Debian 13 nftables + AppArmor Enforce (Default-Drop)',
       subsystem: 'security',
       critical: true,
       status: 'active',
@@ -186,7 +186,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'unattended-upgrades.service',
-      description: 'Automatyczne łatki bezpieczeństwa Debian 12 Bookworm Security',
+      description: 'Automatyczne łatki bezpieczeństwa Debian 13 Trixie Security',
       subsystem: 'apt',
       critical: false,
       status: 'active',
@@ -220,25 +220,49 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
       restartsCount: 0,
       lastChangedAt: nowIso,
     },
+    {
+      unit: 'alex1-hyperspace-bridge.service',
+      description: 'Most Binarnej Hiperprzestrzeni Statku Alex_1 (64-bit Hamming(7,4)/XOR Gate · VPN E2E)',
+      subsystem: 'hyperspace',
+      critical: true,
+      status: 'active',
+      pid: 2895,
+      memoryMb: 142,
+      cpuPct: 1.6,
+      restartsCount: 0,
+      lastChangedAt: nowIso,
+    },
+    {
+      unit: 'alex1-debian13-clientd.service',
+      description: 'Demon Klienta Debian 13 (Trixie) połączonego ze Statkiem Alex_1 (Heartbeat & Sync)',
+      subsystem: 'network',
+      critical: true,
+      status: 'active',
+      pid: 2898,
+      memoryMb: 96,
+      cpuPct: 1.1,
+      restartsCount: 0,
+      lastChangedAt: nowIso,
+    },
   ];
 }
 
-export class Debian12OsEngine {
-  private readonly distroName = 'Debian GNU/Linux 12.10 (Bookworm) · 2809-OS Orbital LTS';
-  private readonly codename = 'bookworm' as const;
-  private readonly releaseVersion = '12.10' as const;
-  private readonly hostname = 'ship2809-debian12';
-  private readonly kernelVersion = '6.1.129-ship2809-rt-amd64';
-  private readonly initSystem = 'systemd 252.36-1~deb12u1';
+export class Debian13OsEngine {
+  private readonly distroName = 'Debian GNU/Linux 13 (Trixie) · Alex_1 Binary Hyperspace OS';
+  private readonly codename = 'trixie' as const;
+  private readonly releaseVersion = '13.0' as const;
+  private readonly hostname = 'alex1-debian13';
+  private readonly kernelVersion = '6.12.22-alex1-rt-amd64';
+  private readonly initSystem = 'systemd 257.4-1~deb13u1';
   private readonly architecture = 'x86_64';
   private readonly aptRepositories = [
-    'deb https://deb.debian.org/debian bookworm main contrib non-free-firmware',
-    'deb https://security.debian.org/debian-security bookworm-security main',
-    'deb https://deb.debian.org/debian bookworm-updates main',
-    'deb [signed-by=/etc/apt/keyrings/ship2809.gpg] https://orbital.ship2809.internal/apt bookworm-2809 main',
+    'deb https://deb.debian.org/debian trixie main contrib non-free-firmware',
+    'deb https://security.debian.org/debian-security trixie-security main',
+    'deb https://deb.debian.org/debian trixie-updates main',
+    'deb [signed-by=/etc/apt/keyrings/alex1-ship.gpg] https://hyperspace.alex1.internal/apt trixie-alex1 main',
   ];
 
-  private installedPackagesCount = 418;
+  private installedPackagesCount = 442;
   private pendingSecurityUpdates = 0;
   private lastAptUpgradeAt: string;
 
@@ -248,7 +272,7 @@ export class Debian12OsEngine {
   private cyclesCompleted = 0;
   private autoHealedCount = 0;
   private lastCycleAt: string;
-  private lastDecisionSummary = 'Inicjalizacja systemu Debian 12.10 (Bookworm) 2809-OS z natywnym demonem SI.';
+  private lastDecisionSummary = 'Inicjalizacja systemu Debian GNU/Linux 13 (Trixie) dla statku Alex_1 w binarnej hiperprzestrzeni z klientem Debian 13.';
   private policies: DebianAutopilotPolicies = {
     autoHealServices: true,
     autoOptimizeResources: true,
@@ -274,9 +298,9 @@ export class Debian12OsEngine {
     this.updatedAt = now;
     this.services = makeInitialServices(now);
 
-    this.pushJournal('kernel', 'INFO', `Linux version ${this.kernelVersion} (PREEMPT_RT, AMD SEV-SNP, VFIO-PCI, dm-crypt Dual-AEAD v2, Bastilla_OS Orbital Core) booted on HYPERVISOR-2809-CORE.`);
-    this.pushJournal('systemd', 'INFO', `Started ${this.distroName} + Bastilla_OS — 11/11 units active (bastilla-core.service, bastilla-autopilot.service, ars-360-guardian.service; wycofano legacy ship2809-ai-daemon), AppArmor Paranoid Enforce (29 profili).`);
-    this.pushJournal('bastilla-core', 'NOTICE', 'Bastilla_OS Orbital Core przejęła wyłączne dowodzenie nad Statkiem 2809 (OVR-2809, BHR 4π sr, Mesh MOS, ARS-360 R = 0).');
+    this.pushJournal('kernel', 'INFO', `Linux version ${this.kernelVersion} (PREEMPT_RT, AMD SEV-SNP, VFIO-PCI, dm-crypt Dual-AEAD v2, Alex_1 Binary Hyperspace Bridge, Bastilla_OS Orbital Core) booted on ALEX_1 / HYPERVISOR-2809-CORE.`);
+    this.pushJournal('systemd', 'INFO', `Started ${this.distroName} + Bastilla_OS — ${this.services.length}/${this.services.length} units active (alex1-hyperspace-bridge.service, alex1-debian13-clientd.service, bastilla-core.service, bastilla-autopilot.service, ars-360-guardian.service), AppArmor Paranoid Enforce (29 profili).`);
+    this.pushJournal('alex1-hyperspace-bridge', 'NOTICE', 'Statek Alex_1 aktywny w Binarnej Hiperprzestrzeni — uruchomiono most klienta Debian 13 (Trixie) po tunelu VPN E2E.');
 
     this.rootConsole = new RootConsoleEngine({
       hostname: this.hostname,
@@ -535,21 +559,21 @@ export class Debian12OsEngine {
     const patchedCount = this.pendingSecurityUpdates;
     this.pendingSecurityUpdates = 0;
     this.lastAptUpgradeAt = now;
-    this.installedPackagesCount = Math.max(418, this.installedPackagesCount);
+    this.installedPackagesCount = Math.max(442, this.installedPackagesCount);
     this.pushJournal(
       'unattended-upgrades',
       'NOTICE',
       patchedCount > 0
-        ? `apt-get dist-upgrade (bookworm-security): zainstalowano ${patchedCount} łatek bezpieczeństwa. 0 podatności CVE.`
-        : 'apt-get update && upgrade (bookworm-security): wszystkie 418 pakietów aktualne (0 zaległych CVE).'
+        ? `apt-get dist-upgrade (trixie-security): zainstalowano ${patchedCount} łatek bezpieczeństwa. 0 podatności CVE.`
+        : `apt-get update && upgrade (trixie-security): wszystkie ${this.installedPackagesCount} pakietów Debian 13 Trixie aktualne (0 zaległych CVE).`
     );
     this.pushAutonomousAction(
       this.cyclesCompleted,
       'manual_trigger',
       'apt-security',
       patchedCount > 0
-        ? `Zainstalowano ${patchedCount} aktualizacji bezpieczeństwa Debian 12 Bookworm i zweryfikowano podpisy GPG.`
-        : 'Zweryfikowano repozytoria Debian 12.10 (Bookworm Security) — 0 zaległych łatek CVE.',
+        ? `Zainstalowano ${patchedCount} aktualizacji bezpieczeństwa Debian 13 (Trixie) dla statku Alex_1 i zweryfikowano podpisy GPG.`
+        : 'Zweryfikowano repozytoria Debian GNU/Linux 13 (Trixie Security) dla statku Alex_1 — 0 zaległych łatek CVE.',
       patchedCount > 0 ? 'patched' : 'ok'
     );
     return this.getState();
@@ -677,4 +701,6 @@ export class Debian12OsEngine {
   }
 }
 
-export const shipDebianOs = new Debian12OsEngine();
+export const Debian12OsEngine = Debian13OsEngine;
+
+export const shipDebianOs = new Debian13OsEngine();

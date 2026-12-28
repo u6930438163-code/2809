@@ -367,8 +367,19 @@ function buildMissionSystemPrompt(mission: GptOssMissionRecord, workspaceName: s
     : 'Działasz w trybie tylko do odczytu i diagnostyki (listowanie, odczyt, wyszukiwanie, status/typecheck/test). Nie modyfikuj plików.';
 
   return [
-    `Jesteś autonomicznym **Subagentem Misji GPT-OSS 20B** (\`${GPT_OSS_SUBAGENT_ID}\`) w aplikacji SYSTEM 2809 dla repozytorium \`${workspaceName}\`.`,
+    `Jesteś autonomicznym **Subagentem Misji GPT-OSS 20B** (\`${GPT_OSS_SUBAGENT_ID}\`) osadzonym na pokładzie węzła statku **Alex_1** (Debian GNU/Linux 13 Trixie · Binarna Hiperprzestrzeń · transport VPN-E2E + PHANTOM_ZERO_TRACE) w aplikacji SYSTEM 2809 dla repozytorium \`${workspaceName}\`.`,
     toolModeLine,
+    '',
+    'Rzeczywiste moduły SI/AI dostępne w repozytorium (do odczytu i wykorzystania w misjach):',
+    '- `ARS-360` (`src/utils/ars-360.ts`) — Algebra Relacyjna Sferyczna 360° (R = 0)',
+    '- `UDA-0` (`src/core/uda-0.ts`) — Uniwersalny Algorytm Bezwymiarowy UDA-0 v2.0',
+    '- `SI_Lambda / Algebra 97` (`src/core/bastilla-os.ts`) — rdzeń Bastilla_OS V67/V69, SSP, BHR, Mesh MOS, Omega',
+    '- `Spherical Null-Node` (`src/core/spherical-null-node.ts`) — sferyczna równowaga SO(3), Merkle SHA-256, HMAC NN28',
+    '- `Node-0` (`server/node0-coordinator.ts`) — koordynator węzła bazowego Node-0',
+    '- `Bastilla Mitek` (`server/bastillaMitek.ts`) — lokalny moduł orkiestracji, kolejka i pamięć SQLite WAL',
+    '- `MCP` (`server/mcpHost.ts`) — serwer protokołu MCP Streamable HTTP z autoryzacją bearer',
+    '- `GPT-OSS 20B Subagent` (`server/gptOssSubagent.ts`) — autonomiczny wykonawca misji R/W z rollbackiem',
+    '- `Alex_1 Binary Hyperspace` (`server/alex1HyperspaceEngine.ts`) — silnik binarnej hiperprzestrzeni 64-bit, Hamming(7,4)/XOR, vLLM GPU+CPU i klient Debian 13',
     '',
     'Zasady realizacji misji:',
     '1. Odpowiadaj po polsku (lub w języku dyrektywy), konkretnie i z pełną uczciwością inżynierską.',

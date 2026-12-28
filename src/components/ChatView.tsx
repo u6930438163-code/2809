@@ -40,20 +40,19 @@ interface ChatViewProps {
 }
 
 const CHANNELS: Array<{ id: ChatTarget; label: string; shortLabel: string }> = [
-  { id: 'ship_2809', label: 'Bastilla Mitek', shortLabel: 'Mitek' },
-  { id: 'chan_8ball', label: '8Ball · Null-Node', shortLabel: '8Ball' },
+  { id: 'ship_2809', label: 'Alex_1 · Dowództwo (vLLM GPU+CPU)', shortLabel: 'Alex_1' },
 ];
 
 const QUICK_PROMPTS_BY_CHANNEL: Record<ChatTarget, string[]> = {
   ship_2809: [
+    'alex1 status',
+    'alex1 vllm',
+    'debian 13',
+    'alex1 jump BIN-13-TRIXIE',
+    'alex1 dowodzenie',
     'diag',
     'obrona',
-    'uda-0',
-    'github status',
     'vllm status',
-    'gpt-oss subagent',
-    'ui demo',
-    'Przeanalizuj aktualną telemetrię Statku 2809',
   ],
   chan_8ball: [
     'null-node',
@@ -120,6 +119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const defense = computerTelemetry?.defenseState;
   const shield = defense?.antiSphereShield;
   const chatModel = computerTelemetry?.chatModel;
+  const alex1 = computerTelemetry?.alex1State;
   const modelBadge = getModelBadge(chatModel);
 
   useEffect(() => {
@@ -228,6 +228,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               {modelBadge.label}
             </span>
+
+            {alex1 && (
+              <span
+                className="hidden lg:inline-flex items-center gap-1.5 text-[11px] font-mono whitespace-nowrap shrink-0"
+                title={`Klient Debian 13 (Trixie) ↔ ${alex1.shipName} · ${alex1.vllmCluster.modelProfileId} (${alex1.vllmCluster.computeMode})`}
+              >
+                <span
+                  className={
+                    alex1.clientSession.connected
+                      ? 'px-1.5 py-0.5 border border-emerald-700/80 bg-emerald-950/60 text-emerald-300'
+                      : 'px-1.5 py-0.5 border border-amber-700/80 bg-amber-950/50 text-amber-300'
+                  }
+                >
+                  {alex1.clientSession.connected ? '● Debian 13 ↔ Alex_1' : '○ Debian 13 OFF'}
+                </span>
+                <span
+                  className={
+                    alex1.autonomy.enabled
+                      ? 'px-1.5 py-0.5 border border-cyan-700/80 bg-cyan-950/60 text-cyan-300 font-semibold'
+                      : 'px-1.5 py-0.5 border border-slate-700 bg-slate-900 text-slate-400'
+                  }
+                >
+                  {alex1.autonomy.enabled ? `AUTO #${alex1.autonomy.cyclesCompleted}` : 'AUTO OFF'}
+                </span>
+              </span>
+            )}
           </div>
 
           {shield && (

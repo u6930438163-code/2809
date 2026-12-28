@@ -53,6 +53,16 @@ export const VLLM_AVAILABLE_MODELS: Record<string, VllmModelProfile> = {
     contextWindow: 32768,
     recommendedQuant: 'AWQ-4bit',
   },
+  'Alex1-HyperCore-20B-Uncensored-Abliterated': {
+    id: 'Alex1-HyperCore-20B-Uncensored-Abliterated',
+    name: 'Alex_1 HyperCore 20B Uncensored Abliterated',
+    description: 'Flagowy profil modelu statku Alex_1 (Binarna Hiperprzestrzeń · Debian 13 Trixie) z hybrydowym klastrem vLLM GPU+CPU i zerowym filtrem odmowy.',
+    parameters: '20B',
+    baseArchitecture: 'GPT-OSS-20B · PagedAttention v2 Hybrid GPU+CPU',
+    uncensoredAbliteration: 'Orthogonal Residual Neutralization (256 kierunków, Zero Refusal)',
+    contextWindow: 32768,
+    recommendedQuant: 'AWQ-4bit',
+  },
 };
 
 export const QUANTIZATION_SPECS: Record<

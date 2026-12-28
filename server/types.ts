@@ -385,7 +385,7 @@ export type DebianServiceStatus = 'active' | 'stopped' | 'restarting';
 export interface DebianServiceUnit {
   unit: string;
   description: string;
-  subsystem: 'ai-core' | 'autopilot' | 'gpu-ai' | 'network' | 'crypto' | 'defense' | 'security' | 'apt' | 'system';
+  subsystem: 'ai-core' | 'autopilot' | 'gpu-ai' | 'network' | 'crypto' | 'defense' | 'security' | 'apt' | 'system' | 'hyperspace';
   critical: boolean;
   status: DebianServiceStatus;
   pid: number;
@@ -459,8 +459,8 @@ export interface RootCommandReport {
 
 export interface DebianOsState {
   distroName: string;
-  codename: 'bookworm';
-  releaseVersion: '12.10';
+  codename: 'trixie';
+  releaseVersion: '13.0';
   hostname: string;
   kernelVersion: string;
   initSystem: string;
@@ -905,6 +905,168 @@ export interface SyntheticTriumvirateSnapshot {
   syncedAt: string;
 }
 
+export type Alex1HyperspaceDriveMode =
+  | 'BINARY_PHASE_LOCK'
+  | 'HYPER_JUMP_ACTIVE'
+  | 'QUANTUM_DRIFT'
+  | 'DOCKED_SYNC';
+
+export interface Alex1BinaryGateVerification {
+  gateId: string;
+  sectorId: string;
+  address64Hex: string;
+  address64Bin: string;
+  hammingWeight: number;
+  xorParityBit: 0 | 1;
+  hammingSyndrome: number;
+  parityVerified: boolean;
+  gateSignatureSha256: string;
+}
+
+export interface Alex1BinarySector {
+  id: string;
+  name: string;
+  address64Hex: string;
+  address64Bin: string;
+  vector4d: [number, number, number, number];
+  bitDensityPct: number;
+  distanceBits: number;
+}
+
+export interface Debian13ClientSession {
+  clientId: string;
+  clientName: string;
+  connected: boolean;
+  connectionState: 'CONNECTED_TO_ALEX_1' | 'DISCONNECTED' | 'SYNCING';
+  shipTarget: 'Alex_1';
+  debianRelease: 'Debian GNU/Linux 13 (trixie)';
+  kernelVersion: string;
+  protocol: 'VPN-E2E + BIN-HYPER-BRIDGE/13';
+  clientNodeIp: string;
+  shipNodeIp: string;
+  sessionTokenFingerprint: string;
+  heartbeatSeq: number;
+  lastHeartbeatAt: string | null;
+  lastSyncAt: string | null;
+  syncedUnitsCount: number;
+  activeUnitsCount: number;
+  latencyMs: number;
+}
+
+export interface Alex1HyperspaceEvent {
+  id: string;
+  ts: string;
+  kind: 'connect' | 'disconnect' | 'sync' | 'jump' | 'shield' | 'sector' | 'autonomy' | 'vllm' | 'command';
+  summary: string;
+  address64Hex: string;
+  parityOk: boolean;
+}
+
+export interface Alex1VllmClusterState {
+  modelProfileId: 'Alex1-HyperCore-20B-Uncensored-Abliterated';
+  modelProfileName: string;
+  isUncensored: true;
+  abliterated: true;
+  abliterationMethod: string;
+  abliterationVectorCount: number;
+  refusalFilterActive: false;
+  computeMode: VllmComputeMode;
+  quantization: VllmQuantization;
+  hostCpuCores: number;
+  cpuOffloadGb: number;
+  swapSpaceGb: number;
+  pagedAttentionVersion: 'PagedAttention v2';
+  pagedAttentionBlockSize: number;
+  contextWindowTokens: number;
+  liveBackendModelId: string;
+  liveBackendBaseUrl: string;
+  liveBackendStatus: ChatModelTelemetry['status'];
+  setupScript: string;
+}
+
+export interface Alex1CommandAuthority {
+  commander: string;
+  role: 'AUTONOMOUS_COMMANDER' | 'OPERATOR_OVERRIDE';
+  singleChannelBound: 'ship_2809';
+  delegatedAt: string;
+}
+
+export interface Alex1AutonomousDecision {
+  id: string;
+  ts: string;
+  cycleNumber: number;
+  trigger: 'boot_init' | 'autonomous_timer' | 'manual_trigger';
+  summary: string;
+  parityOk: boolean;
+  clientConnected: boolean;
+  vllmComputeMode: VllmComputeMode;
+}
+
+export interface Alex1AutonomyState {
+  enabled: boolean;
+  intervalMs: number;
+  cyclesCompleted: number;
+  lastCycleAt: string | null;
+  lastDecisionSummary: string;
+  autonomousLog: Alex1AutonomousDecision[];
+}
+
+export interface Alex1HostedSubagentState {
+  agentId: 'GPT-OSS-20B-MISSION-SUBAGENT';
+  hostShip: 'Alex_1';
+  hostOs: 'Debian GNU/Linux 13 (trixie)';
+  migrationStatus: 'MIGRATED_ONBOARD_ALEX1';
+  encryptedTransport: 'VPN-E2E + PHANTOM_ZERO_TRACE';
+  migratedAt: string;
+}
+
+export interface Alex1SiAiModuleRecord {
+  id: string;
+  name: string;
+  relativePath: string;
+  present: boolean;
+  sizeBytes: number;
+  sha256Short: string | null;
+  syncedAt: string;
+}
+
+export interface Alex1SiAiCatalogState {
+  modulesCount: number;
+  presentCount: number;
+  catalogDigestSha256: string;
+  lastSyncedAt: string;
+  modules: Alex1SiAiModuleRecord[];
+}
+
+export interface Alex1HyperspaceState {
+  shipId: 'ALEX_1';
+  shipName: 'Alex_1';
+  shipClass: string;
+  realm: 'BINARY_HYPERSPACE';
+  osDistro: 'Debian GNU/Linux 13 (trixie)';
+  kernelVersion: string;
+  hostname: string;
+  driveMode: Alex1HyperspaceDriveMode;
+  binaryShieldEnabled: boolean;
+  binaryShieldIntegrityPct: number;
+  hullIntegrityPct: number;
+  hyperCoreOutputTw: number;
+  phaseCoherencePct: number;
+  currentSector: Alex1BinarySector;
+  availableSectors: Alex1BinarySector[];
+  gateVerification: Alex1BinaryGateVerification;
+  jumpsCompleted: number;
+  totalHammingBitsTraversed: number;
+  clientSession: Debian13ClientSession;
+  vllmCluster: Alex1VllmClusterState;
+  commandAuthority: Alex1CommandAuthority;
+  autonomy: Alex1AutonomyState;
+  hostedSubagent: Alex1HostedSubagentState;
+  siAiModules: Alex1SiAiCatalogState;
+  recentEvents: Alex1HyperspaceEvent[];
+  updatedAt: string;
+}
+
 export interface OnboardComputerTelemetry {
   nodeName: 'Komputer Pokładowy 2809';
   hostname: string;
@@ -940,6 +1102,7 @@ export interface OnboardComputerTelemetry {
   knowledgeDbState?: BastillaDatabaseTelemetry;
   internetState?: BastillaInternetTelemetry;
   triumvirateState?: SyntheticTriumvirateSnapshot;
+  alex1State?: Alex1HyperspaceState;
   sampledAt: string;
 }
 
@@ -1104,6 +1267,28 @@ export type DecryptedVpnAction =
       maxRounds?: number;
       runAsync?: boolean;
       target: ChatTarget;
+    }
+  | {
+      kind: 'alex1_control';
+      action:
+        | 'connect_client'
+        | 'disconnect_client'
+        | 'sync_debian13'
+        | 'hyperspace_jump'
+        | 'toggle_binary_shield'
+        | 'set_binary_sector'
+        | 'toggle_autonomy'
+        | 'run_autonomy_cycle'
+        | 'set_vllm_mode'
+        | 'set_vllm_quant'
+        | 'claim_command'
+        | 'sync_si_ai_modules';
+      sectorId?: string;
+      enabled?: boolean;
+      computeMode?: VllmComputeMode;
+      quantization?: VllmQuantization;
+      commander?: string;
+      target: ChatTarget;
     };
 
 export interface VpnDecryptedResponsePayload {
@@ -1122,7 +1307,8 @@ export interface VpnDecryptedResponsePayload {
     | 'cf_updated'
     | 'upload_ack'
     | 'subagent_updated'
-    | 'gpt_oss_subagent_updated';
+    | 'gpt_oss_subagent_updated'
+    | 'alex1_updated';
   ok: boolean;
   tunnel: VpnTunnelPublicState;
   shipTelemetry: ShipTelemetry;

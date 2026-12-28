@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Bot, CheckCircle2, Cpu, FileText, Play, RefreshCw, ShieldAlert, ShieldCheck, Square, Terminal } from 'lucide-react';
 import {
   formatTime,
+  type Alex1ControlPayload,
+  type Alex1HyperspaceState,
   type DebianAutopilotPolicies,
   type DebianOsState,
   type RootCommandReport,
@@ -27,9 +29,11 @@ export interface DebianControlPayload {
 
 interface DebianOsPanelProps {
   debianOs?: DebianOsState;
+  alex1State?: Alex1HyperspaceState;
   isConnected: boolean;
   busy: boolean;
   onDebianControl: (payload: DebianControlPayload) => Promise<void>;
+  onAlex1Control?: (payload: Alex1ControlPayload) => Promise<void>;
 }
 
 const SHELL_PRESETS = [
@@ -58,9 +62,11 @@ const INTERVAL_OPTIONS = [15, 30, 60] as const;
 
 export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
   debianOs,
+  alex1State,
   isConnected,
   busy,
   onDebianControl,
+  onAlex1Control,
 }) => {
   const [feedback, setFeedback] = useState('');
   const [commandInput, setCommandInput] = useState('');
@@ -124,14 +130,16 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
           <div className="flex items-center gap-2">
             <Bot className="w-5 h-5 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-100">
-              {debianOs?.distroName || 'Debian GNU/Linux 12.10 (Bookworm) · 2809-OS Orbital LTS'}
+              {debianOs?.distroName || 'Debian GNU/Linux 13 (Trixie) · Alex_1 Binary Hyperspace OS'}
             </h2>
           </div>
           <p className="text-xs text-slate-400">
             Host{' '}
-            <span className="font-mono text-cyan-300">{debianOs?.hostname || 'ship2809-debian12'}</span> · Jądro{' '}
-            <span className="font-mono text-slate-200">{debianOs?.kernelVersion || '6.1.129-ship2809-rt-amd64'}</span>{' '}
-            · Natywna integracja z Bastilla_OS Orbital Core (<code className="font-mono text-cyan-300">bastilla-core.service</code>)
+            <span className="font-mono text-cyan-300">{debianOs?.hostname || 'alex1-debian13'}</span> · Jądro{' '}
+            <span className="font-mono text-slate-200">{debianOs?.kernelVersion || '6.12.22-alex1-rt-amd64'}</span>{' '}
+            · Klient Debian 13 połączony ze statkiem <span className="font-mono text-emerald-300">Alex_1</span> (
+            <code className="font-mono text-cyan-300">alex1-hyperspace-bridge.service</code>,{' '}
+            <code className="font-mono text-cyan-300">alex1-debian13-clientd.service</code>)
           </p>
         </div>
 
@@ -146,21 +154,81 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             ● AUTOPILOT SI: {autopilotEnabled ? 'AKTYWNY' : 'PAUZA'} · Cykl #{debianOs?.autopilot.cyclesCompleted ?? 1}
           </span>
           <span className="px-2.5 py-1 border border-slate-700 bg-[#07090e] text-cyan-300">
-            Debian 12.10 · Bookworm
+            Debian {debianOs?.releaseVersion || '13.0'} · Trixie
           </span>
         </div>
       </div>
+
+      {/* Debian 13 Client <-> Alex_1 Bridge Bar */}
+      {alex1State && (
+        <div className="border border-cyan-800/70 bg-[#070c14] p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs font-mono">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 border font-semibold ${
+                  alex1State.clientSession.connected
+                    ? 'border-emerald-600/80 bg-emerald-950/60 text-emerald-300'
+                    : 'border-amber-700/80 bg-amber-950/50 text-amber-300'
+                }`}
+              >
+                {alex1State.clientSession.connected ? '● KLIENT DEBIAN 13 ↔ ALEX_1 POŁĄCZONY' : '○ KLIENT DEBIAN 13 ROZŁĄCZONY'}
+              </span>
+              <span className="text-cyan-300">
+                Sektor: {alex1State.currentSector.id} ({alex1State.currentSector.address64Hex})
+              </span>
+              <span className="text-slate-400">
+                HB #{alex1State.clientSession.heartbeatSeq} · {alex1State.clientSession.protocol}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              Usługi zsynchronizowane z Alex_1: <span className="text-emerald-300">{alex1State.clientSession.activeUnitsCount}/{alex1State.clientSession.syncedUnitsCount}</span> · Parzystość bramy Hamming(7,4):{' '}
+              <span className={alex1State.gateVerification.parityVerified ? 'text-emerald-300' : 'text-rose-400'}>
+                {alex1State.gateVerification.parityVerified ? `OK (syndrom=${alex1State.gateVerification.hammingSyndrome})` : 'BŁĄD'}
+              </span>
+            </div>
+          </div>
+
+          {onAlex1Control && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!isConnected || busy}
+                onClick={() =>
+                  void onAlex1Control({
+                    action: alex1State.clientSession.connected ? 'disconnect_client' : 'connect_client',
+                  })
+                }
+                className={`px-3 py-1.5 text-[11px] font-semibold border cursor-pointer disabled:opacity-40 ${
+                  alex1State.clientSession.connected
+                    ? 'border-slate-700 bg-[#0b1018] text-slate-200 hover:border-rose-500 hover:text-rose-300'
+                    : 'border-emerald-500 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                }`}
+              >
+                {alex1State.clientSession.connected ? 'Rozłącz klienta z Alex_1' : 'Połącz klienta z Alex_1'}
+              </button>
+              <button
+                type="button"
+                disabled={!isConnected || busy}
+                onClick={() => void onAlex1Control({ action: 'sync_debian13' })}
+                className="px-3 py-1.5 text-[11px] font-semibold border border-cyan-700 text-cyan-200 hover:border-cyan-400 cursor-pointer disabled:opacity-40"
+              >
+                Synchronizuj Debian 13
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 4 KPI cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-mono tabular-nums">
         <div className="border border-slate-800 bg-[#07090e] p-4 space-y-1.5">
           <div className="flex items-center justify-between text-slate-400">
             <span>System i Jądro</span>
-            <span className="text-cyan-400">LTS</span>
+            <span className="text-cyan-400">TRIXIE</span>
           </div>
-          <div className="text-sm font-semibold text-slate-100">Debian 12.10 Bookworm</div>
+          <div className="text-sm font-semibold text-slate-100">Debian 13.0 Trixie</div>
           <div className="text-[11px] text-slate-400">
-            {debianOs?.initSystem || 'systemd 252'} · {debianOs?.architecture || 'x86_64'}
+            {debianOs?.initSystem || 'systemd 257'} · {debianOs?.architecture || 'x86_64'}
           </div>
           <div className="text-[11px] text-emerald-300 truncate" title={debianOs?.rootfsEncryption}>
             RootFS: LUKS2 + Dual-AEAD 512-bit
@@ -191,7 +259,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             </span>
           </div>
           <div className="text-lg font-semibold text-slate-100">
-            {activeCount} / {services.length || 10}{' '}
+            {activeCount} / {services.length || 13}{' '}
             <span className="text-xs text-slate-400 font-normal">active</span>
           </div>
           <div className="text-[11px] text-slate-400">
@@ -211,7 +279,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             <span className="text-xs text-emerald-300 font-normal">zaległych CVE</span>
           </div>
           <div className="text-[11px] text-slate-400">
-            AppArmor Enforce ({debianOs?.securityStack.apparmorProfilesLoaded ?? 24}) · {debianOs?.installedPackagesCount ?? 418} pak.
+            AppArmor Enforce ({debianOs?.securityStack.apparmorProfilesLoaded ?? 29}) · {debianOs?.installedPackagesCount ?? 442} pak.
           </div>
         </div>
       </div>
@@ -221,7 +289,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
           <div className="flex items-center gap-2 font-semibold text-slate-100">
             <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Autonomiczne Działanie Bastilla_OS w Debianie 12</span>
+            <span>Autonomiczne Działanie Bastilla_OS w Debianie 13 (Trixie) · Alex_1</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 font-mono text-[11px]">
@@ -236,7 +304,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                     onClick={() =>
                       void trigger(
                         { action: 'set_cycle_interval', cycleIntervalSec: sec },
-                        `Ustawiono interwał autonomicznej pętli SI w Debianie 12 na ${sec}s.`
+                        `Ustawiono interwał autonomicznej pętli SI w Debianie 13 na ${sec}s.`
                       )
                     }
                     className={`px-2 py-1 border cursor-pointer disabled:opacity-40 ${
@@ -258,8 +326,8 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 void trigger(
                   { action: 'toggle_autopilot', enabled: !autopilotEnabled },
                   autopilotEnabled
-                    ? 'Wstrzymano automatyczną pętlę SI w Debianie 12.'
-                    : 'Włączono automatyczne działanie Bastilla_OS w Debianie 12.'
+                    ? 'Wstrzymano automatyczną pętlę SI w Debianie 13.'
+                    : 'Włączono automatyczne działanie Bastilla_OS w Debianie 13.'
                 )
               }
               className={`px-3 py-1 font-mono text-[11px] font-semibold border cursor-pointer disabled:opacity-40 ${
@@ -308,7 +376,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               onClick={() =>
                 void trigger(
                   { action: 'run_autopilot_cycle' },
-                  'Wykonano natychmiastowy cykl autonomiczny Bastilla_OS w Debianie 12.'
+                  'Wykonano natychmiastowy cykl autonomiczny Bastilla_OS w Debianie 13 (Alex_1).'
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
@@ -322,7 +390,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               onClick={() =>
                 void trigger(
                   { action: 'apt_upgrade' },
-                  'Wykonano apt upgrade (bookworm-security) — 0 zaległych podatności CVE.'
+                  'Wykonano apt upgrade (trixie-security) — 0 zaległych podatności CVE.'
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium border border-cyan-700 text-cyan-200 hover:border-cyan-400 disabled:opacity-40 cursor-pointer"
@@ -431,7 +499,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             <div className="flex items-center gap-2 font-semibold text-slate-100">
               <Terminal className="w-4 h-4 text-cyan-400 shrink-0" />
               <span className="font-mono text-xs">
-                root@{debianOs?.hostname || 'ship2809-debian12'}:{debianOs?.cwd || '/root'}#
+                root@{debianOs?.hostname || 'alex1-debian13'}:{debianOs?.cwd || '/root'}#
               </span>
             </div>
             <div className="flex items-center gap-2 font-mono text-[10px]">
@@ -522,11 +590,11 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 {/* Terminal Output Window */}
                 <div className="border border-slate-800/90 bg-[#04060a] p-3 font-mono text-[11px] leading-relaxed text-emerald-300 overflow-x-auto max-h-[210px] overflow-y-auto">
                   <div className="text-cyan-400 mb-1.5">
-                    root@{debianOs?.hostname || 'ship2809-debian12'}:{activeReport?.cwd || debianOs?.cwd || '/root'}#{' '}
+                    root@{debianOs?.hostname || 'alex1-debian13'}:{activeReport?.cwd || debianOs?.cwd || '/root'}#{' '}
                     {activeReport?.command || debianOs?.lastShellCommand || 'bastilla status'}
                   </div>
                   <pre className="whitespace-pre-wrap break-words text-slate-200">
-                    {activeReport?.stdout || debianOs?.lastShellOutput || 'Oczekiwanie na strumień konsoli Debian 12…'}
+                    {activeReport?.stdout || debianOs?.lastShellOutput || 'Oczekiwanie na strumień konsoli Debian 13…'}
                   </pre>
                 </div>
 
@@ -651,7 +719,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
       <div className="border-t border-slate-800/80 pt-3 space-y-2">
         {feedback && <p className="text-xs font-mono text-emerald-400">{feedback}</p>}
         <div className="text-[11px] font-mono text-slate-400 font-semibold">
-          Dziennik autonomicznych decyzji Bastilla_OS w Debianie 12:
+          Dziennik autonomicznych decyzji Bastilla_OS w Debianie 13 (Trixie · Alex_1):
         </div>
         {debianOs && debianOs.autonomousLog.length > 0 && (
           <div className="space-y-1 text-[11px] font-mono text-slate-400">

@@ -11,6 +11,7 @@ import type { DebianControlPayload } from './components/DebianOsPanel';
 import type { GptOssSubagentControlPayload } from './components/GptOssSubagentPanel';
 import type { NullNodeEvalParams } from './components/NullNodePanel';
 import type {
+  Alex1ControlPayload,
   ChatTarget,
   CloakMode,
   OnboardComputerTelemetry,
@@ -37,7 +38,7 @@ const VpnTunnelView = React.lazy(() =>
 
 const NAV_ITEMS: Array<{ id: WorkspaceView; label: string }> = [
   { id: 'chat', label: 'Mostek i Czat' },
-  { id: 'ship', label: 'Statek 2809' },
+  { id: 'ship', label: 'Statek Alex_1' },
   { id: 'sphere', label: 'Silnik Sferyczny' },
   { id: 'computer', label: 'Komputer Pokładowy' },
   { id: 'vpn', label: 'VPN i Obrona' },
@@ -379,6 +380,22 @@ function InnerApp() {
     }
   }, []);
 
+  const handleAlex1Control = useCallback(async (payload: Alex1ControlPayload) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction('ship_2809', {
+        kind: 'alex1_control',
+        ...payload,
+        target: 'ship_2809',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   const handleGptOssSubagentControl = useCallback(async (payload: GptOssSubagentControlPayload) => {
     setBusy(true);
     try {
@@ -607,6 +624,70 @@ function InnerApp() {
         </header>
       )}
 
+      {/* Compact Debian 13 (Trixie) Client <-> Ship Alex_1 (Binary Hyperspace) Status Strip */}
+      {!hideHeader && computerTelemetry?.alex1State && (
+        <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className={
+                  computerTelemetry.alex1State.clientSession.connected
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-amber-400 font-semibold'
+                }
+              >
+                {computerTelemetry.alex1State.clientSession.connected
+                  ? '● KLIENT DEBIAN 13 (TRIXIE) ↔ STATEK ALEX_1'
+                  : '○ KLIENT DEBIAN 13 ROZŁĄCZONY Z ALEX_1'}
+              </span>
+              <span className="hidden sm:inline text-cyan-300">
+                {computerTelemetry.alex1State.currentSector.id} ({computerTelemetry.alex1State.currentSector.address64Hex})
+              </span>
+              <span className="hidden lg:inline text-slate-400">
+                vLLM: {computerTelemetry.alex1State.vllmCluster.computeMode} ·{' '}
+                {computerTelemetry.alex1State.autonomy.enabled
+                  ? `AUTO #${computerTelemetry.alex1State.autonomy.cyclesCompleted}`
+                  : 'AUTO OFF'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!isConnected || busy}
+                onClick={() =>
+                  void handleAlex1Control({
+                    action: computerTelemetry.alex1State?.clientSession.connected
+                      ? 'disconnect_client'
+                      : 'connect_client',
+                  })
+                }
+                className="px-2 py-0.5 border border-slate-700 bg-[#0b1018] text-slate-200 hover:border-cyan-500 cursor-pointer disabled:opacity-40"
+              >
+                {computerTelemetry.alex1State.clientSession.connected ? 'Rozłącz Alex_1' : 'Połącz Alex_1'}
+              </button>
+              <button
+                type="button"
+                disabled={!isConnected || busy}
+                onClick={() => void handleAlex1Control({ action: 'sync_debian13' })}
+                className="hidden sm:inline-block px-2 py-0.5 border border-cyan-800 text-cyan-300 hover:border-cyan-400 cursor-pointer disabled:opacity-40"
+              >
+                Sync Debian 13
+              </button>
+              {view !== 'ship' && (
+                <button
+                  type="button"
+                  onClick={() => setView('ship')}
+                  className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-600/80 text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
+                >
+                  Mostek Alex_1
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <main
         className={
           isChatView
@@ -642,9 +723,11 @@ function InnerApp() {
           ) : view === 'ship' ? (
             <ShipTelemetryView
               shipTelemetry={shipTelemetry}
+              alex1State={computerTelemetry?.alex1State}
               tunnel={tunnel}
               busy={busy}
               onExecuteShipCommand={(cmd) => handleRunCommandOnTarget('ship_2809', cmd)}
+              onAlex1Control={handleAlex1Control}
             />
           ) : view === 'sphere' ? (
             <SphericalEngineView
@@ -663,6 +746,7 @@ function InnerApp() {
               busy={busy}
               onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
               onDebianControl={handleDebianControl}
+              onAlex1Control={handleAlex1Control}
               onGptOssSubagentControl={handleGptOssSubagentControl}
             />
           ) : (

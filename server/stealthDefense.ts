@@ -243,6 +243,33 @@ export function maskPublicComputerTelemetry(
           },
         }
       : {}),
+    ...(comp.alex1State
+      ? {
+          alex1State: {
+            ...comp.alex1State,
+            hostname: 'masked-alex1-node',
+            clientSession: {
+              ...comp.alex1State.clientSession,
+              clientNodeIp: 'masked',
+              shipNodeIp: 'masked',
+              sessionTokenFingerprint: 'masked',
+            },
+            vllmCluster: {
+              ...comp.alex1State.vllmCluster,
+              liveBackendBaseUrl: 'masked',
+            },
+            autonomy: {
+              ...comp.alex1State.autonomy,
+              autonomousLog: [],
+            },
+            siAiModules: {
+              ...comp.alex1State.siAiModules,
+              modules: [],
+            },
+            recentEvents: [],
+          },
+        }
+      : {}),
   };
 }
 

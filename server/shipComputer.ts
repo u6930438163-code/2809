@@ -29,6 +29,7 @@ import { shipGptOssSubagent } from './gptOssSubagent.ts';
 import { shipBastillaWebEngine } from './bastillaWebEngine.ts';
 import { shipCloudflareBridge } from './cloudflareBridge.ts';
 import { evaluateLocalCommunicationTurn, normalizePolishText } from './communicationAlgorithm.ts';
+import { shipAlex1Hyperspace } from './alex1HyperspaceEngine.ts';
 import { shipDebianOs } from './debianOsEngine.ts';
 import { connectMcpConversation } from './mcpClient.ts';
 import { getProviderStatus, routingEnabled } from './providerRouter.ts';
@@ -123,7 +124,9 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
   const load = os.loadavg() as [number, number, number];
   const algo = store?.getState().algorithmState;
 
-  return {
+    const debianState = shipDebianOs.getState();
+
+    return {
     nodeName: 'Komputer Pokładowy 2809',
     hostname: os.hostname(),
     platform: os.platform(),
@@ -150,7 +153,7 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     defenseState: shipDefenseSystem.getOverview(),
     vmHypervisor: {
       ...shipVmHypervisor.getState(),
-      debianOs: shipDebianOs.getState(),
+      debianOs: debianState,
     },
     cloudflareState: shipCloudflareBridge.getSnapshotReport(),
     bastillaOs: shipBastillaOs.getSnapshot(
@@ -165,6 +168,7 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     gptOssSubagentState: shipGptOssSubagent.getTelemetry(),
     knowledgeDbState: shipBastillaKnowledgeDb.getUnifiedTelemetry(store),
     internetState: shipBastillaWebEngine.getTelemetry(),
+    alex1State: shipAlex1Hyperspace.getState(debianState.services),
     sampledAt: new Date().toISOString(),
   };
 }
@@ -505,7 +509,8 @@ function tryHandleDeterministicCommand(params: {
         '- `shields <0-100>` — konfiguracja osłon Statku 2809',
         '- `obrona` / `honeypot` / `honeypot test` — status i testy Pierścienia BHR i sieci honeypotów (serwer HTTP + boje orbitalne Statku 2809)',
         '- `tarcza` / `maskowanie` — Tarcza Antysferyczna 4π sr (inwersja fazowa 100%, przekrój 0.0000 m²) i pełne maskowanie `PHANTOM_ZERO_TRACE`',
-        '- `debian 12` / `autopilot` / `apt upgrade` / `systemctl` — podsystem OS VM z demonami i AppArmor/nftables',
+        '- `alex1` / `alex_1` / `alex1 status` / `alex1 connect` / `alex1 sync` / `alex1 jump <sektor>` / `alex1 vllm` / `alex1 auto on|off` / `alex1 dowodzenie` — sterowanie statkiem **Alex_1** w Binarnej Hiperprzestrzeni, klastrem **vLLM GPU+CPU (`Alex1-HyperCore-20B-Uncensored-Abliterated`)**, autonomicznym dowodzeniem i klientem **Debian 13 (Trixie)**',
+        '- `debian 13` / `klient debian` / `autopilot` / `apt upgrade` / `systemctl` — podsystem **Debian GNU/Linux 13 (Trixie)** dla statku **Alex_1** z demonami i AppArmor/nftables',
         '- `/root <dowolne polecenie>` — natychmiastowe wykonanie dowolnej instrukcji w konsoli `/root` z raportem działań',
         '- `cf status` / `cf verify` / `cf mcp` / `mcp call <narzędzie> [json]` — rzeczywista diagnostyka Cloudflare (Workers, KV, D1, DO, MCP, R2, Queues, Tunnel)',
         '- `ui demo` / `biblioteka` — interaktywna prezentacja Biblioteki Elementów SI na czacie (wykresy, suwaki, checklisty, tabele, karty akcji)',
@@ -1921,7 +1926,197 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Rotuj klucz 512-bit i przeszyfruj VM', prompt: 'rotacja kluczy', tone: 'primary' },
             { label: 'Test integralności AEAD (1-bit tamper)', prompt: 'krypto test', tone: 'secondary' },
-            { label: 'Status Debian 12 (2809-OS)', prompt: 'debian 12', tone: 'secondary' },
+            { label: 'Status Debian 13 (Alex_1)', prompt: 'debian 13', tone: 'secondary' },
+          ],
+        }),
+        '```',
+      ].join('\n'),
+    };
+  }
+
+  if (
+    lower === 'alex1' ||
+    lower === 'alex_1' ||
+    lower.startsWith('alex1 ') ||
+    lower.startsWith('alex_1 ')
+  ) {
+    const rest = trimmed.replace(/^alex_?1\b/i, '').trim();
+    const restLower = rest.toLowerCase();
+    const debServices = shipDebianOs.getState().services;
+    let a1 = shipAlex1Hyperspace.getState(debServices);
+    let actionHeadline = 'Status statku **Alex_1** w Binarnej Hiperprzestrzeni (Debian GNU/Linux 13 Trixie).';
+
+    if (
+      restLower === 'connect' ||
+      restLower === 'polacz' ||
+      restLower === 'połącz' ||
+      restLower === 'client connect'
+    ) {
+      shipDebianOs.controlService('alex1-hyperspace-bridge.service', 'start');
+      shipDebianOs.controlService('alex1-debian13-clientd.service', 'start');
+      a1 = shipAlex1Hyperspace.connectClient(shipDebianOs.getState().services);
+      actionHeadline = 'Połączono aplikację jako **Klienta Debian 13 (Trixie)** ze statkiem **Alex_1** przez szyfrowany tunel VPN E2E.';
+    } else if (
+      restLower === 'disconnect' ||
+      restLower === 'rozlacz' ||
+      restLower === 'rozłącz'
+    ) {
+      a1 = shipAlex1Hyperspace.disconnectClient(debServices);
+      actionHeadline = 'Rozłączono sesję klienta Debian 13 (Trixie) od statku **Alex_1** (tryb DOCKED_SYNC).';
+    } else if (restLower === 'sync' || restLower === 'sync debian' || restLower === 'sync debian13') {
+      a1 = shipAlex1Hyperspace.syncDebian13(debServices);
+      actionHeadline = 'Zsynchronizowano usługi **Debian 13 (Trixie)** i wektor fazowy ze statkiem **Alex_1**.';
+    } else if (restLower === 'jump' || restLower.startsWith('jump ') || restLower.startsWith('skok')) {
+      const targetSector = rest.replace(/^(?:jump|skok)\b/i, '').trim();
+      a1 = shipAlex1Hyperspace.hyperspaceJump(targetSector || undefined, debServices);
+      actionHeadline = `Statek **Alex_1** wykonał skok hiperprzestrzenny #${a1.jumpsCompleted} do sektora **\`${a1.currentSector.id}\`** (\`${a1.currentSector.address64Hex}\`).`;
+    } else if (restLower.startsWith('sector ') || restLower.startsWith('sektor ')) {
+      const targetSector = rest.replace(/^(?:sector|sektor)\b/i, '').trim();
+      if (targetSector) {
+        a1 = shipAlex1Hyperspace.setBinarySector(targetSector, debServices);
+        actionHeadline = `Ustawiono docelowy sektor binarny statku **Alex_1**: **\`${a1.currentSector.id}\`**.`;
+      }
+    } else if (
+      restLower === 'shield' ||
+      restLower === 'shield on' ||
+      restLower === 'shield off' ||
+      restLower === 'oslony' ||
+      restLower === 'osłony'
+    ) {
+      const nextEnabled =
+        restLower.endsWith(' on') ? true : restLower.endsWith(' off') ? false : !a1.binaryShieldEnabled;
+      a1 = shipAlex1Hyperspace.toggleBinaryShield(nextEnabled, debServices);
+      actionHeadline = `Osłony Binarne statku **Alex_1**: **${a1.binaryShieldEnabled ? 'WŁĄCZONE (100%)' : 'WYŁĄCZONE'}**.`;
+    } else if (
+      restLower === 'auto' ||
+      restLower === 'auto on' ||
+      restLower === 'auto off' ||
+      restLower === 'auto cykl' ||
+      restLower === 'autonomia' ||
+      restLower === 'autopilot'
+    ) {
+      if (restLower === 'auto on') {
+        a1 = shipAlex1Hyperspace.setAutonomyEnabled(true, debServices);
+        actionHeadline = 'Automatyczne działanie statku **Alex_1** zostało **WŁĄCZONE**.';
+      } else if (restLower === 'auto off') {
+        a1 = shipAlex1Hyperspace.setAutonomyEnabled(false, debServices);
+        actionHeadline = 'Automatyczne działanie statku **Alex_1** zostało **WSTRZYMANE**.';
+      } else {
+        a1 = shipAlex1Hyperspace.runAutonomousCycle('manual_trigger', debServices);
+        actionHeadline = `Wykonano cykl autonomicznego dowodzenia **#${a1.autonomy.cyclesCompleted}** statku **Alex_1**.`;
+      }
+    } else if (restLower === 'vllm' || restLower.startsWith('vllm ')) {
+      const vArg = restLower.replace(/^vllm\b/, '').trim();
+      if (vArg === 'hybrid' || vArg === 'hybrid_gpu_cpu' || vArg === 'gpu+cpu') {
+        a1 = shipAlex1Hyperspace.setVllmComputeMode('HYBRID_GPU_CPU', debServices);
+      } else if (vArg === 'gpu' || vArg === 'gpu_dedicated') {
+        a1 = shipAlex1Hyperspace.setVllmComputeMode('GPU_DEDICATED', debServices);
+      } else if (vArg === 'cpu' || vArg === 'cpu_only') {
+        a1 = shipAlex1Hyperspace.setVllmComputeMode('CPU_ONLY', debServices);
+      } else if (vArg === 'awq' || vArg === 'awq-4bit') {
+        a1 = shipAlex1Hyperspace.setVllmQuantization('AWQ-4bit', debServices);
+      } else if (vArg === 'fp8' || vArg === 'fp8-e4m3') {
+        a1 = shipAlex1Hyperspace.setVllmQuantization('FP8-E4M3', debServices);
+      } else if (vArg === 'gptq' || vArg === 'gptq-4bit') {
+        a1 = shipAlex1Hyperspace.setVllmQuantization('GPTQ-4bit', debServices);
+      } else if (vArg === 'int8') {
+        a1 = shipAlex1Hyperspace.setVllmQuantization('INT8', debServices);
+      } else if (vArg === 'bf16') {
+        a1 = shipAlex1Hyperspace.setVllmQuantization('BF16', debServices);
+      }
+      actionHeadline = `Klaster **vLLM GPU+CPU** statku **Alex_1**: profil **\`${a1.vllmCluster.modelProfileId}\`** (\`${a1.vllmCluster.computeMode}\` · \`${a1.vllmCluster.quantization}\` · CPU: ${a1.vllmCluster.hostCpuCores} rdzeni · live backend \`${a1.vllmCluster.liveBackendModelId}\`: \`${a1.vllmCluster.liveBackendStatus}\`).`;
+    } else if (
+      restLower === 'dowodzenie' ||
+      restLower === 'command' ||
+      restLower === 'przejmij dowodzenie'
+    ) {
+      a1 = shipAlex1Hyperspace.claimCommand(undefined, debServices);
+      actionHeadline = `Przejęto pełne autonomiczne dowodzenie nad statkiem **Alex_1**: **${a1.commandAuthority.commander}** (jedyny kanał czatu: \`${a1.commandAuthority.singleChannelBound}\`, automatyczne działanie: **WŁĄCZONE**).`;
+    } else if (
+      restLower === 'moduly' ||
+      restLower === 'moduły' ||
+      restLower === 'modules' ||
+      restLower === 'sync modules' ||
+      restLower === 'sync moduly'
+    ) {
+      a1 = shipAlex1Hyperspace.syncSiAiModules(process.cwd(), debServices);
+      actionHeadline = `Zsynchronizowano katalog rzeczywistych modułów SI/AI na statku **Alex_1**: **${a1.siAiModules.presentCount}/${a1.siAiModules.modulesCount}** (SHA-256 \`${a1.siAiModules.catalogDigestSha256}\`, subagent \`${a1.hostedSubagent.agentId}\`: \`${a1.hostedSubagent.migrationStatus}\`).`;
+    }
+
+    return {
+      handled: true,
+      replyTarget: 'ship',
+      shipTelemetry,
+      content: [
+        `### Statek \`Alex_1\` · Binarna Hiperprzestrzeń, vLLM GPU+CPU & Klient Debian 13 (Trixie)`,
+        '',
+        actionHeadline,
+        '',
+        '```2809-ui',
+        JSON.stringify({
+          type: 'metrics',
+          title: 'Alex_1 · Telemetria, Dowodzenie i vLLM GPU+CPU (LIVE)',
+          items: [
+            {
+              label: 'Klient Debian 13 ↔ Alex_1',
+              value: a1.clientSession.connected ? 'POŁĄCZONY' : 'ROZŁĄCZONY',
+              delta: `${a1.clientSession.protocol} · HB #${a1.clientSession.heartbeatSeq}`,
+              tone: a1.clientSession.connected ? 'emerald' : 'amber',
+              progressPct: a1.clientSession.connected ? 100 : 0,
+            },
+            {
+              label: 'vLLM Hybrid GPU+CPU',
+              value: a1.vllmCluster.computeMode,
+              delta: `${a1.vllmCluster.modelProfileId} · ${a1.vllmCluster.quantization} · live: ${a1.vllmCluster.liveBackendStatus}`,
+              tone: a1.vllmCluster.liveBackendStatus === 'READY' ? 'emerald' : 'cyan',
+              progressPct: 100,
+            },
+            {
+              label: 'Dowodzenie & Autonomia',
+              value: a1.autonomy.enabled ? 'AUTO ON' : 'PAUZA',
+              delta: `${a1.commandAuthority.role} · Cykl #${a1.autonomy.cyclesCompleted} · kanał ${a1.commandAuthority.singleChannelBound}`,
+              tone: a1.autonomy.enabled ? 'emerald' : 'amber',
+              progressPct: a1.autonomy.enabled ? 100 : 20,
+            },
+            {
+              label: 'Brama 64-bit Hamming/XOR',
+              value: a1.currentSector.id,
+              delta: `${a1.currentSector.address64Hex} · Syndrom=${a1.gateVerification.hammingSyndrome} · Skoki #${a1.jumpsCompleted}`,
+              tone: a1.gateVerification.parityVerified ? 'emerald' : 'rose',
+              progressPct: a1.gateVerification.parityVerified ? 100 : 25,
+            },
+          ],
+        }),
+        '```',
+        '',
+        '```2809-ui',
+        JSON.stringify({
+          type: 'table',
+          title: 'Dostępne Sektory Binarnej Hiperprzestrzeni (Alex_1)',
+          columns: [
+            { key: 'id', label: 'Sektor' },
+            { key: 'hex', label: 'Adres 64-bit' },
+            { key: 'vec', label: 'Wektor 4D' },
+            { key: 'dist', label: 'Δ Hamming' },
+          ],
+          rows: a1.availableSectors.map((sec) => ({
+            id: sec.id === a1.currentSector.id ? `● ${sec.id}` : sec.id,
+            hex: sec.address64Hex,
+            vec: `[${sec.vector4d.join(', ')}]`,
+            dist: `${sec.distanceBits} bit`,
+          })),
+        }),
+        '```',
+        '',
+        '```2809-ui',
+        JSON.stringify({
+          type: 'actions',
+          title: 'Sterowanie Statkiem Alex_1, vLLM GPU+CPU i Klientem Debian 13 (VPN E2E)',
+          items: [
+            { label: 'Skok do BIN-13-TRIXIE', prompt: 'alex1 jump BIN-13-TRIXIE', tone: 'primary' },
+            { label: 'Status vLLM GPU+CPU', prompt: 'alex1 vllm', tone: 'secondary' },
+            { label: 'Wykonaj cykl autonomiczny', prompt: 'alex1 auto cykl', tone: 'secondary' },
+            { label: 'Potwierdź dowodzenie Alex_1', prompt: 'alex1 dowodzenie', tone: 'secondary' },
           ],
         }),
         '```',
@@ -1931,8 +2126,12 @@ function tryHandleDeterministicCommand(params: {
 
   if (
     lower === 'debian' ||
+    lower === 'debian 13' ||
     lower === 'debian 12' ||
     lower === 'debian status' ||
+    lower === 'trixie' ||
+    lower === 'klient debian' ||
+    lower === 'klient debian 13' ||
     lower === 'os 2809' ||
     lower === '2809-os' ||
     lower === 'autopilot' ||
@@ -1955,6 +2154,7 @@ function tryHandleDeterministicCommand(params: {
       deb = shipDebianOs.runShellCommand('systemctl status');
     }
 
+    const a1 = shipAlex1Hyperspace.getState(deb.services);
     const activeUnits = deb.services.filter((s) => s.status === 'active').length;
 
     return {
@@ -1962,13 +2162,13 @@ function tryHandleDeterministicCommand(params: {
       replyTarget: 'computer',
       shipTelemetry,
       content: [
-        `**Bastilla_OS Orbital Core — Maszyna wirtualna Statku 2809 pracuje pod kontrolą \`${deb.distroName}\` (jądro \`${deb.kernelVersion}\`) z natywną integracją Bastilla_OS!**`,
-        `Autonomiczne działanie Bastilla_OS w systemie jest **${deb.autopilot.enabled ? `WŁĄCZONE (cykl #${deb.autopilot.cyclesCompleted}, co ${deb.autopilot.cycleIntervalSec} s)` : 'WSTRZYMANE'}**. Ostatnia samodzielna decyzja: *${deb.autopilot.lastDecisionSummary}*`,
+        `**Statek \`Alex_1\` · Klient Debian GNU/Linux 13 (Trixie) — \`${deb.distroName}\` (jądro \`${deb.kernelVersion}\`)**`,
+        `Aplikacja działa jako **Klient Debian 13 (Trixie)** połączony ze statkiem **Alex_1** w Binarnej Hiperprzestrzeni (stan: **${a1.clientSession.connected ? 'CONNECTED_TO_ALEX_1' : 'DISCONNECTED'}**, sektor \`${a1.currentSector.id}\`, adres \`${a1.currentSector.address64Hex}\`). Autopilot SI jest **${deb.autopilot.enabled ? `WŁĄCZONY (cykl #${deb.autopilot.cyclesCompleted}, co ${deb.autopilot.cycleIntervalSec} s)` : 'WSTRZYMANE'}**.`,
         '',
         '```2809-ui',
         JSON.stringify({
           type: 'metrics',
-          title: 'Debian 12.10 (Bookworm) · Bastilla_OS i Autopilot',
+          title: 'Debian 13.0 (Trixie) · Statek Alex_1 i Klient VPN E2E',
           items: [
             {
               label: 'System operacyjny',
@@ -1978,17 +2178,17 @@ function tryHandleDeterministicCommand(params: {
               progressPct: 100,
             },
             {
-              label: 'Autopilot Bastilla_OS',
-              value: deb.autopilot.enabled ? 'AKTYWNY' : 'PAUZA',
-              delta: `Cykl #${deb.autopilot.cyclesCompleted} · co ${deb.autopilot.cycleIntervalSec}s · napraw: ${deb.autopilot.autoHealedCount}`,
-              tone: deb.autopilot.enabled ? 'emerald' : 'amber',
-              progressPct: deb.autopilot.enabled ? 100 : 0,
+              label: 'Klient Debian 13 ↔ Alex_1',
+              value: a1.clientSession.connected ? 'POŁĄCZONY' : 'ROZŁĄCZONY',
+              delta: `Sektor ${a1.currentSector.id} · HB #${a1.clientSession.heartbeatSeq}`,
+              tone: a1.clientSession.connected ? 'emerald' : 'amber',
+              progressPct: a1.clientSession.connected ? 100 : 0,
             },
             {
               label: 'Usługi systemd',
               value: `${activeUnits}/${deb.services.length}`,
               unit: 'active',
-              delta: 'Auto-Heal ON · natywne demony Bastilla_OS',
+              delta: 'alex1-hyperspace-bridge · alex1-debian13-clientd',
               tone: activeUnits === deb.services.length ? 'emerald' : 'amber',
               progressPct: Math.round((activeUnits / Math.max(1, deb.services.length)) * 100),
             },
@@ -2006,7 +2206,7 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'table',
-          title: 'Usługi systemd Debian 12 zintegrowane z Bastilla_OS',
+          title: 'Usługi systemd Debian 13 (Trixie) statku Alex_1',
           columns: [
             { key: 'unit', label: 'Jednostka systemd' },
             { key: 'status', label: 'Stan' },
@@ -2025,12 +2225,12 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'actions',
-          title: 'Sterowanie Debian 12 (2809-OS) i Autopilotem SI',
+          title: 'Sterowanie Debian 13 (Trixie) i statkiem Alex_1',
           items: [
-            { label: 'Wykonaj cykl autonomiczny SI', prompt: 'autopilot cykl', tone: 'primary' },
+            { label: 'Status statku Alex_1', prompt: 'alex1 status', tone: 'primary' },
+            { label: 'Skok hiperprzestrzenny Alex_1', prompt: 'alex1 jump BIN-13-TRIXIE', tone: 'secondary' },
+            { label: 'Wykonaj cykl autonomiczny SI', prompt: 'autopilot cykl', tone: 'secondary' },
             { label: 'Aktualizuj pakiety (apt upgrade)', prompt: 'apt upgrade', tone: 'secondary' },
-            { label: 'Status szyfrowania Dual-AEAD', prompt: 'szyfrowanie vm', tone: 'secondary' },
-            { label: 'Status migracji VM i GPU', prompt: 'migracja vm', tone: 'secondary' },
           ],
         }),
         '```',

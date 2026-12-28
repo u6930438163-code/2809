@@ -4,6 +4,7 @@ import {
   formatBytes,
   formatTime,
   formatUptime,
+  type Alex1ControlPayload,
   type ChatModelTelemetry,
   type OnboardComputerTelemetry,
   type VpnTunnelPublicState,
@@ -20,6 +21,7 @@ interface OnboardComputerViewProps {
   busy: boolean;
   onRunComputerCommand: (command: string) => Promise<void>;
   onDebianControl: (payload: DebianControlPayload) => Promise<void>;
+  onAlex1Control: (payload: Alex1ControlPayload) => Promise<void>;
   onGptOssSubagentControl: (payload: GptOssSubagentControlPayload) => Promise<{
     gptOssMission?: import('../types').GptOssMissionRecord;
     gptOssRollbackResult?: { ok: boolean; changeId: string; path?: string; action?: 'restored' | 'deleted'; error?: string };
@@ -68,12 +70,14 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
   busy,
   onRunComputerCommand,
   onDebianControl,
+  onAlex1Control,
   onGptOssSubagentControl,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [actionStatus, setActionStatus] = useState('');
   const isConnected = tunnel?.status === 'connected';
   const chatModel = computerTelemetry?.chatModel;
+  const alex1 = computerTelemetry?.alex1State;
   const statusMeta = CHAT_STATUS_META[chatModel?.status ?? 'UNVERIFIED'];
 
   const triggerCommand = async (cmd: string, label: string) => {
@@ -323,9 +327,10 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
           <div className="flex items-center gap-1.5">
             <Terminal className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>
-              Komendy CLI / czatu: <code className="text-slate-200">vllm status</code>,{' '}
-              <code className="text-slate-200">diag</code>, <code className="text-slate-200">github status</code>,{' '}
-              <code className="text-slate-200">npm run model:smoke</code>
+              Klaster Alex_1 vLLM:{' '}
+              <code className="text-emerald-300">{alex1?.vllmCluster.modelProfileId || 'Alex1-HyperCore-20B-Uncensored-Abliterated'}</code>{' '}
+              ({alex1?.vllmCluster.computeMode || 'HYBRID_GPU_CPU'} · {alex1?.vllmCluster.quantization || 'AWQ-4bit'}) ·{' '}
+              <code className="text-slate-200">npm run alex1:vllm</code>
             </span>
           </div>
           <span className="text-cyan-300">Tylko localhost ({chatModel?.baseUrl || 'http://127.0.0.1:8100'}/v1) · Tunel VPN E2E</span>
@@ -340,12 +345,14 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
         onControl={onGptOssSubagentControl}
       />
 
-      {/* Debian 12 Orbital LTS & Bastilla_OS Root Console */}
+      {/* Debian 13 (Trixie) Alex_1 OS & Bastilla_OS Root Console */}
       <DebianOsPanel
         debianOs={computerTelemetry?.vmHypervisor?.debianOs}
+        alex1State={alex1}
         isConnected={isConnected}
         busy={busy}
         onDebianControl={onDebianControl}
+        onAlex1Control={onAlex1Control}
       />
     </div>
   );

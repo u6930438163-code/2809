@@ -291,8 +291,8 @@ export class RootConsoleEngine {
     this.writeVfsFile(
       '/root/README_2809.md',
       [
-        '# Statek Kosmiczny 2809 — Konsola /root Subagenta SI 2809',
-        'Host: ship2809-debian12 (Debian 12.10 Bookworm · 2809-OS Orbital LTS)',
+        '# Statek Alex_1 (Binarna Hiperprzestrzeń) — Konsola /root Debian 13 (Trixie)',
+        `Host: ${this.ctx.hostname} (${this.ctx.distroName})`,
         'Wszystkie polecenia wpisane w /root przetwarzają się natychmiast w odizolowanym środowisku VM',
         'i generują dedykowany raport działań Subagenta SI 2809 oraz log w /root/reports/.',
         '',
@@ -339,10 +339,12 @@ export class RootConsoleEngine {
       [
         `PRETTY_NAME="${this.ctx.distroName}"`,
         'NAME="Debian GNU/Linux"',
-        'VERSION_ID="12"',
-        'VERSION="12.10 (bookworm)"',
-        'VERSION_CODENAME=bookworm',
+        'VERSION_ID="13"',
+        'VERSION="13.0 (trixie)"',
+        'VERSION_CODENAME=trixie',
         'ID=debian',
+        'SHIP_NAME="Alex_1"',
+        'SHIP_REALM="BINARY_HYPERSPACE"',
         'SHIP2809_INTEGRATION="NATIVE_KERNEL_AND_SYSTEMD"',
       ].join('\n'),
       '0644'
@@ -350,9 +352,9 @@ export class RootConsoleEngine {
     this.writeVfsFile(
       '/etc/apt/sources.list',
       [
-        'deb https://deb.debian.org/debian bookworm main contrib non-free-firmware',
-        'deb https://security.debian.org/debian-security bookworm-security main',
-        'deb https://deb.debian.org/debian bookworm-updates main',
+        'deb https://deb.debian.org/debian trixie main contrib non-free-firmware',
+        'deb https://security.debian.org/debian-security trixie-security main',
+        'deb https://deb.debian.org/debian trixie-updates main',
       ].join('\n'),
       '0644'
     );
@@ -684,14 +686,14 @@ export class RootConsoleEngine {
     const sphere = this.ctx.getSphericalSnapshot();
     const vllm = this.ctx.getVllmTelemetry();
 
-    // 1. Classic Debian 12 inspection + control commands
+    // 1. Classic Debian 13 (Trixie) inspection + control commands
     if (normalized === 'uname -a' || cmd === 'uname') {
-      const out = `Linux ${this.ctx.hostname} ${this.ctx.kernelVersion} #1 SMP PREEMPT_RT Debian 12.10-2809 x86_64 GNU/Linux`;
+      const out = `Linux ${this.ctx.hostname} ${this.ctx.kernelVersion} #1 SMP PREEMPT_RT Debian 13.0-alex1 x86_64 GNU/Linux`;
       return {
         classification: 'SYSTEMD_CONTROL',
         exitCode: 0,
         stdout: out,
-        subsystems: ['debian12-kernel', 'hypervisor-2809'],
+        subsystems: ['debian13-kernel', 'alex1-hyperspace', 'hypervisor-2809'],
         artifacts: [],
         actions: [
           {
@@ -704,7 +706,7 @@ export class RootConsoleEngine {
           {
             step: 'VERIFY_ARCH_ABI',
             target: this.ctx.hostname,
-            detail: `Potwierdzono architekturę ${this.ctx.architecture} oraz profil Debian 12.10-2809.`,
+            detail: `Potwierdzono architekturę ${this.ctx.architecture} oraz profil Debian 13.0 (Trixie) dla statku Alex_1.`,
             status: 'DONE',
             durationMs: 0.3,
           },
@@ -718,7 +720,7 @@ export class RootConsoleEngine {
         classification: 'SYSTEMD_CONTROL',
         exitCode: 0,
         stdout: `${out}\nSHIP2809_AUTOPILOT="${this.ctx.autopilotEnabled ? 'ENABLED' : 'PAUSED'}"`,
-        subsystems: ['debian12-os', 'ship2809-ai-daemon'],
+        subsystems: ['debian13-os', 'alex1-hyperspace-bridge'],
         artifacts: [],
         actions: [
           {
@@ -743,14 +745,14 @@ export class RootConsoleEngine {
           return {
             classification: 'SYSTEMD_CONTROL',
             exitCode: 1,
-            stdout: `Unit ${targetUnit} could not be found in ship2809-debian12.`,
+            stdout: `Unit ${targetUnit} could not be found in ${this.ctx.hostname}.`,
             subsystems: ['systemd'],
             artifacts: [],
             actions: [
               {
                 step: 'LOOKUP_SYSTEMD_UNIT',
                 target: targetUnit,
-                detail: `Nie znaleziono jednostki ${targetUnit} w konfiguracji systemd 252.`,
+                detail: `Nie znaleziono jednostki ${targetUnit} w konfiguracji ${this.ctx.initSystem}.`,
                 status: 'BLOCKED',
                 durationMs: 0.4,
               },
@@ -827,18 +829,18 @@ export class RootConsoleEngine {
           classification: 'APT_SECURITY',
           exitCode: 0,
           stdout: [
-            `Hit:1 https://deb.debian.org/debian bookworm InRelease`,
-            `Hit:2 https://security.debian.org/debian-security bookworm-security InRelease`,
+            `Hit:1 https://deb.debian.org/debian trixie InRelease`,
+            `Hit:2 https://security.debian.org/debian-security trixie-security InRelease`,
             `Reading package lists... Done`,
-            `0 upgraded, 0 newly installed, 0 to remove (${this.ctx.installedPackagesCount} pakietów aktualnych, 0 CVE).`,
+            `0 upgraded, 0 newly installed, 0 to remove (${this.ctx.installedPackagesCount} pakietów Debian 13 Trixie aktualnych, 0 CVE).`,
           ].join('\n'),
-          subsystems: ['apt', 'unattended-upgrades', 'bookworm-security'],
+          subsystems: ['apt', 'unattended-upgrades', 'trixie-security'],
           artifacts: [],
           actions: [
             {
               step: 'VERIFY_GPG_REPO_SIGNATURES',
               target: '/etc/apt/sources.list',
-              detail: 'Zweryfikowano podpisy GPG repozytoriów Debian 12 Bookworm Security.',
+              detail: 'Zweryfikowano podpisy GPG repozytoriów Debian 13 (Trixie) Security.',
               status: 'VERIFIED',
               durationMs: 1.4,
             },
@@ -858,10 +860,10 @@ export class RootConsoleEngine {
         stdout: [
           'Listing... Done',
           this.ctx.pendingSecurityUpdates === 0
-            ? `0 upgradable packages (${this.ctx.installedPackagesCount} Debian 12.10 Bookworm packages up to date, 0 CVE).`
+            ? `0 upgradable packages (${this.ctx.installedPackagesCount} Debian 13.0 Trixie packages up to date, 0 CVE).`
             : `${this.ctx.pendingSecurityUpdates} security updates pending — run "apt upgrade".`,
         ].join('\n'),
-        subsystems: ['apt', 'bookworm-security'],
+        subsystems: ['apt', 'trixie-security'],
         artifacts: [],
         actions: [
           {
@@ -971,7 +973,7 @@ export class RootConsoleEngine {
           '0 profiles are in complain mode.',
           '0 processes are unconfined.',
         ].join('\n'),
-        subsystems: ['apparmor-enforce', 'debian12-lsm'],
+        subsystems: ['apparmor-enforce', 'debian13-lsm'],
         artifacts: [],
         actions: [
           {
@@ -1075,7 +1077,7 @@ export class RootConsoleEngine {
         classification: 'AUTONOMOUS_MISSION',
         exitCode: 0,
         stdout: [
-          `=== Bastilla_OS Orbital Core <-> Debian 12.10 (Bookworm) Native OS Bridge ===`,
+          `=== Bastilla_OS Orbital Core <-> Debian 13.0 (Trixie) · Statek Alex_1 Binary Hyperspace Bridge ===`,
           `Host / Kernel : ${this.ctx.hostname} · ${this.ctx.kernelVersion}`,
           `Autopilot OS  : ${this.ctx.autopilotEnabled ? `AKTYWNY (cykl #${this.ctx.cyclesCompleted}, co ${this.ctx.cycleIntervalSec}s)` : 'WSTRZYMANY'}`,
           `Wolna Wola SI : ${auto.mode} (${auto.freeWillIndexPct}%) · Nastrój: ${auto.currentMood}`,

@@ -16,6 +16,7 @@
     "cf:deploy": "npm run build && npx wrangler deploy",
     "cf:deploy:worker": "npm run build && npx wrangler deploy",
     "model:setup": "bash scripts/setup-gpt-oss.sh",
+    "alex1:vllm": "bash scripts/setup-alex1-vllm.sh",
     "model:smoke": "node scripts/smoke-gpt-oss.mjs",
     "mcp:smoke": "node --import tsx scripts/smoke-mcp.ts",
     "cf:relay:setup": "node --import tsx scripts/setup-preview-relay.ts"
