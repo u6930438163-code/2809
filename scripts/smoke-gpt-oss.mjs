@@ -69,13 +69,24 @@ const response = await fetch(`${baseUrl}/v1/chat/completions`, {
 });
 if (!response.ok) throw new Error('vLLM /v1/chat/completions HTTP ' + response.status);
 const data = await response.json();
-const content = data?.choices?.[0]?.message?.content;
+function stripHarmony(text) {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>\s*/gi, '')
+    .replace(/(?:<\|start\|>(?:assistant|system|user|developer)\s*)?<\|channel\|>analysis<\|message\|>[\s\S]*?(?=<\|(?:end|start|channel|return)\|>|$)/gi, '')
+    .replace(/(?:<\|start\|>(?:assistant|system|user|developer)\s*)?<\|channel\|>(?:final|commentary)(?:\s+[^<|]*)?<\|message\|>/gi, '')
+    .replace(/<\|start\|>(?:assistant|system|user|developer)\s*/gi, '')
+    .replace(/<\|(?:start|end|return|channel|message|constrain|call|assistant|user|system|thought)[^|>]*\|>/gi, '')
+    .trim();
+}
+
+const msg = data?.choices?.[0]?.message;
+const rawContent = typeof msg?.content === 'string' && msg.content.trim() ? msg.content : msg?.reasoning_content;
+const content = stripHarmony(rawContent);
 if (
-  typeof content !== 'string' ||
-  !content.trim() ||
+  !content ||
   (typeof data.model === 'string' && !ALLOWED_MODELS.has(data.model.trim().toLowerCase()))
 ) {
   throw new Error('Invalid GPT-OSS 20B (vLLM) reply');
 }
-console.log(`GPT-OSS 20B (vLLM ${modelId}):`, content.trim());
+console.log(`GPT-OSS 20B (vLLM ${modelId}):`, content);
 if (!/\b63\b/.test(content)) throw new Error('Incorrect smoke-test answer (expected 63)');

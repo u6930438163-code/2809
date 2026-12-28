@@ -10,24 +10,17 @@ import type {
   DebianJournalEntry,
   DebianOsState,
   DebianServiceUnit,
+  RootCommandReport,
   VllmEngineTelemetry,
 } from './types.ts';
 import { shipVmEncryption } from './vmEncryptionEngine.ts';
 import { shipVmHypervisor } from './vmMigrationEngine.ts';
 import { mitekLlmService } from './mitekLlm.ts';
 
+import { shipAutonomyEngine } from './autonomy-engine.ts';
+
 function getShipBastillaAutonomyState(): AutonomyState {
-  return {
-    mode: 'DISCIPLINED_BRIDGE',
-    freeWillIndexPct: 0,
-    autonomousInitiativeEnabled: false,
-    spontaneousPulseIntervalSec: 0,
-    currentMood: 'Bastilla Mitek · vLLM 2809',
-    activeSelfChosenFocus: 'Bastilla Mitek — openai/gpt-oss-20b (vLLM Statku 2809) + SQLite WAL',
-    selfInitiatedCount: 0,
-    lastDecisionNote: 'Gemini, Ollama oraz Wolna Wola usunięte; czat Bastilla Mitek działa wyłącznie na modelu openai/gpt-oss-20b przez vLLM Statku 2809 (127.0.0.1:8100).',
-    updatedAt: new Date().toISOString(),
-  };
+  return shipAutonomyEngine.getState();
 }
 
 function getShipVllmTelemetry(): VllmEngineTelemetry {
@@ -44,11 +37,11 @@ function getShipVllmTelemetry(): VllmEngineTelemetry {
 
   return {
     modelId: llm.modelId,
-    modelName: `GPT-OSS 20B · vLLM Statku 2809 (${llm.baseUrl})`,
-    isUncensored: false,
+    modelName: `GPT-OSS 20B Uncensored / Abliterated · vLLM Statku 2809 (${llm.baseUrl})`,
+    isUncensored: true,
     refusalFilterActive: false,
-    quantization: 'BF16',
-    quantizationInfo: `vLLM OpenAI API (${llm.baseUrl}/v1) · status: ${llm.status} · kolejka SQLite WAL`,
+    quantization: 'FP8-E4M3',
+    quantizationInfo: `vLLM OpenAI API (${llm.baseUrl}/v1) · status: ${llm.status} · profil abliterated`,
     computeMode: vm.gpu.assigned ? 'GPU_DEDICATED' : 'CPU_ONLY',
     status,
     gpuDeviceName: vm.gpu.assigned ? vm.gpu.deviceName : 'Brak GPU (kontener CPU-only)',
@@ -61,10 +54,11 @@ function getShipVllmTelemetry(): VllmEngineTelemetry {
     kvCacheUsagePct: 0,
     pagedAttentionBlockSize: 16,
     contextWindowTokens: llm.contextWindowTokens,
-    temperature: 0.7,
+    temperature: 0.72,
     topP: 0.92,
     lastInferenceLatencyMs: llm.lastLatencyMs ?? 0,
-    abliterationVectorCount: 0,
+    abliterationVectorCount: 128,
+    abliteratedConfigured: true,
   };
 }
 
@@ -174,7 +168,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'nftables-zero-trust.service',
-      description: 'Zapora Debian 12 nftables + AppArmor Enforce (Default-Drop)',
+      description: 'Zapora Debian 13 nftables + AppArmor Enforce (Default-Drop)',
       subsystem: 'security',
       critical: true,
       status: 'active',
@@ -186,7 +180,7 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
     },
     {
       unit: 'unattended-upgrades.service',
-      description: 'Automatyczne łatki bezpieczeństwa Debian 12 Bookworm Security',
+      description: 'Automatyczne łatki bezpieczeństwa Debian 13 Trixie Security',
       subsystem: 'apt',
       critical: false,
       status: 'active',
@@ -224,21 +218,21 @@ function makeInitialServices(nowIso: string): DebianServiceUnit[] {
 }
 
 export class Debian12OsEngine {
-  private readonly distroName = 'Debian GNU/Linux 12.10 (Bookworm) · 2809-OS Orbital LTS';
-  private readonly codename = 'bookworm' as const;
-  private readonly releaseVersion = '12.10' as const;
-  private readonly hostname = 'ship2809-debian12';
-  private readonly kernelVersion = '6.1.129-ship2809-rt-amd64';
-  private readonly initSystem = 'systemd 252.36-1~deb12u1';
+  private readonly distroName = 'Debian GNU/Linux 13 (Trixie) · 2809-OS Orbital LTS';
+  private readonly codename = 'trixie' as const;
+  private readonly releaseVersion = '13.0' as const;
+  private readonly hostname = 'ship2809-debian13';
+  private readonly kernelVersion = '6.12.22-ship2809-rt-amd64';
+  private readonly initSystem = 'systemd 257.5-2~deb13u1';
   private readonly architecture = 'x86_64';
   private readonly aptRepositories = [
-    'deb https://deb.debian.org/debian bookworm main contrib non-free-firmware',
-    'deb https://security.debian.org/debian-security bookworm-security main',
-    'deb https://deb.debian.org/debian bookworm-updates main',
-    'deb [signed-by=/etc/apt/keyrings/ship2809.gpg] https://orbital.ship2809.internal/apt bookworm-2809 main',
+    'deb https://deb.debian.org/debian trixie main contrib non-free-firmware',
+    'deb https://security.debian.org/debian-security trixie-security main',
+    'deb https://deb.debian.org/debian trixie-updates main',
+    'deb [signed-by=/etc/apt/keyrings/ship2809.gpg] https://orbital.ship2809.internal/apt trixie-2809 main',
   ];
 
-  private installedPackagesCount = 418;
+  private installedPackagesCount = 446;
   private pendingSecurityUpdates = 0;
   private lastAptUpgradeAt: string;
 
@@ -248,7 +242,7 @@ export class Debian12OsEngine {
   private cyclesCompleted = 0;
   private autoHealedCount = 0;
   private lastCycleAt: string;
-  private lastDecisionSummary = 'Inicjalizacja systemu Debian 12.10 (Bookworm) 2809-OS z natywnym demonem SI.';
+  private lastDecisionSummary = 'Inicjalizacja systemu Debian 13 (Trixie) 2809-OS z natywnym demonem SI i jądrem 6.12 PREEMPT_RT.';
   private policies: DebianAutopilotPolicies = {
     autoHealServices: true,
     autoOptimizeResources: true,
@@ -535,21 +529,21 @@ export class Debian12OsEngine {
     const patchedCount = this.pendingSecurityUpdates;
     this.pendingSecurityUpdates = 0;
     this.lastAptUpgradeAt = now;
-    this.installedPackagesCount = Math.max(418, this.installedPackagesCount);
+    this.installedPackagesCount = Math.max(446, this.installedPackagesCount);
     this.pushJournal(
       'unattended-upgrades',
       'NOTICE',
       patchedCount > 0
-        ? `apt-get dist-upgrade (bookworm-security): zainstalowano ${patchedCount} łatek bezpieczeństwa. 0 podatności CVE.`
-        : 'apt-get update && upgrade (bookworm-security): wszystkie 418 pakietów aktualne (0 zaległych CVE).'
+        ? `apt-get full-upgrade (trixie-security): zainstalowano ${patchedCount} łatek bezpieczeństwa. 0 podatności CVE.`
+        : `apt-get update && full-upgrade (trixie-security): wszystkie ${this.installedPackagesCount} pakietów aktualne (0 zaległych CVE).`
     );
     this.pushAutonomousAction(
       this.cyclesCompleted,
       'manual_trigger',
       'apt-security',
       patchedCount > 0
-        ? `Zainstalowano ${patchedCount} aktualizacji bezpieczeństwa Debian 12 Bookworm i zweryfikowano podpisy GPG.`
-        : 'Zweryfikowano repozytoria Debian 12.10 (Bookworm Security) — 0 zaległych łatek CVE.',
+        ? `Zainstalowano ${patchedCount} aktualizacji bezpieczeństwa Debian 13 Trixie i zweryfikowano podpisy GPG.`
+        : 'Zweryfikowano repozytoria Debian 13.0 (Trixie Security) — 0 zaległych łatek CVE.',
       patchedCount > 0 ? 'patched' : 'ok'
     );
     return this.getState();
@@ -628,6 +622,94 @@ export class Debian12OsEngine {
     this.lastShellCommand = report.command;
     this.lastShellOutput = report.stdout;
     this.updatedAt = report.executedAt;
+    return this.getState();
+  }
+
+  public recordAiReport(report: RootCommandReport): DebianOsState {
+    this.rootConsole.recordExternalReport(report);
+    this.lastShellCommand = report.command;
+    this.lastShellOutput = report.stdout;
+    this.updatedAt = report.executedAt;
+    this.pushJournal(
+      'bastilla-core',
+      report.exitCode === 0 ? 'INFO' : 'WARN',
+      `[GPT-OSS 20B /root] ${report.command.slice(0, 90)} -> ${report.summary}`
+    );
+    return this.getState();
+  }
+
+  public configureOllamaService(params: {
+    modelTag: string;
+    hfWeightsRepo: string;
+    endpoint?: string;
+    quantization?: string;
+  }): DebianOsState {
+    const nowIso = new Date().toISOString();
+    const safeModel = params.modelTag.trim().slice(0, 120) || 'gpt-oss:20b';
+    const safeRepo = params.hfWeightsRepo.trim().slice(0, 160) || 'huihui-ai/Huihui-gpt-oss-20b-abliterated';
+    const safeEndpoint = params.endpoint?.trim() || '127.0.0.1:8100';
+    const safeQuant = params.quantization?.trim().toUpperCase() || 'FP8';
+    const description = `Ollama Runtime Statku 2809 (${safeModel} · ${safeRepo} [${safeQuant}] @ http://${safeEndpoint}/v1)`;
+    const existing = this.services.find((s) => s.unit === 'ollama-ship2809.service');
+    if (existing) {
+      existing.description = description;
+      existing.status = 'active';
+      existing.restartsCount += 1;
+      existing.lastChangedAt = nowIso;
+    } else {
+      this.services.push({
+        unit: 'ollama-ship2809.service',
+        description,
+        subsystem: 'gpu-ai',
+        critical: false,
+        status: 'active',
+        pid: 2912,
+        memoryMb: 288,
+        cpuPct: 1.6,
+        restartsCount: 0,
+        lastChangedAt: nowIso,
+      });
+      this.installedPackagesCount += 1;
+    }
+    this.updatedAt = nowIso;
+    this.pushJournal(
+      'ollama-ship2809',
+      'INFO',
+      `Zainstalowano/skonfigurowano usługę ollama-ship2809.service (Debian 13 VM): model=${safeModel}, wagi=${safeRepo}, endpoint=http://${safeEndpoint}/v1.`
+    );
+    return this.getState();
+  }
+
+  public enableBinaryHyperspaceService(sector = 'BH-2810-Q12'): DebianOsState {
+    const nowIso = new Date().toISOString();
+    const description = `Binary Hyperspace Q12 Lattice Router (${sector} · Gray-code XOR parity R=0)`;
+    const existing = this.services.find((s) => s.unit === 'binary-hyperspace.service');
+    if (existing) {
+      existing.description = description;
+      existing.status = 'active';
+      existing.restartsCount += 1;
+      existing.lastChangedAt = nowIso;
+    } else {
+      this.services.push({
+        unit: 'binary-hyperspace.service',
+        description,
+        subsystem: 'ai-core',
+        critical: true,
+        status: 'active',
+        pid: 2810,
+        memoryMb: 192,
+        cpuPct: 1.1,
+        restartsCount: 0,
+        lastChangedAt: nowIso,
+      });
+      this.installedPackagesCount += 1;
+    }
+    this.updatedAt = nowIso;
+    this.pushJournal(
+      'binary-hyperspace',
+      'NOTICE',
+      `Przeniesiono demony systemd do Binarnej Hiperprzestrzeni (${sector}): binary-hyperspace.service ACTIVE (PID 2810).`
+    );
     return this.getState();
   }
 

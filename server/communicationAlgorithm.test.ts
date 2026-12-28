@@ -38,7 +38,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Turn 1: Teach operator identity
       const t1 = await processEncryptedShipTurn({
         text: 'Nazywam się Marek',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 1,
         tunnel,
         store,
@@ -51,7 +51,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Turn 2: Teach mission goal
       const t2 = await processEncryptedShipTurn({
         text: 'Zapamiętaj: cel misji to przelot na orbitę księżycową',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 2,
         tunnel,
         store,
@@ -63,7 +63,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Turn 3: Compound natural Polish control command (shields + propulsion)
       const t3 = await processEncryptedShipTurn({
         text: 'Ustaw osłony na 88% i włącz napęd wektorowy',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 3,
         tunnel,
         store,
@@ -77,7 +77,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
 
       const t4 = await processEncryptedShipTurn({
         text: 'Przełącz napęd na orbitalny',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 4,
         tunnel,
         store,
@@ -89,7 +89,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Turn 5: Greeting recognizes learned operator name in vocative & mission goal
       const t5 = await processEncryptedShipTurn({
         text: 'Cześć Statek 2809, słyszysz mnie?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 5,
         tunnel,
         store,
@@ -101,7 +101,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Turn 6: Recall learned mission goal from operator-sent data
       const t6 = await processEncryptedShipTurn({
         text: 'Jaki jest nasz cel misji?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 6,
         tunnel,
         store,
@@ -109,18 +109,18 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       });
       assert.match(t6.messagesAppended[1].content, /przelot na orbitę księżycową/i);
 
-      // Turn 7: Algorithm introspection on onboard computer confirms zero external API
+      // Turn 7: Algorithm introspection on chan_gpt_oss confirms zero external API
       const t7 = await processEncryptedShipTurn({
         text: 'Jak działa algorytm bez API?',
-        target: 'onboard_computer',
+        target: 'chan_gpt_oss',
         vpnSeq: 7,
         tunnel,
         store,
         useLlm: false,
       });
-      assert.equal(t7.messagesAppended[1].role, 'computer');
-      assert.match(t7.messagesAppended[1].content, /local-adaptive-no-api/);
-      assert.match(t7.messagesAppended[1].content, /Zewnętrzne wywołania API: \*\*0\*\*/);
+      assert.equal(t7.messagesAppended[1].role, 'ship');
+      assert.equal(t7.computerTelemetry.localAlgorithmMode, 'local-adaptive-no-api');
+      assert.match(t7.messagesAppended[1].content, /lokalny algorytm adaptacyjny \(bez API\)/);
 
       // Turn 8: Verify persistence across store reload
       const reloaded = new ShipStateStore(tmp);
@@ -143,7 +143,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // Set operator name to Marek
       await processEncryptedShipTurn({
         text: 'Mów mi Marek',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 1,
         tunnel,
         store,
@@ -153,7 +153,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 1. Warm greeting using vocative 'Marku'
       const g = await processEncryptedShipTurn({
         text: 'Cześć Statek, jak mija lot?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 2,
         tunnel,
         store,
@@ -166,7 +166,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 2. Identity & autonomous nature
       const idTurn = await processEncryptedShipTurn({
         text: 'Kim jesteś i co potrafisz?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 3,
         tunnel,
         store,
@@ -178,7 +178,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 3. Life on board - window / iluminator
       const windowTurn = await processEncryptedShipTurn({
         text: 'Co widać przez iluminator mostka?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 4,
         tunnel,
         store,
@@ -190,7 +190,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 4. Life on board - coffee / meals
       const coffeeTurn = await processEncryptedShipTurn({
         text: 'Mamy na pokładzie gorącą kawę?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 5,
         tunnel,
         store,
@@ -202,7 +202,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 5. Cosmic curiosities
       const curiosityTurn = await processEncryptedShipTurn({
         text: 'Opowiedz mi jakąś ciekawostkę o kosmosie',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 6,
         tunnel,
         store,
@@ -214,7 +214,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 6. Humor
       const jokeTurn = await processEncryptedShipTurn({
         text: 'Opowiedz jakiś kosmiczny żart',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 7,
         tunnel,
         store,
@@ -226,7 +226,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 7. Time & relativity in space
       const timeTurn = await processEncryptedShipTurn({
         text: 'Czy w kosmosie czas płynie inaczej?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 8,
         tunnel,
         store,
@@ -238,7 +238,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 8. Boredom & companionship
       const boredTurn = await processEncryptedShipTurn({
         text: 'Trochę mi się nudzi na pokładzie',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 9,
         tunnel,
         store,
@@ -250,7 +250,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 9. Natural follow-up
       const followTurn = await processEncryptedShipTurn({
         text: 'Co proponujesz?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 10,
         tunnel,
         store,
@@ -263,7 +263,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       // 10. Short contextual reaction ("Tak" after question) & Subagent 2809 briefing
       const subTurn = await processEncryptedShipTurn({
         text: 'Misja dla subagenta 2809',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 11,
         tunnel,
         store,
@@ -275,7 +275,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
 
       await processEncryptedShipTurn({
         text: 'Która godzina?',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 12,
         tunnel,
         store,
@@ -283,7 +283,7 @@ describe('Local Adaptive Communication Algorithm (Zero API)', () => {
       });
       const reactTurn = await processEncryptedShipTurn({
         text: 'Tak',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 13,
         tunnel,
         store,

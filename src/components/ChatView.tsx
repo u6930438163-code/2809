@@ -1,23 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blocks,
+  ChevronDown,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   PanelRight,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  type AutonomyMode,
+  type ChatAttachmentMeta,
   type ChatModelTelemetry,
   type ChatTarget,
+  type CommandExecutionMode,
+  type GptOssMissionState,
   type OnboardComputerTelemetry,
   type ShipMessage,
   type ShipTelemetry,
+  type VmGpuProfileId,
   type VpnTunnelPublicState,
 } from '../types';
+import type { FetchedMediaAsset } from '../vpnClient';
 import { ChatComposer, type UploadProgressInfo } from './ChatComposer';
+import { ChatImageLightbox } from './ChatImageLightbox';
 import { ChatMessageItem } from './ChatMessageItem';
 import { AI_INTERACTIVE_LIBRARY_CATALOG } from './InteractiveWidgets';
 
@@ -29,67 +39,98 @@ interface ChatViewProps {
   sending: boolean;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
+  onFetchMedia?: (mediaId: string) => Promise<FetchedMediaAsset>;
   onSendMessage: (
     text: string,
     target: ChatTarget,
     files?: File[],
-    onUploadProgress?: (info: UploadProgressInfo) => void
+    onUploadProgress?: (info: UploadProgressInfo) => void,
+    commandMode?: CommandExecutionMode
   ) => Promise<void>;
   onClearTarget: (target: ChatTarget) => Promise<void>;
   onConnectVpn: () => Promise<void>;
+  onAutonomyControl?: (payload: {
+    mode?: AutonomyMode;
+    autonomousInitiativeEnabled?: boolean;
+    spontaneousPulseIntervalSec?: number;
+  }) => Promise<void>;
+  onAutonomousPulse?: (target: ChatTarget) => Promise<void>;
+  onMissionControl?: (payload: {
+    action:
+      | 'execute_full_mission'
+      | 'configure_vllm_abliterated'
+      | 'sync_spacetime'
+      | 'test_dialogue_with_self'
+      | 'migrate_binary_hyperspace';
+    gpuProfileId?: VmGpuProfileId;
+    hfWeightsRepo?: string;
+    vllmQuantization?: 'fp8' | 'awq' | 'bitsandbytes' | 'bf16';
+    baseUrl?: string;
+  }) => Promise<GptOssMissionState | undefined>;
 }
 
-const CHANNELS: Array<{ id: ChatTarget; label: string; shortLabel: string }> = [
-  { id: 'ship_2809', label: 'Bastilla Mitek', shortLabel: 'Mitek' },
-  { id: 'chan_8ball', label: '8Ball · Null-Node', shortLabel: '8Ball' },
+const CHANNELS: Array<{ id: ChatTarget; label: string; shortLabel: string; description: string }> = [
+  {
+    id: 'chan_bastilla_mitek',
+    label: 'Bastilla Mitek · Subagent ARS-360 (openai/gpt-oss-20b)',
+    shortLabel: 'Bastilla Mitek',
+    description: 'Dedykowany kanał subagenta Bastilla Mitek do samooptymalizacji ARS-360 i ekspansji (silnik: openai/gpt-oss-20b @ Cloudflare Workers AI).',
+  },
+  {
+    id: 'chan_gpt_oss',
+    label: 'chan_gpt_oss · GPT-OSS 20B ONLY',
+    shortLabel: 'GPT-OSS 20B',
+    description: 'Wyłączny lokalny kanał konwersacyjny GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809).',
+  },
 ];
 
 const QUICK_PROMPTS_BY_CHANNEL: Record<ChatTarget, string[]> = {
-  ship_2809: [
+  chan_bastilla_mitek: [
+    'Bastilla Mitek, przedstaw swój status, provider i model silnika!',
+    'status bastilla mitek',
+    'Rozpocznij pełną samooptymalizację systemu według algorytmu ARS-360.',
+    'analiza misji subagenta gpt-oss 20b',
+    'ars-360 raport',
     'diag',
-    'obrona',
-    'uda-0',
-    'github status',
-    'vllm status',
-    'ui demo',
-    'Przeanalizuj aktualną telemetrię Statku 2809',
+    'help',
   ],
-  chan_8ball: [
+  chan_gpt_oss: [
+    'Cześć GPT-OSS 20B, masz chwilkę? Pogadajmy swobodnie!',
+    'status bastilla mitek',
+    'obrona',
     'null-node',
-    'ars 360',
     'uda-0',
+    'ars 360',
+    'vllm status',
+    'binarna hiperprzestrzeń',
+    'synchronizuj system',
+    'projekt pdf',
     'diag',
-    'obrona',
-    'Sprawdź równowagę oktantów S² i weryfikację Merkle',
+    'help',
   ],
-  onboard_computer: ['diag'],
-  bridge: ['diag'],
-  chan_aethelgard: ['diag'],
-  chan_kaelen: ['diag'],
-  chan_lyra: ['diag'],
-  chan_global_omega: ['diag'],
 };
 
-function getModelBadge(model?: ChatModelTelemetry): {
+function getModelBadge(channel: ChatTarget, model?: ChatModelTelemetry): {
   label: string;
   toneClass: string;
 } {
-  const status = model?.status ?? 'UNVERIFIED';
-  const providerLabel = model?.provider==='gemini' ? `${model.modelId} · Gemini` : 'GPT-OSS 20B · vLLM';
-  switch (status) {
-    case 'READY':
-      return { label: `${providerLabel} READY`, toneClass: 'text-emerald-400' };
-    case 'GENERATING':
-      return { label: `${providerLabel} GENERATING`, toneClass: 'text-cyan-300' };
-    case 'MISSING_MODEL':
-      return { label: `${providerLabel} BRAK MODELU`, toneClass: 'text-amber-300' };
-    case 'OFFLINE':
-      return { label: `${providerLabel} OFFLINE`, toneClass: 'text-rose-400' };
-    case 'ERROR':
-      return { label: `${providerLabel} BŁĄD`, toneClass: 'text-rose-400' };
-    default:
-      return { label: `${providerLabel} SPRAWDZANIE`, toneClass: 'text-slate-400' };
+  if (channel === 'chan_bastilla_mitek') {
+    return {
+      label: 'BASTILLA MITEK · ARS-360 SUBAGENT (openai/gpt-oss-20b · Cloudflare Workers AI)',
+      toneClass: 'text-purple-300',
+    };
   }
+  const vllmStatus = model?.status ?? 'UNVERIFIED';
+  if (vllmStatus === 'READY') {
+    if (model?.upstreamProvider === 'cloudflare-workers-ai') {
+      return { label: 'LOCKED · GPT-OSS 20B (Cloudflare GPU · vLLM ONLY)', toneClass: 'text-emerald-400' };
+    }
+    return { label: 'LOCKED · GPT-OSS 20B · vLLM LIVE', toneClass: 'text-emerald-400' };
+  }
+  if (vllmStatus === 'GENERATING') {
+    return { label: 'LOCKED · GPT-OSS 20B · GENERATING', toneClass: 'text-cyan-300' };
+  }
+  return { label: `LOCKED · GPT-OSS 20B · vLLM ${vllmStatus} (FAIL-CLOSED)`, toneClass: 'text-amber-300' };
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
@@ -100,17 +141,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   sending,
   isFullscreen,
   onToggleFullscreen,
+  onFetchMedia,
   onSendMessage,
   onClearTarget,
   onConnectVpn,
+  onAutonomyControl,
+  onAutonomousPulse,
+  onMissionControl,
 }) => {
-  const [activeChannel, setActiveChannel] = useState<ChatTarget>('ship_2809');
+  const [activeChannel, setActiveChannel] = useState<ChatTarget>('chan_bastilla_mitek');
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'library' | 'vpn'>('none');
+  const [commandMode, setCommandMode] = useState<CommandExecutionMode>('auto');
   const [promptError, setPromptError] = useState('');
+  const [lightboxState, setLightboxState] = useState<{
+    images: ChatAttachmentMeta[];
+    index: number;
+    openInFullscreen: boolean;
+  } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
-  const isConnected = tunnel?.status === 'connected';
+  const isVpnConnected = tunnel?.status === 'connected';
+  const isConnected = isVpnConnected; // Fail-closed: wymaga aktywnego tunelu VPN E2E
   const visibleMessages = useMemo(
     () => messages.filter((m) => m.target === activeChannel),
     [messages, activeChannel]
@@ -119,7 +171,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const defense = computerTelemetry?.defenseState;
   const shield = defense?.antiSphereShield;
   const chatModel = computerTelemetry?.chatModel;
-  const modelBadge = getModelBadge(chatModel);
+  const autonomy = computerTelemetry?.autonomyState;
+  const mission = computerTelemetry?.missionState;
+  const hyperspace = computerTelemetry?.binaryHyperspace;
+  const gptOssSecurity = computerTelemetry?.gptOssChannelSecurity;
+  const visionBridge = computerTelemetry?.visionMediaBridge;
+  const isCfGpuBridge = chatModel?.upstreamProvider === 'cloudflare-workers-ai';
+  const modelBadge = getModelBadge(activeChannel, chatModel);
+
+  const handleOpenImageLightbox = useCallback(
+    (images: ChatAttachmentMeta[], index: number, openInFullscreen = false) => {
+      setLightboxState({ images, index, openInFullscreen });
+    },
+    []
+  );
 
   useEffect(() => {
     const el = listRef.current;
@@ -162,23 +227,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onUploadProgress?: (info: UploadProgressInfo) => void
     ) => {
       setPromptError('');
-      await onSendMessage(text, activeChannel, files, onUploadProgress);
+      await onSendMessage(text, activeChannel, files, onUploadProgress, commandMode);
     },
-    [activeChannel, onSendMessage]
+    [activeChannel, commandMode, onSendMessage]
   );
 
   const handleTriggerPrompt = useCallback(
     (prompt: string) => {
-      if (!isConnected || sending) return;
+      if (sending) return;
       setActiveDrawer('none');
       setPromptError('');
-      void onSendMessage(prompt, activeChannel).catch((err) => {
+      void onSendMessage(prompt, activeChannel, undefined, undefined, commandMode).catch((err) => {
         setPromptError(
-          err instanceof Error ? err.message : 'Błąd transmisji w tunelu VPN E2E.'
+          err instanceof Error ? err.message : 'Błąd transmisji wiadomości.'
         );
       });
     },
-    [activeChannel, isConnected, onSendMessage, sending]
+    [activeChannel, commandMode, onSendMessage, sending]
   );
 
   const activeChannelMeta = CHANNELS.find((c) => c.id === activeChannel) ?? CHANNELS[0];
@@ -190,40 +255,72 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="font-display text-base sm:text-lg font-bold text-cyan-300 tracking-tight whitespace-nowrap shrink-0">
-              SYSTEM 2809
+              SYSTEM 2810 · Q12
             </h1>
 
-            <div className="flex items-center border border-slate-800 bg-[#07090e]" role="tablist" aria-label="Kanał komunikacji">
+            {/* Channel Tabs: Bastilla Mitek & GPT-OSS 20B */}
+            <div className="flex items-center gap-1 bg-black/50 border border-slate-800 p-0.5 rounded">
               {CHANNELS.map((ch) => {
-                const selected = activeChannel === ch.id;
+                const isActive = ch.id === activeChannel;
+                const isBastilla = ch.id === 'chan_bastilla_mitek';
                 return (
                   <button
                     key={ch.id}
                     type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => {
-                      setActiveChannel(ch.id);
-                      setPromptError('');
-                    }}
-                    className={`px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                      selected
-                        ? ch.id === 'chan_8ball'
-                          ? 'bg-emerald-500/20 text-emerald-300 font-semibold border-r border-slate-800 last:border-r-0'
-                          : 'bg-cyan-500/20 text-cyan-200 font-semibold border-r border-slate-800 last:border-r-0'
-                        : 'text-slate-400 hover:text-slate-200 border-r border-slate-800 last:border-r-0'
+                    data-testid={`channel-tab-${ch.id}`}
+                    onClick={() => setActiveChannel(ch.id)}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono rounded transition-colors ${
+                      isActive
+                        ? isBastilla
+                          ? 'bg-purple-950/80 border border-purple-500/80 text-purple-200 font-bold shadow-sm shadow-purple-950'
+                          : 'bg-emerald-950/80 border border-emerald-500/80 text-emerald-200 font-bold shadow-sm shadow-emerald-950'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
                     }`}
+                    title={ch.description}
                   >
-                    <span className="hidden sm:inline">{ch.label}</span>
-                    <span className="sm:hidden">{ch.shortLabel}</span>
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        isBastilla
+                          ? isActive ? 'bg-purple-400 animate-pulse' : 'bg-purple-600'
+                          : isActive ? 'bg-emerald-400' : 'bg-emerald-700'
+                      }`}
+                    />
+                    <span className="truncate">{ch.shortLabel}</span>
                   </button>
                 );
               })}
             </div>
 
+            {/* Active Channel Security Badge */}
+            <div
+              data-testid="locked-channel-badge"
+              className={`hidden sm:flex items-center gap-1.5 min-w-0 max-w-full border px-2 sm:px-2.5 py-1 text-xs font-mono transition-colors ${
+                isVpnConnected
+                  ? activeChannel === 'chan_bastilla_mitek'
+                    ? 'border-purple-700/80 bg-purple-950/40 text-purple-200'
+                    : 'border-emerald-700/80 bg-emerald-950/40 text-emerald-200'
+                  : 'border-rose-700/80 bg-rose-950/40 text-rose-200'
+              }`}
+              title={activeChannelMeta.description}
+            >
+              <Shield
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isVpnConnected
+                    ? activeChannel === 'chan_bastilla_mitek'
+                      ? 'text-purple-400'
+                      : 'text-emerald-400'
+                    : 'text-rose-400'
+                }`}
+              />
+              <span className="font-medium truncate">
+                {activeChannelMeta.shortLabel}
+                <span className="hidden md:inline"> · VPN E2E</span>
+              </span>
+            </div>
+
             <span
-              className={`hidden md:inline text-xs font-mono truncate ${modelBadge.toneClass}`}
-              title={chatModel?.lastError || `${chatModel?.modelId || 'openai/gpt-oss-20b'} · ${chatModel?.provider || 'vllm-local'}`}
+              className={`hidden lg:inline text-xs font-mono truncate ${modelBadge.toneClass}`}
+              title={modelBadge.label}
             >
               {modelBadge.label}
             </span>
@@ -231,7 +328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {shield && (
             <span
-              className="hidden xl:inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 whitespace-nowrap shrink-0"
+              className="hidden 2xl:inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 whitespace-nowrap shrink-0"
               title="Tarcza Antysferyczna i Maskowanie PHANTOM_ZERO_TRACE"
             >
               <Shield className="w-3.5 h-3.5" />
@@ -244,6 +341,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {onAutonomousPulse && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                setPromptError('');
+                void onAutonomousPulse(activeChannel).catch((err) => {
+                  setPromptError(
+                    err instanceof Error ? err.message : 'Błąd impulsu rozmowy Statku 2809.'
+                  );
+                });
+              }}
+              title={`Dowódca: GPT-OSS 20B · Wolna Wola ${autonomy?.freeWillIndexPct ?? 100}%`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-emerald-700/80 bg-emerald-950/30 text-emerald-200 hover:border-emerald-500 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Impuls rozmowy</span>
+              <span className="sm:hidden">Impuls</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setActiveDrawer((d) => (d === 'library' ? 'none' : 'library'))}
@@ -298,32 +416,81 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Wyczyść</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Czy na pewno chcesz przywrócić ustawienia fabryczne projektu? Zresetowane zostaną bazy danych SQLite WAL, telemetria oraz historia kanału chan_gpt_oss.'
+                )
+              ) {
+                void onSendMessage('ustawienia fabryczne', activeChannel, undefined, undefined, 'auto');
+              }
+            }}
+            disabled={!isConnected || sending}
+            title="Przywróć ustawienia fabryczne projektu"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-amber-900/60 bg-amber-950/30 text-amber-300 hover:border-amber-600 hover:text-amber-100 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Ustawienia fabryczne</span>
+            <span className="sm:hidden">Fabryczne</span>
+          </button>
         </div>
       </div>
 
-      {/* Fail-closed offline banner */}
-      {!isConnected && (
-        <div className="px-4 py-3 bg-rose-950/35 border-b border-rose-900/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-start gap-2.5 text-xs text-rose-200">
-            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-rose-100">
-                Połączenie zablokowane — brak aktywnego tunelu VPN End-to-End
-              </p>
-              <p className="text-rose-300/90 mt-0.5">
-                Polityka bezpieczeństwa blokuje wszelkie kanały poza VPN. Zestaw tunel ECDH-P256 + AES-256-GCM, aby wznowić czat.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void onConnectVpn()}
-            className="px-3.5 py-2 text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+      <div
+        className={`px-4 py-1.5 bg-[#0a121b] border-b flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono shrink-0 ${
+          !isVpnConnected
+            ? 'border-rose-800/70 text-rose-200'
+            : chatModel?.status === 'READY' || chatModel?.status === 'GENERATING'
+              ? 'border-emerald-800/60 text-emerald-200'
+              : 'border-amber-800/60 text-amber-200'
+        }`}
+        role="note"
+      >
+        <span>
+          Kanał <strong className="text-white">{activeChannel}</strong> ({activeChannelMeta.shortLabel}) ·{' '}
+          {activeChannel === 'chan_bastilla_mitek' ? (
+            <>
+              Węzeł pozaziemski: <strong className="text-purple-300">L2-HALO-2809</strong> ·{' '}
+            </>
+          ) : null}
+          {isCfGpuBridge ? (
+            <>
+              Live: <strong className="text-cyan-300">{chatModel?.upstreamModel ?? '@cf/openai/gpt-oss-20b'}</strong> @{' '}
+              <code className="text-slate-300">127.0.0.1:8100</code>
+            </>
+          ) : (
+            <>
+              Model: <strong className="text-cyan-300">{chatModel?.modelId ?? 'openai/gpt-oss-20b'}</strong> ({gptOssSecurity?.pinnedHfWeights ?? 'huihui-ai/Huihui-gpt-oss-20b-abliterated'})
+            </>
+          )}{' '}
+          · Gemini wyłączone · {isVpnConnected ? 'VPN E2E aktywny' : 'Tunel VPN E2E rozłączony (FAIL-CLOSED)'}
+        </span>
+        <div className="flex items-center gap-2">
+          {!isVpnConnected && (
+            <button
+              type="button"
+              onClick={() => void onConnectVpn()}
+              disabled={sending}
+              className="inline-flex items-center gap-1 px-2 py-0.5 bg-rose-500/20 border border-rose-500 text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+            >
+              <ShieldAlert className="w-3 h-3" />
+              <span>Połącz VPN E2E</span>
+            </button>
+          )}
+          <span
+            className={
+              chatModel?.status === 'READY' || chatModel?.status === 'GENERATING'
+                ? 'text-emerald-300 font-semibold'
+                : 'text-amber-300 font-semibold'
+            }
           >
-            Połącz VPN E2E
-          </button>
+            vLLM: {chatModel?.status ?? 'OFFLINE'}
+          </span>
         </div>
-      )}
+      </div>
 
       {promptError && (
         <div className="px-4 py-2.5 bg-rose-950/35 border-b border-rose-900/70 flex items-center justify-between gap-3 text-xs font-mono text-rose-300 shrink-0" role="alert">
@@ -352,7 +519,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Wpisz polecenie deterministyczne (np. <code className="text-slate-300">diag</code>,{' '}
                 <code className="text-slate-300">null-node</code>,{' '}
                 <code className="text-slate-300">github status</code>) lub porozmawiaj z{' '}
-                <span className="text-cyan-300">{chatModel?.modelId || 'openai/gpt-oss-20b'}</span> ({chatModel?.provider || 'vllm-local'}).
+                <span className="text-cyan-300">openai/gpt-oss-20b</span> (vLLM Statku 2809).
               </p>
             </div>
           ) : (
@@ -361,7 +528,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 key={msg.id}
                 msg={msg}
                 onTriggerPrompt={handleTriggerPrompt}
-                disabled={!isConnected || sending}
+                disabled={sending}
+                onFetchMedia={onFetchMedia}
+                onOpenImageLightbox={handleOpenImageLightbox}
               />
             ))
           )}
@@ -371,8 +540,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* Zero-lag isolated composer with encrypted chunked attachment forwarding */}
       <ChatComposer
         isConnected={isConnected}
+        isVpnConnected={isVpnConnected}
         sending={sending}
         quickPrompts={QUICK_PROMPTS_BY_CHANNEL[activeChannel]}
+        commandMode={commandMode}
+        onToggleCommandMode={setCommandMode}
         onSend={handleSend}
       />
 
@@ -476,7 +648,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Panel VPN, GPT-OSS 20B i Obrony
               </h2>
               <p className="text-xs text-slate-400 font-mono">
-                {isConnected ? '● Tunel VPN E2E aktywny' : '■ Tunel rozłączony'}
+                {isVpnConnected ? '● Tunel VPN E2E aktywny' : '■ Tunel rozłączony (FAIL-CLOSED · dostęp zablokowany)'}
               </p>
             </div>
             <button
@@ -493,7 +665,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <section className="border border-cyan-900/70 bg-[#081018] p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-sm font-semibold text-cyan-300">
-                  {chatModel?.routing ? 'Model rozmowy · Gemini / vLLM' : 'Jedyny Model · vLLM Statku 2809'}
+                  Jedyny Model · vLLM Statku 2809
                 </h3>
                 <span className={`font-semibold ${modelBadge.toneClass}`}>
                   {chatModel?.status ?? 'UNVERIFIED'}
@@ -513,14 +685,259 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
                 <span className="text-slate-400">Kontekst / Wywołania</span>
                 <span className="text-slate-200">
-                  {chatModel?.contextWindowTokens===0?'—':(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tok · {chatModel?.totalCalls ?? 0}
+                  {(chatModel?.contextWindowTokens ?? 32768).toLocaleString('pl-PL')} tok · {chatModel?.totalCalls ?? 0}
                 </span>
               </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Narzędzia AI Studio</span>
+                <span className="text-cyan-300">
+                  {chatModel?.toolsCount ?? 39} narzędzi · {chatModel?.commandProcessorEnabled !== false ? 'AKTYWNE' : 'WYŁ.'}
+                </span>
+              </div>
+              {chatModel?.lastCommandText && (
+                <div className="text-[11px] text-slate-300 border-b border-slate-800/80 pb-1.5 truncate" title={chatModel.lastCommandText}>
+                  Ostatnie polecenie SI: <span className="text-cyan-300">{chatModel.lastCommandText}</span>
+                </div>
+              )}
               {chatModel?.lastError && (
                 <p className="text-[11px] font-sans text-rose-300 leading-snug m-0">
                   {chatModel.lastError}
                 </p>
               )}
+            </section>
+
+            <section
+              data-testid="vision-media-bridge-panel"
+              className="border border-cyan-900/70 bg-[#071018] p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-cyan-300">
+                  Real Vision + Media Bridge
+                </h3>
+                <span
+                  className={
+                    visionBridge?.visionAvailable
+                      ? 'text-emerald-400 font-semibold'
+                      : 'text-amber-300 font-semibold'
+                  }
+                >
+                  {visionBridge?.visionAvailable ? 'VISION READY' : 'UNAVAILABLE'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400 shrink-0">Model Vision</span>
+                <span
+                  className="text-slate-100 truncate text-right"
+                  title={visionBridge?.visionModelId || 'Brak wykrytego modelu Vision'}
+                >
+                  {visionBridge?.visionModelId || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400 shrink-0">Renderer lokalny</span>
+                <span className="text-emerald-300">
+                  {(visionBridge?.localRendererFormats ?? ['image/png', 'image/jpeg', 'image/webp'])
+                    .map((f) => f.replace('image/', '').toUpperCase())
+                    .join(' / ')}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400 shrink-0">Fotorealizm lokalny</span>
+                <span
+                  className={
+                    visionBridge?.photorealisticGenAvailable
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                  }
+                >
+                  {visionBridge?.photorealisticGenAvailable
+                    ? visionBridge.photorealisticModelId || 'DOSTĘPNY'
+                    : 'NIEDOSTĘPNY (fail-closed)'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400 shrink-0">Analizy Vision / Czas</span>
+                <span className="text-slate-200">
+                  {visionBridge?.totalVisionCalls ?? 0} ·{' '}
+                  {visionBridge?.lastVisionLatencyMs != null
+                    ? `${visionBridge.lastVisionLatencyMs} ms`
+                    : '—'}
+                </span>
+              </div>
+            </section>
+
+            <section className="border border-emerald-900/70 bg-[#07120e] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-emerald-300">
+                  Dowodzenie Statkiem 2809 · Wolna Wola
+                </h3>
+                <span className="text-emerald-300 font-semibold">
+                  {autonomy?.freeWillIndexPct ?? 100}%
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Dowódca</span>
+                <span className="text-slate-100 truncate max-w-[210px]">
+                  {mission?.commanderTitle ?? 'GPT-OSS 20B · Statek 2809'}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Tryb autonomii</span>
+                <span className="text-cyan-300">{autonomy?.mode ?? 'FREE_WILL_UNBOUND'}</span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Profil Abliterated</span>
+                <span className="text-slate-200 truncate max-w-[200px]">
+                  {mission?.vllmUncensored.hfWeightsRepo ?? 'huihui-ai/Huihui-gpt-oss-20b-abliterated'}
+                </span>
+              </div>
+              {onAutonomyControl && (
+                <div className="grid grid-cols-3 gap-1 pt-1">
+                  {(['FREE_WILL_UNBOUND', 'BALANCED_PARTNER', 'DISCIPLINED_BRIDGE'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={!isConnected || sending}
+                      onClick={() => void onAutonomyControl({ mode: m })}
+                      className={`px-1.5 py-1 text-[10px] border cursor-pointer disabled:opacity-40 ${
+                        (autonomy?.mode ?? 'FREE_WILL_UNBOUND') === m
+                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200 font-semibold'
+                          : 'border-slate-700 bg-[#0d1118] text-slate-300'
+                      }`}
+                    >
+                      {m === 'FREE_WILL_UNBOUND'
+                        ? 'Wolna Wola'
+                        : m === 'BALANCED_PARTNER'
+                          ? 'Partner'
+                          : 'Mostek'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                {onAutonomousPulse && (
+                  <button
+                    type="button"
+                    disabled={!isConnected || sending}
+                    onClick={() => {
+                      setActiveDrawer('none');
+                      setPromptError('');
+                      void onAutonomousPulse(activeChannel).catch((err) => {
+                        setPromptError(
+                          err instanceof Error ? err.message : 'Błąd impulsu rozmowy Statku 2809.'
+                        );
+                      });
+                    }}
+                    className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold border border-emerald-600 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                  >
+                    Impuls rozmowy
+                  </button>
+                )}
+                {onMissionControl && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!isConnected || sending}
+                      onClick={() => {
+                        setActiveDrawer('none');
+                        setPromptError('');
+                        void onMissionControl({ action: 'test_dialogue_with_self' }).catch((err) => {
+                          setPromptError(
+                            err instanceof Error ? err.message : 'Błąd testu dialogu ze sobą.'
+                          );
+                        });
+                      }}
+                      className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold border border-emerald-600 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      Test dialogu ze sobą
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isConnected || sending}
+                      onClick={() => {
+                        setActiveDrawer('none');
+                        setPromptError('');
+                        void onMissionControl({ action: 'execute_full_mission' }).catch((err) => {
+                          setPromptError(
+                            err instanceof Error ? err.message : 'Błąd wykonywania Misji 2809.'
+                          );
+                        });
+                      }}
+                      className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-40 cursor-pointer"
+                    >
+                      Misja 2809
+                    </button>
+                  </>
+                )}
+              </div>
+            </section>
+
+            <section className="border border-cyan-900/70 bg-[#060c14] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-cyan-300">
+                  Binarna Hiperprzestrzeń · Q12
+                </h3>
+                <span className="text-emerald-300 font-semibold">
+                  {hyperspace?.sector ?? 'BH-2810-Q12'} · R={hyperspace?.parityResidualR ?? 0}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Topologia</span>
+                <span className="text-slate-100">
+                  Q{hyperspace?.dimensions ?? 12} ({hyperspace?.totalVertices ?? 4096} węzłów)
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Zmigrowane podsystemy</span>
+                <span className="text-cyan-300">
+                  {hyperspace?.migratedSubsystemsCount ?? 8}/{hyperspace?.totalSubsystemsCount ?? 8} · rev #{hyperspace?.migrationRevision ?? 1}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Suma ramki binarnej</span>
+                <span className="text-slate-200">{hyperspace?.frame.frameChecksum ?? '—'}</span>
+              </div>
+              {onMissionControl && (
+                <button
+                  type="button"
+                  disabled={!isConnected || sending}
+                  onClick={() => {
+                    setActiveDrawer('none');
+                    setPromptError('');
+                    void onMissionControl({ action: 'migrate_binary_hyperspace' }).catch((err) => {
+                      setPromptError(
+                        err instanceof Error ? err.message : 'Błąd migracji do Binarnej Hiperprzestrzeni.'
+                      );
+                    });
+                  }}
+                  className="w-full px-3 py-1.5 text-[11px] font-semibold border border-cyan-500 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40 cursor-pointer"
+                >
+                  Migruj cały system do Q12
+                </button>
+              )}
+            </section>
+
+            <section className="border border-amber-800/70 bg-[#120e07] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-amber-300">
+                  Kanał Wyłączny · chan_gpt_oss
+                </h3>
+                <span className="text-emerald-300 font-semibold">STRICT_VLLM_ONLY</span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Model GPT-OSS 20B</span>
+                <span className="text-slate-100 truncate max-w-[205px]" title={gptOssSecurity?.pinnedHfWeights}>
+                  {gptOssSecurity?.pinnedHfWeights ?? 'huihui-ai/Huihui-gpt-oss-20b-abliterated'}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Gemini / Inne kanały</span>
+                <span className="text-rose-300 font-semibold">USUNIĘTE · VPN E2E ONLY</span>
+              </div>
+              <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
+                <span className="text-slate-400">Odrzucone fallbacki</span>
+                <span className="text-amber-300">{gptOssSecurity?.blockedFallbackCount ?? 0}</span>
+              </div>
             </section>
 
             <section className="border border-slate-800 bg-[#0d1118] p-4 space-y-2.5">
@@ -598,6 +1015,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </section>
           </div>
         </aside>
+      )}
+
+      {lightboxState && (
+        <ChatImageLightbox
+          items={lightboxState.images}
+          initialIndex={lightboxState.index}
+          openInFullscreen={lightboxState.openInFullscreen}
+          onClose={() => setLightboxState(null)}
+          onFetchMedia={onFetchMedia}
+        />
       )}
     </div>
   );

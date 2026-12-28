@@ -292,7 +292,7 @@ export class RootConsoleEngine {
       '/root/README_2809.md',
       [
         '# Statek Kosmiczny 2809 — Konsola /root Subagenta SI 2809',
-        'Host: ship2809-debian12 (Debian 12.10 Bookworm · 2809-OS Orbital LTS)',
+        'Host: ship2809-debian13 (Debian 13.0 Trixie · 2809-OS Orbital LTS)',
         'Wszystkie polecenia wpisane w /root przetwarzają się natychmiast w odizolowanym środowisku VM',
         'i generują dedykowany raport działań Subagenta SI 2809 oraz log w /root/reports/.',
         '',
@@ -334,14 +334,15 @@ export class RootConsoleEngine {
     );
 
     this.writeVfsFile('/etc/hostname', `${this.ctx.hostname}\n`, '0644');
+    this.writeVfsFile('/etc/debian_version', '13.0\n', '0644');
     this.writeVfsFile(
       '/etc/os-release',
       [
         `PRETTY_NAME="${this.ctx.distroName}"`,
         'NAME="Debian GNU/Linux"',
-        'VERSION_ID="12"',
-        'VERSION="12.10 (bookworm)"',
-        'VERSION_CODENAME=bookworm',
+        'VERSION_ID="13"',
+        'VERSION="13 (trixie)"',
+        'VERSION_CODENAME=trixie',
         'ID=debian',
         'SHIP2809_INTEGRATION="NATIVE_KERNEL_AND_SYSTEMD"',
       ].join('\n'),
@@ -350,9 +351,9 @@ export class RootConsoleEngine {
     this.writeVfsFile(
       '/etc/apt/sources.list',
       [
-        'deb https://deb.debian.org/debian bookworm main contrib non-free-firmware',
-        'deb https://security.debian.org/debian-security bookworm-security main',
-        'deb https://deb.debian.org/debian bookworm-updates main',
+        'deb https://deb.debian.org/debian trixie main contrib non-free-firmware',
+        'deb https://security.debian.org/debian-security trixie-security main',
+        'deb https://deb.debian.org/debian trixie-updates main',
       ].join('\n'),
       '0644'
     );
@@ -368,6 +369,12 @@ export class RootConsoleEngine {
 
   public getHistory(): RootCommandReport[] {
     return this.history.map((r) => this.cloneReport(r));
+  }
+
+  public recordExternalReport(report: RootCommandReport): void {
+    const cloned = this.cloneReport(report);
+    this.lastReport = cloned;
+    this.history = [cloned, ...this.history].slice(0, 20);
   }
 
   private cloneReport(r: RootCommandReport): RootCommandReport {
@@ -520,7 +527,7 @@ export class RootConsoleEngine {
             {
               step: 'AUDIT_SEAL',
               target: 'systemd-journald-sealed',
-              detail: `Zapisano zdarzenie odmowy dostępu (EXIT 126) w dzienniku bezpieczeństwa Debian 12.`,
+              detail: `Zapisano zdarzenie odmowy dostępu (EXIT 126) w dzienniku bezpieczeństwa Debian 13 (Trixie).`,
               status: 'DONE',
               durationMs: 0.3,
             },
@@ -684,14 +691,14 @@ export class RootConsoleEngine {
     const sphere = this.ctx.getSphericalSnapshot();
     const vllm = this.ctx.getVllmTelemetry();
 
-    // 1. Classic Debian 12 inspection + control commands
+    // 1. Classic Debian 13 (Trixie) inspection + control commands
     if (normalized === 'uname -a' || cmd === 'uname') {
-      const out = `Linux ${this.ctx.hostname} ${this.ctx.kernelVersion} #1 SMP PREEMPT_RT Debian 12.10-2809 x86_64 GNU/Linux`;
+      const out = `Linux ${this.ctx.hostname} ${this.ctx.kernelVersion} #1 SMP PREEMPT_RT Debian 13.0-2809 x86_64 GNU/Linux`;
       return {
         classification: 'SYSTEMD_CONTROL',
         exitCode: 0,
         stdout: out,
-        subsystems: ['debian12-kernel', 'hypervisor-2809'],
+        subsystems: ['debian13-kernel', 'hypervisor-2809'],
         artifacts: [],
         actions: [
           {
@@ -704,7 +711,7 @@ export class RootConsoleEngine {
           {
             step: 'VERIFY_ARCH_ABI',
             target: this.ctx.hostname,
-            detail: `Potwierdzono architekturę ${this.ctx.architecture} oraz profil Debian 12.10-2809.`,
+            detail: `Potwierdzono architekturę ${this.ctx.architecture} oraz profil Debian 13.0-2809 (Trixie).`,
             status: 'DONE',
             durationMs: 0.3,
           },
@@ -712,21 +719,53 @@ export class RootConsoleEngine {
       };
     }
 
-    if (normalized === 'lsb_release -a' || normalized === 'cat /etc/os-release') {
-      const out = this.vfs.get('/etc/os-release')?.content || '';
+    if (cmd === 'lsb_release' || normalized === 'cat /etc/os-release' || normalized === 'cat /etc/debian_version') {
+      const out =
+        normalized === 'cat /etc/debian_version'
+          ? '13.0'
+          : `${this.vfs.get('/etc/os-release')?.content || ''}\nSHIP2809_AUTOPILOT="${this.ctx.autopilotEnabled ? 'ENABLED' : 'PAUSED'}"`;
       return {
         classification: 'SYSTEMD_CONTROL',
         exitCode: 0,
-        stdout: `${out}\nSHIP2809_AUTOPILOT="${this.ctx.autopilotEnabled ? 'ENABLED' : 'PAUSED'}"`,
-        subsystems: ['debian12-os', 'ship2809-ai-daemon'],
+        stdout: out,
+        subsystems: ['debian13-os', 'ship2809-ai-daemon'],
         artifacts: [],
         actions: [
           {
             step: 'INSPECT_OS_RELEASE',
-            target: '/etc/os-release',
+            target: normalized === 'cat /etc/debian_version' ? '/etc/debian_version' : '/etc/os-release',
             detail: `Zweryfikowano dystrybucję ${this.ctx.distroName} i status Autopilota SI.`,
             status: 'VERIFIED',
             durationMs: 0.5,
+          },
+        ],
+      };
+    }
+
+    if (cmd === 'hostnamectl') {
+      const out = [
+        ` Static hostname: ${this.ctx.hostname}`,
+        `       Icon name: computer-vm`,
+        `         Chassis: vm 🖴`,
+        `  Virtualization: kvm`,
+        `Operating System: ${this.ctx.distroName}`,
+        `          Kernel: Linux ${this.ctx.kernelVersion}`,
+        `    Architecture: ${this.ctx.architecture}`,
+        `     Init System: ${this.ctx.initSystem}`,
+      ].join('\n');
+      return {
+        classification: 'SYSTEMD_CONTROL',
+        exitCode: 0,
+        stdout: out,
+        subsystems: ['debian13-os', 'systemd'],
+        artifacts: [],
+        actions: [
+          {
+            step: 'QUERY_HOSTNAMECTL',
+            target: 'systemd-hostnamed',
+            detail: `Zweryfikowano host ${this.ctx.hostname} · Debian 13 (Trixie) · ${this.ctx.initSystem}.`,
+            status: 'VERIFIED',
+            durationMs: 0.4,
           },
         ],
       };
@@ -743,14 +782,14 @@ export class RootConsoleEngine {
           return {
             classification: 'SYSTEMD_CONTROL',
             exitCode: 1,
-            stdout: `Unit ${targetUnit} could not be found in ship2809-debian12.`,
+            stdout: `Unit ${targetUnit} could not be found in ${this.ctx.hostname}.`,
             subsystems: ['systemd'],
             artifacts: [],
             actions: [
               {
                 step: 'LOOKUP_SYSTEMD_UNIT',
                 target: targetUnit,
-                detail: `Nie znaleziono jednostki ${targetUnit} w konfiguracji systemd 252.`,
+                detail: `Nie znaleziono jednostki ${targetUnit} w konfiguracji systemd 257.`,
                 status: 'BLOCKED',
                 durationMs: 0.4,
               },
@@ -821,24 +860,25 @@ export class RootConsoleEngine {
 
     if (cmd === 'apt' || cmd === 'apt-get') {
       const sub = (args[0] || 'list').toLowerCase();
-      if (sub === 'upgrade' || sub === 'dist-upgrade' || sub === 'update') {
+      if (sub === 'upgrade' || sub === 'dist-upgrade' || sub === 'full-upgrade' || sub === 'update') {
         this.ctx.runAptUpgrade();
         return {
           classification: 'APT_SECURITY',
           exitCode: 0,
           stdout: [
-            `Hit:1 https://deb.debian.org/debian bookworm InRelease`,
-            `Hit:2 https://security.debian.org/debian-security bookworm-security InRelease`,
+            `Hit:1 https://deb.debian.org/debian trixie InRelease`,
+            `Hit:2 https://security.debian.org/debian-security trixie-security InRelease`,
+            `Hit:3 https://deb.debian.org/debian trixie-updates InRelease`,
             `Reading package lists... Done`,
-            `0 upgraded, 0 newly installed, 0 to remove (${this.ctx.installedPackagesCount} pakietów aktualnych, 0 CVE).`,
+            `0 upgraded, 0 newly installed, 0 to remove (${this.ctx.installedPackagesCount} pakietów Debian 13 Trixie aktualnych, 0 CVE).`,
           ].join('\n'),
-          subsystems: ['apt', 'unattended-upgrades', 'bookworm-security'],
+          subsystems: ['apt', 'unattended-upgrades', 'trixie-security'],
           artifacts: [],
           actions: [
             {
               step: 'VERIFY_GPG_REPO_SIGNATURES',
               target: '/etc/apt/sources.list',
-              detail: 'Zweryfikowano podpisy GPG repozytoriów Debian 12 Bookworm Security.',
+              detail: 'Zweryfikowano podpisy GPG repozytoriów Debian 13 Trixie Security.',
               status: 'VERIFIED',
               durationMs: 1.4,
             },
@@ -858,10 +898,10 @@ export class RootConsoleEngine {
         stdout: [
           'Listing... Done',
           this.ctx.pendingSecurityUpdates === 0
-            ? `0 upgradable packages (${this.ctx.installedPackagesCount} Debian 12.10 Bookworm packages up to date, 0 CVE).`
-            : `${this.ctx.pendingSecurityUpdates} security updates pending — run "apt upgrade".`,
+            ? `0 upgradable packages (${this.ctx.installedPackagesCount} Debian 13.0 Trixie packages up to date, 0 CVE).`
+            : `${this.ctx.pendingSecurityUpdates} security updates pending — run "apt full-upgrade".`,
         ].join('\n'),
-        subsystems: ['apt', 'bookworm-security'],
+        subsystems: ['apt', 'trixie-security'],
         artifacts: [],
         actions: [
           {
@@ -971,7 +1011,7 @@ export class RootConsoleEngine {
           '0 profiles are in complain mode.',
           '0 processes are unconfined.',
         ].join('\n'),
-        subsystems: ['apparmor-enforce', 'debian12-lsm'],
+        subsystems: ['apparmor-enforce', 'debian13-lsm'],
         artifacts: [],
         actions: [
           {
@@ -1075,7 +1115,7 @@ export class RootConsoleEngine {
         classification: 'AUTONOMOUS_MISSION',
         exitCode: 0,
         stdout: [
-          `=== Bastilla_OS Orbital Core <-> Debian 12.10 (Bookworm) Native OS Bridge ===`,
+          `=== Bastilla_OS Orbital Core <-> Debian 13.0 (Trixie) Native OS Bridge ===`,
           `Host / Kernel : ${this.ctx.hostname} · ${this.ctx.kernelVersion}`,
           `Autopilot OS  : ${this.ctx.autopilotEnabled ? `AKTYWNY (cykl #${this.ctx.cyclesCompleted}, co ${this.ctx.cycleIntervalSec}s)` : 'WSTRZYMANY'}`,
           `Wolna Wola SI : ${auto.mode} (${auto.freeWillIndexPct}%) · Nastrój: ${auto.currentMood}`,
@@ -1656,7 +1696,7 @@ export class RootConsoleEngine {
         classification: 'SYSTEMD_CONTROL',
         exitCode: 0,
         stdout: out,
-        subsystems: ['debian12-os'],
+        subsystems: ['debian13-os'],
         artifacts: [],
         actions: [
           {
@@ -1665,6 +1705,64 @@ export class RootConsoleEngine {
             detail: `Pobrano parametr systemowy „${cmd}”: ${out}`,
             status: 'VERIFIED',
             durationMs: 0.2,
+          },
+        ],
+      };
+    }
+
+    if (cmd === 'dpkg') {
+      const sub = (args[0] || '-l').toLowerCase();
+      const out =
+        sub === '--audit' || sub === '-C'
+          ? 'dpkg: 0 broken packages (Debian 13.0 Trixie database consistent).'
+          : [
+              'Desired=Unknown/Install/Remove/Purge/Hold',
+              '| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend',
+              'ii  base-files          13.8+deb13u1       amd64  Debian base system miscellaneous files',
+              'ii  linux-image-6.12    6.12.22-ship2809   amd64  Linux 6.12 PREEMPT_RT orbital kernel',
+              'ii  systemd             257.5-2~deb13u1    amd64  system and service manager',
+              'ii  openssl             3.5.0-1~deb13u1    amd64  Secure Sockets Layer toolkit',
+              'ii  nftables            1.1.2-1            amd64  Program to control packet filtering rules',
+              `... (${this.ctx.installedPackagesCount} packages installed, 0 upgradable)`,
+            ].join('\n');
+      return {
+        classification: 'APT_SECURITY',
+        exitCode: 0,
+        stdout: out,
+        subsystems: ['dpkg', 'debian13-os'],
+        artifacts: [],
+        actions: [
+          {
+            step: 'QUERY_DPKG_DB',
+            target: '/var/lib/dpkg/status',
+            detail: `Zweryfikowano bazę dpkg Debian 13 (Trixie): ${this.ctx.installedPackagesCount} pakietów OK.`,
+            status: 'VERIFIED',
+            durationMs: 0.5,
+          },
+        ],
+      };
+    }
+
+    if (cmd === 'dmesg') {
+      return {
+        classification: 'SYSTEMD_CONTROL',
+        exitCode: 0,
+        stdout: [
+          `[    0.000000] Linux version ${this.ctx.kernelVersion} (ship2809@trixie) #1 SMP PREEMPT_RT`,
+          `[    0.412890] LSM: AppArmor initialized (24 profiles ENFORCE)`,
+          `[    1.104218] dm-crypt: LUKS2 + Dual-AEAD 512-bit vault mounted`,
+          `[    2.338901] systemd[1]: ${this.ctx.initSystem} running in system mode (Debian 13 Trixie)`,
+          `[    2.809000] bastilla-core: orbital bridge online (autopilot=${this.ctx.autopilotEnabled ? 'ON' : 'PAUSED'})`,
+        ].join('\n'),
+        subsystems: ['debian13-kernel', 'systemd-journald-sealed'],
+        artifacts: [],
+        actions: [
+          {
+            step: 'READ_KERNEL_RING_BUFFER',
+            target: '/dev/kmsg',
+            detail: `Odczytano bufor jądra ${this.ctx.kernelVersion}.`,
+            status: 'VERIFIED',
+            durationMs: 0.4,
           },
         ],
       };
@@ -1702,7 +1800,7 @@ export class RootConsoleEngine {
           ? [
               'Netid  State   Recv-Q  Send-Q   Local Address:Port     Peer Address:Port  Process',
               'udp    UNCONN  0       0        10.28.9.2:51820        0.0.0.0:*          wg2809 (VPN E2E)',
-              'tcp    LISTEN  0       512      127.0.0.1:8100         0.0.0.0:*          vllm-h200-inference',
+              'tcp    LISTEN  0       512      127.0.0.1:8100         0.0.0.0:*          vllm-h200-inference (VM-sandbox; host wymaga zewn. GPU)',
               'tcp    LISTEN  0       128      10.28.9.2:2809         0.0.0.0:*          ship2809-ai-daemon',
             ].join('\n')
           : [
@@ -1755,7 +1853,7 @@ export class RootConsoleEngine {
         stdout: [
           'Konsola /root Subagenta SI 2809 — obsługuje dowolne polecenia systemowe, VFS oraz swobodne dyrektywy:',
           '  1) Pliki i powłoka /root: ls, cd, pwd, cat, mkdir, touch, echo ... > plik, grep, find, cp, mv, rm, stat, wc',
-          '  2) Debian 12 & GPU/AEAD : uname -a, systemctl [start|stop|restart <unit>], apt upgrade, nvidia-smi, free, df, aa-status, nft',
+          '  2) Debian 13 & GPU/AEAD : hostnamectl, lsb_release -a, uname -a, dpkg -l, dmesg, systemctl, apt full-upgrade, nvidia-smi, free, df, aa-status, nft',
           '  3) Dowolne polecenia /root: wpisz np. "/root audyt aead + gpu --verify" lub dowolną instrukcję —',
           '     każde polecenie uruchamia dedykowany potok działań Subagenta SI 2809 i zapisuje raport w /root/reports/.',
         ].join('\n'),
@@ -1777,12 +1875,13 @@ export class RootConsoleEngine {
       const hasApiToken = Boolean((process.env.CLOUDFLARE_API_TOKEN || '').trim());
       const hasWorkerUrl = Boolean((process.env.CLOUDFLARE_WORKER_URL || '').trim());
       const localPort = process.env.LOCAL_CF_WORKER_PORT || '8787';
+      const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim() || 'nie skonfigurowano';
       return {
         classification: 'NETWORK_VPN',
         exitCode: 0,
         stdout: [
           `=== Cloudflare 2809 Runtime Status (VM + Cloud) ===`,
-          `Konto docelowe   : 8b4fc8cc0b4ff64c37b130683d86face · Worker: ship-2809-edge`,
+          `Konto docelowe   : ${accountId} · Worker: ship-2809-edge`,
           `VM Local Edge    : http://127.0.0.1:${localPort} (Node 22 + node:sqlite D1 + Disk KV + DO + MCP + Cron)`,
           `Bundle Workera   : .wrangler/dist-worker/index.js + dist/ (wrangler deploy --dry-run)`,
           `Zdalne Cloud API : ${hasApiToken ? 'TOKEN USTAWIONY' : 'BRAK CLOUDFLARE_API_TOKEN (wymagany do publikacji na workers.dev)'}`,

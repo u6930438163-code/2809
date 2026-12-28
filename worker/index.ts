@@ -21,9 +21,12 @@ import type {
 
 export { ShipAgentCoordinatorDO };
 
-async function checkDoRateLimit(env: ShipWorkerEnv, clientKey: string): Promise<{ allowed: boolean; retryAfterSeconds: number; unavailable?:boolean }> {
+async function checkDoRateLimit(
+  env: ShipWorkerEnv,
+  clientKey: string
+): Promise<{ allowed: boolean; retryAfterSeconds: number; unavailable?: boolean }> {
   if (!env.SHIP_AGENT_DO) {
-    return { allowed: false, retryAfterSeconds: 1, unavailable:true };
+    return { allowed: false, retryAfterSeconds: 1, unavailable: true };
   }
   try {
     const id = env.SHIP_AGENT_DO.idFromName('ship-2809-primary');
@@ -33,14 +36,14 @@ async function checkDoRateLimit(env: ShipWorkerEnv, clientKey: string): Promise<
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: clientKey, windowMs: 60_000, maxRequests: 120 }),
     });
-    if(!res.ok)return {allowed:false,retryAfterSeconds:1,unavailable:true};
+    if (!res.ok) return { allowed: false, retryAfterSeconds: 1, unavailable: true };
     const data = (await res.json()) as { allowed?: boolean; retryAfterSeconds?: number };
     return {
       allowed: data.allowed === true,
       retryAfterSeconds: Number(data.retryAfterSeconds || 0),
     };
   } catch {
-    return { allowed: false, retryAfterSeconds: 1, unavailable:true };
+    return { allowed: false, retryAfterSeconds: 1, unavailable: true };
   }
 }
 
@@ -56,27 +59,141 @@ export default {
       );
     }
 
-    if (isPreviewRelayPath(url.pathname)) return forwardPreviewRelay(request,env);
+    if (isPreviewRelayPath(url.pathname)) return forwardPreviewRelay(request, env);
 
     if (isOriginApiPath(url.pathname)) {
-      if(request.method==='OPTIONS')return forwardOriginApi(request,env);
-      const auth=await verifyWorkerApiAuth(request,env,'mcp');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
-      const rate=await checkDoRateLimit(env,`origin:${request.headers.get('cf-connecting-ip')||'edge'}`);
-      if(!rate.allowed)return Response.json({ok:false,code:rate.unavailable?'RATE_LIMIT_UNAVAILABLE':'RATE_LIMITED'},{status:rate.unavailable?503:429,headers:{...corsHeaders,'Retry-After':String(Math.max(1,rate.retryAfterSeconds))}});
-      return forwardOriginApi(request,env);
+      if (request.method === 'OPTIONS') return forwardOriginApi(request, env);
+      const auth = await verifyWorkerApiAuth(request, env, 'mcp');
+      if (!auth.authorized) {
+        return Response.json({ ok: false, code: auth.code }, { status: auth.status, headers: corsHeaders });
+      }
+      const rate = await checkDoRateLimit(env, `origin:${request.headers.get('cf-connecting-ip') || 'edge'}`);
+      if (!rate.allowed) {
+        return Response.json(
+          { ok: false, code: rate.unavailable ? 'RATE_LIMIT_UNAVAILABLE' : 'RATE_LIMITED' },
+          {
+            status: rate.unavailable ? 503 : 429,
+            headers: { ...corsHeaders, 'Retry-After': String(Math.max(1, rate.retryAfterSeconds)) },
+          }
+        );
+      }
+      return forwardOriginApi(request, env);
+    }
+
+    // 0. Minimal public edge health & fail-closed VPN-only guards
+    if (url.pathname === '/api/health') {
+      return Response.json(
+        {
+          ok: true,
+          status: 'edge-fail-closed',
+          onlyVpnAllowed: true,
+          cleartextBlocked: true,
+          channelLocked: 'chan_gpt_oss',
+          modelLocked: 'openai/gpt-oss-20b',
+          revision: 'edge-8e0da9ee',
+        },
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
+    if (url.pathname === '/api/vpn/status' || url.pathname === '/api/telemetry') {
+      const auth = await verifyWorkerApiAuth(request, env, 'api');
+      if (!auth.authorized) {
+        return Response.json(
+          { ok: false, code: auth.code, error: auth.error || 'Autoryzacja wymagana.' },
+          { status: auth.status, headers: corsHeaders }
+        );
+      }
+      if (url.pathname === '/api/vpn/status' && url.searchParams.get('revision') === '1') {
+        return Response.json(
+          { revision: 'edge-8e0da9ee' },
+          { status: 200, headers: { ...corsHeaders, 'Cache-Control': 'no-store' } }
+        );
+      }
+      return Response.json(
+        {
+          ok: true,
+          status: 'edge-authenticated',
+          onlyVpnAllowed: true,
+          cleartextBlocked: true,
+          channelLocked: 'chan_gpt_oss',
+          modelLocked: 'openai/gpt-oss-20b',
+          revision: 'edge-8e0da9ee',
+          tunnel: {
+            status: 'disconnected',
+            tunnelId: 'edge-fail-closed',
+            onlyVpnAllowed: true,
+            cleartextBlocked: true,
+            clientVpnIp: '10.28.9.10',
+            peerVpnIp: '10.28.9.1',
+            connectedAt: null,
+            rxPackets: 0,
+            txPackets: 0,
+            blockedAttempts: 0,
+            externalWireGuard: { configured: false, endpoint: null },
+          },
+          shipTelemetry: {
+            hullIntegrityPct: 100,
+            shieldStrengthPct: 98,
+            propulsionMode: 'ION_CRUISE',
+            reactorOutputMw: 480,
+          },
+          computerTelemetry: {
+            defenseState: {
+              cloakMode: 'PHANTOM_ZERO_TRACE',
+              armedTrapsCount: 6,
+              totalTrappedCount: 0,
+              antiSphereShield: {
+                phaseInversionPct: 100,
+                cloakMode: 'PHANTOM_ZERO_TRACE',
+                steradiansMasked: '4π sr',
+                radarCrossSectionSqM: 0,
+                stealthAttenuationDb: -99.4,
+              },
+            },
+            chatModel: {
+              status: 'OFFLINE',
+              modelId: 'openai/gpt-oss-20b',
+              contextWindowTokens: 32768,
+              totalCalls: 0,
+            },
+          },
+        },
+        { status: 200, headers: corsHeaders }
+      );
+    }
+
+    if (
+      url.pathname === '/api/vpn/handshake' ||
+      url.pathname === '/api/chat' ||
+      url.pathname.startsWith('/api/chat/') ||
+      url.pathname === '/api/factory-reset'
+    ) {
+      return Response.json(
+        {
+          ok: false,
+          code: 'VPN_E2E_REQUIRED',
+          error:
+            'Zablokowano (403 fail-closed): jedyną dozwoloną drogą komunikacji jest szyfrowany tunel VPN E2E (chan_gpt_oss / GPT-OSS 20B) na hoście origin 2809.',
+        },
+        { status: 403, headers: corsHeaders }
+      );
     }
 
     // 1. MCP Streamable HTTP endpoint (protected by DO rate limiting as well)
     if (url.pathname === '/mcp') {
       if (request.method !== 'OPTIONS') {
-        const auth=await verifyWorkerApiAuth(request,env,'mcp');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
+        const auth = await verifyWorkerApiAuth(request, env, 'mcp');
+        if (!auth.authorized) {
+          return Response.json({ ok: false, code: auth.code }, { status: auth.status, headers: corsHeaders });
+        }
         const clientIp = request.headers.get('cf-connecting-ip') || 'edge-mcp';
         const rate = await checkDoRateLimit(env, `mcp:${clientIp}`);
         if (!rate.allowed) {
           return Response.json(
             { ok: false, code: 'RATE_LIMITED', error: 'Przekroczono limit żądań MCP.' },
             {
-              status: rate.unavailable?503:429,
+              status: rate.unavailable ? 503 : 429,
               headers: { ...corsHeaders, 'Retry-After': String(Math.max(1, rate.retryAfterSeconds)) },
             }
           );
@@ -87,7 +204,10 @@ export default {
 
     // 2. WebSocket endpoint routed via Durable Object (ShipAgentCoordinatorDO)
     if (url.pathname === '/ws') {
-      const auth=await verifyWorkerApiAuth(request,env,'api');if(!auth.authorized)return Response.json({ok:false,code:auth.code},{status:auth.status,headers:corsHeaders});
+      const auth = await verifyWorkerApiAuth(request, env, 'api');
+      if (!auth.authorized) {
+        return Response.json({ ok: false, code: auth.code }, { status: auth.status, headers: corsHeaders });
+      }
       if (!isWorkerRequestOriginAllowed(request, env)) {
         return Response.json(
           { ok: false, code: 'CORS_ORIGIN_DENIED', error: 'Niedozwolony Origin dla WebSocket.' },
@@ -110,7 +230,7 @@ export default {
         {
           ok: true,
           worker: env.CLOUDFLARE_WORKER_NAME || 'ship-2809-edge',
-          accountId: env.CLOUDFLARE_ACCOUNT_ID || '8b4fc8cc0b4ff64c37b130683d86face',
+          accountIdConfigured: Boolean((env.CLOUDFLARE_ACCOUNT_ID || '').trim()),
           bindings: {
             kv: Boolean(env.SHIP_KV),
             d1: Boolean(env.SHIP_DB),
@@ -145,7 +265,7 @@ export default {
         return Response.json(
           { ok: false, code: 'RATE_LIMITED', error: 'Przekroczono limit żądań do Cloudflare Worker.' },
           {
-            status: rate.unavailable?503:429,
+            status: rate.unavailable ? 503 : 429,
             headers: { ...corsHeaders, 'Retry-After': String(Math.max(1, rate.retryAfterSeconds)) },
           }
         );

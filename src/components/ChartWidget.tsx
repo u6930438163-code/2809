@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { BarChart3 } from 'lucide-react';
-import type { ChartWidgetData } from '../utils/interactive-block-parser';
+import type { ChartWidgetData } from '../utils/interactiveBlockParser';
 import {
   Area,
   AreaChart,

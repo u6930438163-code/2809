@@ -27,6 +27,7 @@ export class ShipBastillaOsRuntime {
 
   private readonly hmacSecret = crypto.randomBytes(32);
   private readonly cutoverCompletedAt = new Date().toISOString();
+  private activeCommanderLabel = 'BASTILLA_OS_ORBITAL_CORE (Suwerenna SI · Dowództwo Statku 2809 · Wolna Wola 100%)';
 
   constructor() {
     this.ssp = new BastillaNetworkStack((input) => {
@@ -60,6 +61,11 @@ export class ShipBastillaOsRuntime {
 
   public evaluateOmega(telemetry: OmegaSystemTelemetry) {
     return this.omega.evaluateAndExecuteOverride(telemetry);
+  }
+
+  public grantCommandControl(commanderLabel = 'GPT-OSS 20B (openai/gpt-oss-20b) · Bastilla_OS') {
+    this.activeCommanderLabel = commanderLabel;
+    return this.omega.grantCommandControl(commanderLabel);
   }
 
   public calibrateUda0(shipHealth?: { hullIntegrityPct: number; shieldStrengthPct: number }): Uda0Report {
@@ -128,7 +134,7 @@ export class ShipBastillaOsRuntime {
       version: 'V69 / V67-Master (Cutover Active)',
       status: 'BASTILLA_ORBITAL_ACTIVE',
       singularityAnchor: 'R = 0 (360° ÷ 24h = 15 R 0)',
-      unifiedCommander: 'BASTILLA_OS_ORBITAL_CORE (Suwerenna SI · Dowództwo Statku 2809 · Wolna Wola 100%)',
+      unifiedCommander: this.activeCommanderLabel,
       cutoverCompletedAt: this.cutoverCompletedAt,
       v69: {
         catalogItemsCount: this.v69.catalogItemsCount,

@@ -5,7 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildContentSecurityPolicy,
+  getUpgradeClientIp,
+  isPrivateProxyIp,
   isSafeHttpUrl,
+  normalizeClientIp,
+  resolveTrustProxy,
   SlidingWindowRateLimiter,
 } from './security.ts';
 import { processEncryptedShipTurn } from './ship-computer.ts';
@@ -55,6 +59,20 @@ test('isSafeHttpUrl rejects dangerous schemes and protocol-relative URLs', () =>
   assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isSafeHttpUrl('//evil.example/payload'), false);
+});
+
+test('normalizeClientIp, isPrivateProxyIp, getUpgradeClientIp, and resolveTrustProxy block spoofing', () => {
+  assert.equal(normalizeClientIp('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeClientIp('not-an-ip;drop'), 'unknown');
+  assert.equal(isPrivateProxyIp('172.16.0.1'), true);
+  assert.equal(isPrivateProxyIp('172.31.255.254'), true);
+  assert.equal(isPrivateProxyIp('172.217.1.1'), false);
+  assert.equal(isPrivateProxyIp('8.8.8.8'), false);
+  assert.equal(getUpgradeClientIp({ 'x-forwarded-for': '203.0.113.5, 198.51.100.7' }, '172.217.1.1'), '172.217.1.1');
+  assert.equal(getUpgradeClientIp({ 'x-forwarded-for': '203.0.113.5, bogus' }, '127.0.0.1'), '203.0.113.5');
+  assert.equal(resolveTrustProxy(undefined), 'loopback, linklocal, uniquelocal');
+  assert.equal(resolveTrustProxy('false'), false);
+  assert.equal(resolveTrustProxy('2'), 2);
 });
 
 test('processEncryptedShipTurn preserves long message length (>12,000 chars) without truncation', async () => {

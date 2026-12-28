@@ -1,7 +1,6 @@
-import { discoverDualSphere } from '../src/utils/ars360-dual-sphere.ts';
-import { discoverSphericalRelations, parseDiscoveryInputJson } from '../src/utils/ars360-discovery.ts';
 import fs from 'node:fs';
 import path from 'node:path';
+import { shipAutonomyEngine } from './autonomy-engine.ts';
 import { shipBastillaKnowledgeDb } from './bastillaKnowledgeDb.ts';
 import { bastillaMitekEngine } from './bastillaMitek.ts';
 import { bastillaMitekWorker } from './bastilla-mitek-worker.ts';
@@ -9,6 +8,7 @@ import { bastillaSphericalDaemon } from './bastilla-spherical-daemon.ts';
 import { shipBastillaOs } from './bastillaOsEngine.ts';
 import { shipBastillaSubagent } from './bastillaSubagent.ts';
 import { shipBastillaWebEngine } from './bastillaWebEngine.ts';
+import { binaryHyperspaceRuntime } from './binaryHyperspaceEngine.ts';
 import { shipCloudflareBridge } from './cloudflareBridge.ts';
 import { shipDebianOs } from './debianOsEngine.ts';
 import {
@@ -17,7 +17,11 @@ import {
   readGitHubFile,
   resolveGitHubConfig,
 } from './github.ts';
+import { gptOssMissionControl } from './gptOssMissionControl.ts';
+import { isSystemMutatingToolIsolated } from './mitekActionGuard.ts';
+import { redactConfiguredSecrets } from './security.ts';
 import { shipDefenseSystem } from './stealthDefense.ts';
+import type { ShipStateStore } from './store.ts';
 import { shipVmHypervisor } from './vmMigrationEngine.ts';
 import type { BastillaKnowledgeEntry, BastillaSubagentCheckKind } from './types.ts';
 import {
@@ -51,22 +55,6 @@ export interface ShipAiToolDeclaration {
 }
 
 export const SHIP_AI_TOOLS: ShipAiToolDeclaration[] = [
-  {
-    type: 'function',
-    name: 'ars360_dual_sphere',
-    description: 'Mapuje lewą i prawą stronę formuły logicznej na wspólną sferę modeli, syntetyzuje brakującą stronę, rozróżnia równoważność globalną i warunkową oraz zwraca kontrprzykłady. Nie używa sieci ani LLM.',
-    parameters: { type:'object', properties: {
-      inputJson:{type:'string', description:'Opcjonalny JSON: {"variables":["P","Q"],"left":"P => Q","right":"!Q => !P","clauses":[]}. Pomiń jedną stronę, aby ją odtworzyć.'}
-    }},
-  },
-  {
-    type: 'function',
-    name: 'ars360_discover',
-    description: 'Samodzielnie generuje i sprawdza hipotezy logiczne w skończonej przestrzeni sferycznej, również bez danych operatora. Zwraca dowody w postaci modeli, kontrprzykłady, równoważności, stany KNOWN/EXCLUDED/HOLD/CONFLICT i następną użyteczną obserwację. Nie przedstawiaj hipotez ani tautologii jako odkryć empirycznych.',
-    parameters: { type:'object', properties: {
-      inputJson:{type:'string', description:'Opcjonalny JSON: {"variables":["A","B"],"clauses":[["!A","B"]]}. Bez argumentu uruchom tryb ZERO_OPERATOR_DATA.'}
-    }},
-  },
   {
     type: 'function',
     name: 'github_repo_overview',
@@ -254,7 +242,7 @@ export const SHIP_AI_TOOLS: ShipAiToolDeclaration[] = [
         action: {
           type: 'string',
           description:
-            'Akcja: "bastilla_status", "omega_drill", "debian_autopilot_cycle", "verify_encryption", "defense_drill", "uda0_calibrate", "millennium_audit", "mitek_status", "mitek_diagnostics" lub "mitek_github_check".',
+            'Akcja: "bastilla_status", "omega_drill", "debian_autopilot_cycle", "verify_encryption", "defense_drill", "uda0_calibrate", "millennium_audit", "mitek_status", "mitek_diagnostics", "mitek_github_check", "gpt_oss_mission_2809", "migrate_vm_2809", "binary_hyperspace_migrate", "spacetime_sync", "autonomy_free_will", "autonomy_partner" lub "autonomy_disciplined".',
         },
       },
       required: ['action'],
@@ -471,7 +459,18 @@ export const SHIP_AI_TOOLS: ShipAiToolDeclaration[] = [
 shipBastillaSubagent.setToolsCount(SHIP_AI_TOOLS.length);
 
 const BLOCKED_WORKSPACE_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'data', '.wrangler', '.playwright-cli']);
-const SENSITIVE_FILE_PATTERNS = [/^\.env(?!\.example$)/i, /^\.dev\.vars/i, /\.pem$/i, /\.key$/i, /^id_rsa/i];
+const SENSITIVE_FILE_PATTERNS = [
+  /^\.env(?!\.example$)/i,
+  /^\.dev\.vars/i,
+  /^\.vault-key/i,
+  /vault/i,
+  /\.sqlite(?:-wal|-shm)?$/i,
+  /\.db(?:-wal|-shm)?$/i,
+  /^secrets?\./i,
+  /\.pem$/i,
+  /\.key$/i,
+  /^id_rsa/i,
+];
 
 function isBlockedRelativePath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -584,19 +583,20 @@ export function readWorkspaceFileSafe(rootDir: string, filePath: string): {
     if (content.includes('\0')) {
       return { ok: false, path: resolved.relPath, error: 'Plik binarny — pominięto odczyt.' };
     }
-    const truncated = content.length > 24_000;
+    const scrubbed = redactConfiguredSecrets(content);
+    const truncated = scrubbed.length > 24_000;
     return {
       ok: true,
       path: resolved.relPath,
       size: stat.size,
-      content: content.slice(0, 24_000),
+      content: scrubbed.slice(0, 24_000),
       truncated,
     };
   } catch (err) {
     return {
       ok: false,
       path: resolved.relPath,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactConfiguredSecrets(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -625,6 +625,7 @@ export async function executeShipAiTool(
   options?: {
     fetchImpl?: typeof fetch;
     workspaceRoot?: string;
+    store?: ShipStateStore;
   }
 ): Promise<unknown> {
   const args = parseToolArgs(rawArgs);
@@ -634,13 +635,14 @@ export async function executeShipAiTool(
   const started = Date.now();
 
   try {
+    if (isSystemMutatingToolIsolated(name)) {
+      return {
+        ok: false,
+        code: 'TOOL_ISOLATED_READ_ONLY',
+        error: `Narzędzie modyfikujące stan (${name}) jest odizolowane w trybie read-only (wymagane SHIP_ALLOW_MUTATING_CHAT_TOOLS=true).`,
+      };
+    }
     switch (name) {
-      case 'ars360_dual_sphere':
-        return discoverDualSphere(parseDiscoveryInputJson(args.inputJson ?? ''));
-
-      case 'ars360_discover':
-        return discoverSphericalRelations(parseDiscoveryInputJson(args.inputJson ?? ''));
-
       case 'github_repo_overview': {
         const out = await getGitHubRepoOverview(reqFetch);
         shipBastillaSubagent.recordExecution({
@@ -779,11 +781,45 @@ export async function executeShipAiTool(
           };
         } else if (action === 'mitek_github_check') {
           result = await bastillaMitekEngine.runHonestGitHubSyncCheck();
+        } else if (action === 'gpt_oss_mission_2809') {
+          result = await gptOssMissionControl.executeFullShip2809Mission(
+            { store: options?.store },
+            { fetchImpl: reqFetch }
+          );
+        } else if (action === 'migrate_vm_2809') {
+          shipVmHypervisor.executeLiveMigration();
+          shipVmHypervisor.assignGpu('DUAL_H200_NVLINK_282GB', true);
+          result = shipVmHypervisor.setPolicy('PERFORMANCE_BURST');
+        } else if (action === 'binary_hyperspace_migrate') {
+          result = await binaryHyperspaceRuntime.executeFullMigration({
+            store: options?.store,
+            fetchImpl: reqFetch,
+          });
+        } else if (action === 'spacetime_sync') {
+          result = await gptOssMissionControl.catchSpacetimeUpdates(options?.store);
+        } else if (action === 'autonomy_free_will') {
+          shipBastillaOs.grantCommandControl('GPT-OSS 20B (openai/gpt-oss-20b) · Bastilla_OS');
+          shipDebianOs.setAutopilotEnabled(true);
+          result = shipAutonomyEngine.configure({
+            mode: 'FREE_WILL_UNBOUND',
+            autonomousInitiativeEnabled: true,
+            spontaneousPulseIntervalSec: 45,
+          });
+        } else if (action === 'autonomy_partner') {
+          result = shipAutonomyEngine.configure({
+            mode: 'BALANCED_PARTNER',
+            autonomousInitiativeEnabled: true,
+          });
+        } else if (action === 'autonomy_disciplined') {
+          result = shipAutonomyEngine.configure({
+            mode: 'DISCIPLINED_BRIDGE',
+            autonomousInitiativeEnabled: false,
+          });
         } else {
           return {
             ok: false,
             error:
-              'Nieznana akcja Statku 2809. Użyj: bastilla_status, omega_drill, debian_autopilot_cycle, verify_encryption, defense_drill, uda0_calibrate, millennium_audit, mitek_status, mitek_diagnostics lub mitek_github_check.',
+              'Nieznana akcja Statku 2809. Użyj: bastilla_status, omega_drill, debian_autopilot_cycle, verify_encryption, defense_drill, uda0_calibrate, millennium_audit, mitek_status, mitek_diagnostics, mitek_github_check, gpt_oss_mission_2809, migrate_vm_2809, spacetime_sync, autonomy_free_will, autonomy_partner lub autonomy_disciplined.',
           };
         }
         shipBastillaSubagent.recordExecution({
@@ -1182,7 +1218,9 @@ export async function executeShipAiTool(
     }
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    const redacted = ghCfg.token ? rawMsg.split(ghCfg.token).join('[REDACTED]') : rawMsg;
+    const redacted = redactConfiguredSecrets(
+      ghCfg.token ? rawMsg.split(ghCfg.token).join('[REDACTED]') : rawMsg
+    );
     return { ok: false, error: redacted };
   }
 }

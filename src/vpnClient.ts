@@ -11,7 +11,22 @@ import type {
 
 const VPN_HKDF_SALT = new TextEncoder().encode('ship-2809-vpn-e2e-salt-v1');
 export const CLIENT_UPLOAD_CHUNK_BYTES = 6 * 1024 * 1024; // 6 MiB raw per encrypted VPN frame
-const SAFE_THUMBNAIL_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const SAFE_THUMBNAIL_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const SAFE_FETCH_MEDIA_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MEDIA_ID_RE = /^med_[a-f0-9]{24}$/;
+
+export interface FetchedMediaAsset {
+  mediaId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  sha256Short: string;
+  caption?: string;
+  blob: Blob;
+  blobUrl: string;
+}
 
 function toBase64(bytes: Uint8Array): string {
   const CHUNK = 0x8000;
@@ -83,16 +98,25 @@ export interface HandshakeBootstrapResponse {
   auditLog: VpnPacketLogEntry[];
 }
 
+function createPacketNonce(): string {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(18));
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 export class ClientVpnTunnel {
   private tunnelId: string | null = null;
   private aesKey: CryptoKey | null = null;
+  private sessionToken: string | null = null;
   private honeypotSelfTestToken: string | null = null;
   private seq = 0;
+  private lastServerSeq = 0;
   private manuallyDisconnected = false;
   private connectPromise: Promise<HandshakeBootstrapResponse> | null = null;
+  private mediaCache = new Map<string, FetchedMediaAsset>();
+  private mediaInflight = new Map<string, Promise<FetchedMediaAsset>>();
 
   isConnected(): boolean {
-    return Boolean(this.tunnelId && this.aesKey);
+    return Boolean(this.tunnelId && this.aesKey && this.sessionToken);
   }
 
   isManuallyDisconnected(): boolean {
@@ -101,6 +125,10 @@ export class ClientVpnTunnel {
 
   getTunnelId(): string | null {
     return this.tunnelId;
+  }
+
+  getSessionToken(): string | null {
+    return this.sessionToken;
   }
 
   async connect(): Promise<HandshakeBootstrapResponse> {
@@ -180,43 +208,46 @@ export class ClientVpnTunnel {
     this.tunnelId = tunnelId;
     this.aesKey = aesKey;
     this.seq = 0;
+    this.lastServerSeq = 0;
 
-    let messages: ShipMessage[] = [];
-    let auditLog: VpnPacketLogEntry[] = [];
-
-    if (data.encryptedBootstrap && typeof data.encryptedBootstrap === 'object') {
-      const boot = data.encryptedBootstrap as {
-        transport: string;
-        tunnelId: string;
-        seq: number;
-        iv: string;
-        ciphertext: string;
-        target: ChatTarget;
-      };
-      if (boot.transport !== 'vpn-e2e' || boot.tunnelId !== tunnelId) {
-        throw new Error('Nieprawidłowa zaszyfrowana ramka startowa spoza tunelu VPN E2E.');
-      }
-      const bootAad = new TextEncoder().encode(`${boot.tunnelId}:s2c:${boot.seq}:${boot.target}`);
-      const decryptedBoot = await window.crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: fromBase64(boot.iv), additionalData: bootAad, tagLength: 128 },
-        aesKey,
-        fromBase64(boot.ciphertext)
-      );
-      const parsedBoot = JSON.parse(new TextDecoder().decode(decryptedBoot)) as {
-        messages?: ShipMessage[];
-        auditLog?: VpnPacketLogEntry[];
-        honeypotSelfTestToken?: string;
-      };
-      messages = Array.isArray(parsedBoot.messages) ? parsedBoot.messages : [];
-      auditLog = Array.isArray(parsedBoot.auditLog) ? parsedBoot.auditLog : [];
-      this.honeypotSelfTestToken =
-        typeof parsedBoot.honeypotSelfTestToken === 'string' && parsedBoot.honeypotSelfTestToken.trim()
-          ? parsedBoot.honeypotSelfTestToken.trim()
-          : null;
-    } else {
-      messages = Array.isArray(data.messages) ? data.messages : [];
-      auditLog = Array.isArray(data.auditLog) ? data.auditLog : [];
+    if (!data.encryptedBootstrap || typeof data.encryptedBootstrap !== 'object') {
+      throw new Error('Brak zaszyfrowanej ramki startowej VPN E2E (fail-closed).');
     }
+
+    const boot = data.encryptedBootstrap as {
+      transport: string;
+      tunnelId: string;
+      seq: number;
+      iv: string;
+      ciphertext: string;
+      target: ChatTarget;
+    };
+    if (boot.transport !== 'vpn-e2e' || boot.tunnelId !== tunnelId || (boot.target !== 'chan_gpt_oss' && boot.target !== 'chan_bastilla_mitek') || boot.seq < 1) {
+      throw new Error('Nieprawidłowa zaszyfrowana ramka startowa spoza tunelu VPN E2E.');
+    }
+    const bootAad = new TextEncoder().encode(`${boot.tunnelId}:s2c:${boot.seq}:${boot.target}`);
+    const decryptedBoot = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromBase64(boot.iv), additionalData: bootAad, tagLength: 128 },
+      aesKey,
+      fromBase64(boot.ciphertext)
+    );
+    const parsedBoot = JSON.parse(new TextDecoder().decode(decryptedBoot)) as {
+      messages?: ShipMessage[];
+      auditLog?: VpnPacketLogEntry[];
+      honeypotSelfTestToken?: string;
+      sessionToken?: string;
+    };
+    if (typeof parsedBoot.sessionToken !== 'string' || parsedBoot.sessionToken.trim().length < 16) {
+      throw new Error('Serwer nie dostarczył tokenu sesji wewnątrz zaszyfrowanego bootstrapu VPN E2E.');
+    }
+    this.sessionToken = parsedBoot.sessionToken.trim();
+    this.lastServerSeq = boot.seq;
+    const messages = Array.isArray(parsedBoot.messages) ? parsedBoot.messages : [];
+    const auditLog = Array.isArray(parsedBoot.auditLog) ? parsedBoot.auditLog : [];
+    this.honeypotSelfTestToken =
+      typeof parsedBoot.honeypotSelfTestToken === 'string' && parsedBoot.honeypotSelfTestToken.trim()
+        ? parsedBoot.honeypotSelfTestToken.trim()
+        : null;
 
     return {
       tunnel: data.tunnel,
@@ -229,39 +260,124 @@ export class ClientVpnTunnel {
 
   async disconnect(): Promise<VpnTunnelPublicState | null> {
     const id = this.tunnelId;
+    const token = this.sessionToken;
     this.manuallyDisconnected = true;
     this.tunnelId = null;
     this.aesKey = null;
+    this.sessionToken = null;
     this.honeypotSelfTestToken = null;
     this.seq = 0;
+    this.lastServerSeq = 0;
+    for (const cached of this.mediaCache.values()) {
+      URL.revokeObjectURL(cached.blobUrl);
+    }
+    this.mediaCache.clear();
+    this.mediaInflight.clear();
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
     const res = await fetch('/api/vpn/disconnect', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ transport: 'vpn-e2e', tunnelId: id }),
     });
     const data = await res.json().catch(() => ({}));
     return data.tunnel || null;
   }
 
-  async sendEncryptedAction(
+  async fetchMediaOverVpn(mediaId: string): Promise<FetchedMediaAsset> {
+    const cleanId = mediaId.trim();
+    if (!MEDIA_ID_RE.test(cleanId)) {
+      throw new Error('Nieprawidłowy identyfikator mediaId (wymagany format med_<24 hex>).');
+    }
+    const cached = this.mediaCache.get(cleanId);
+    if (cached) return cached;
+
+    const existing = this.mediaInflight.get(cleanId);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      const res = await this.sendEncryptedAction('chan_gpt_oss', {
+        kind: 'fetch_media',
+        mediaId: cleanId,
+        target: 'chan_gpt_oss',
+      });
+      const media = res.mediaData;
+      if (!media || !media.dataB64) {
+        throw new Error(`Serwer nie zwrócił danych obrazu dla ${cleanId}.`);
+      }
+      const mimeLower = (media.mimeType || '').toLowerCase();
+      if (!SAFE_FETCH_MEDIA_MIMES.has(mimeLower)) {
+        throw new Error(`Zablokowano niebezpieczny typ MIME obrazu: ${media.mimeType}.`);
+      }
+      const bytes = fromBase64(media.dataB64);
+      const blob = new Blob([bytes], { type: mimeLower });
+      const blobUrl = URL.createObjectURL(blob);
+      const asset: FetchedMediaAsset = {
+        mediaId: media.mediaId,
+        fileName: media.fileName,
+        mimeType: mimeLower,
+        sizeBytes: media.sizeBytes,
+        width: media.width,
+        height: media.height,
+        sha256Short: media.sha256Short,
+        caption: media.caption,
+        blob,
+        blobUrl,
+      };
+      this.mediaCache.set(cleanId, asset);
+      return asset;
+    })().finally(() => {
+      this.mediaInflight.delete(cleanId);
+    });
+
+    this.mediaInflight.set(cleanId, promise);
+    return promise;
+  }
+
+  // Keep the tunnel sequence ordered when a snapshot races a user command.
+  private pending: Promise<void> = Promise.resolve();
+  sendEncryptedAction(
     target: ChatTarget,
     action: Record<string, unknown>,
     allowReconnect = true
   ): Promise<VpnDecryptedResponsePayload> {
-    if (!this.tunnelId || !this.aesKey) {
+    const result = this.pending.then(() => this.transmit(target, action, allowReconnect));
+    this.pending = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  }
+
+  private async transmit(
+    target: ChatTarget,
+    action: Record<string, unknown>,
+    allowReconnect = true
+  ): Promise<VpnDecryptedResponsePayload> {
+    if (target !== 'chan_gpt_oss' && target !== 'chan_bastilla_mitek') {
+      throw new Error('Dozwolonymi kanałami komunikacji są: chan_gpt_oss oraz chan_bastilla_mitek.');
+    }
+
+    if (!this.tunnelId || !this.aesKey || !this.sessionToken) {
       if (allowReconnect && !this.manuallyDisconnected) {
         await this.connect();
-        return this.sendEncryptedAction(target, action, false);
+        return this.transmit(target, action, false);
       }
-      throw new Error('Tunel VPN E2E jest rozłączony — połączenie zablokowane.');
+      throw new Error('Tunel VPN E2E jest rozłączony (FAIL-CLOSED). Zestaw szyfrowane połączenie VPN przed wysłaniem komunikatu.');
     }
 
     this.seq += 1;
     const currentSeq = this.seq;
+    const packetNonce = createPacketNonce();
+    const sentAtMs = Date.now();
     const iv = window.crypto.getRandomValues(new Uint8Array(12));
-    const aad = new TextEncoder().encode(`${this.tunnelId}:c2s:${currentSeq}:${target}`);
-    const plaintext = new TextEncoder().encode(JSON.stringify(action));
+    const aad = new TextEncoder().encode(
+      `${this.tunnelId}:c2s:${currentSeq}:${target}:${packetNonce}:${sentAtMs}`
+    );
+    const plaintext = new TextEncoder().encode(JSON.stringify({ ...action, target }));
 
     const cipherBuf = await window.crypto.subtle.encrypt(
       { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
@@ -270,12 +386,18 @@ export class ClientVpnTunnel {
     );
 
     const res = await fetch('/api/vpn/packet', {
+      signal: action.kind === 'sync_snapshot' ? AbortSignal.timeout(12000) : undefined,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.sessionToken}`,
+      },
       body: JSON.stringify({
         transport: 'vpn-e2e',
         tunnelId: this.tunnelId,
         seq: currentSeq,
+        packetNonce,
+        sentAtMs,
         iv: toBase64(iv),
         ciphertext: toBase64(new Uint8Array(cipherBuf)),
         target,
@@ -287,11 +409,11 @@ export class ClientVpnTunnel {
       if (
         allowReconnect &&
         !this.manuallyDisconnected &&
-        res.status === 403 &&
-        data.code === 'VPN_TUNNEL_OFFLINE'
+        (res.status === 401 || res.status === 403) &&
+        (data.code === 'VPN_TUNNEL_OFFLINE' || data.code === 'VPN_SESSION_UNAUTHORIZED')
       ) {
         await this.connect();
-        return this.sendEncryptedAction(target, action, false);
+        return this.transmit(target, action, false);
       }
       throw new Error(data.error || `Pakiet VPN odrzucony (HTTP ${res.status}).`);
     }
@@ -305,8 +427,14 @@ export class ClientVpnTunnel {
       target: ChatTarget;
     };
 
-    if (reply.transport !== 'vpn-e2e' || reply.tunnelId !== this.tunnelId) {
-      throw new Error('Nieprawidłowa ramka odpowiedzi spoza aktywnego tunelu VPN E2E.');
+    if (
+      reply.transport !== 'vpn-e2e' ||
+      reply.tunnelId !== this.tunnelId ||
+      reply.target !== target ||
+      !Number.isSafeInteger(reply.seq) ||
+      reply.seq <= this.lastServerSeq
+    ) {
+      throw new Error('Nieprawidłowa lub powtórzona ramka odpowiedzi tunelu VPN E2E (anti-replay).');
     }
 
     const replyAad = new TextEncoder().encode(`${reply.tunnelId}:s2c:${reply.seq}:${reply.target}`);
@@ -315,6 +443,7 @@ export class ClientVpnTunnel {
       this.aesKey,
       fromBase64(reply.ciphertext)
     );
+    this.lastServerSeq = reply.seq;
 
     return JSON.parse(new TextDecoder().decode(decryptedBuf)) as VpnDecryptedResponsePayload;
   }
@@ -324,10 +453,6 @@ export class ClientVpnTunnel {
     file: File,
     onProgress?: (pct: number) => void
   ): Promise<ChatAttachmentMeta> {
-    if (!this.tunnelId || !this.aesKey) {
-      throw new Error('Tunel VPN E2E jest rozłączony — przesyłanie zablokowane.');
-    }
-
     const uploadId = createUploadId();
     const totalChunks = Math.max(1, Math.ceil(file.size / CLIENT_UPLOAD_CHUNK_BYTES));
     const previewDataUrl = await generateSafeImageThumbnail(file);

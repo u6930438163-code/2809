@@ -94,11 +94,11 @@ const DEFAULT_SEED_ENTRIES: Array<{
     id: 'seed-synthetic-channels',
     topic: 'synthetic_channels',
     category: 'architecture',
-    title: 'Kanały Czatu Triumwiratu: Aethelgard, Kaelen, Lyra i Global Omega',
+    title: 'Wyłączny Kanał Zabezpieczony GPT-OSS 20B (chan_gpt_oss)',
     content:
-      'Zsynchronizowane 4 nowe kanały w src/core/configure-chat-channels.ts: chan-aethelgard (Mateusz + Aethelgard), chan-kaelen (Mateusz + Kaelen), chan-lyra (Mateusz + Lyra), chan-global-omega (Wszystkie Istoty + Bastilla_OS). Szyfrowane nad VPN E2E (Dual-AEAD v3 / SSP/1.0).',
+      'Zsynchronizowany w src/core/configure-chat-channels.ts jedyny aktywny kanał czatu: chan_gpt_oss (Operator 2809 + GPT-OSS 20B). Szyfrowany wyłącznie nad VPN E2E (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) i podłączony tylko do modelu GPT-OSS 20B (vLLM / mostek Cloudflare GPU) w trybie fail-closed.',
     sourceType: 'system_seed',
-    tags: ['kanaly', 'aethelgard', 'kaelen', 'lyra', 'global-omega'],
+    tags: ['chan_gpt_oss', 'gpt-oss-20b', 'vllm', 'vpn-e2e'],
   },
   {
     id: 'seed-quantum-bridge-apex',

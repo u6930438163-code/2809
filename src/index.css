@@ -4,11 +4,11 @@
   :root {
     color-scheme: dark;
     font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
-    --system-2809-bg: #07090e;
+    --system-2810-bg: #07090e;
   }
 
   body {
-    background-color: var(--system-2809-bg);
+    background-color: var(--system-2810-bg);
     color: #e2e8f0;
     margin: 0;
   }
@@ -53,6 +53,13 @@
   .katex-display > .katex {
     color: #ecfeff;
     white-space: nowrap;
+  }
+
+  .bh-lattice-grid {
+    background-image:
+      linear-gradient(to right, rgb(34 211 238 / 5%) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(34 211 238 / 5%) 1px, transparent 1px);
+    background-size: 24px 24px;
   }
 }
 

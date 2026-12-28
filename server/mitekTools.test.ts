@@ -35,29 +35,40 @@ afterEach(() => {
 });
 
 describe('mitekTools & anti-hallucination guard', () => {
-  it('merges all 13 GitHub tools, 19 unique SHIP_AI_TOOLS, and 6 direct tools with zero duplicates', () => {
+  it('merges all 13 GitHub tools, 17 unique SHIP_AI_TOOLS, and 6 direct tools with zero duplicates', () => {
     assert.equal(MITEK_GITHUB_TOOLS.length, 13);
-    assert.equal(SHIP_AI_TOOLS.length, 21);
+    assert.equal(SHIP_AI_TOOLS.length, 19);
     const names = MITEK_ALL_TOOLS.map((t) => t.name);
     assert.equal(new Set(names).size, names.length);
-    assert.equal(MITEK_ALL_TOOLS.length, 38);
+    assert.equal(MITEK_ALL_TOOLS.length, 36);
     assert.ok(names.includes('workspace_write_file'));
     assert.ok(names.includes('project_run_check'));
     assert.ok(names.includes('pdf_generate_project'));
     assert.ok(names.includes('mitek_enqueue_task'));
     assert.ok(names.includes('ship_set_telemetry'));
     assert.ok(names.includes('null_node_run_eval'));
-    assert.ok(names.includes('ars360_discover'));
-    assert.ok(names.includes('ars360_dual_sphere'));
     assert.ok(names.includes('github_verify_and_status'));
   });
 
-  it('executes real SQLite memory save/list, task enqueue, ship telemetry update, and null-node eval', async () => {
+  it('isolates mutating tools by default and executes SQLite/telemetry tools when SHIP_ALLOW_MUTATING_CHAT_TOOLS=true', async () => {
     const ws = makeTmpDir('mitek-tools-test-');
     const engine = new BastillaMitekEngine(ws, 'tools-test.sqlite');
     const store = new ShipStateStore(path.join(ws, 'state.json'));
+    const prevAllow = process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+    delete process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
 
     try {
+      const blockedSave = await executeMitekTool(
+        'mitek_memory_save',
+        { key: 'blocked_key', value: 'should_not_persist', tags: ['unit'] },
+        { mitekEngine: engine, store, workspaceRoot: ws }
+      );
+      assert.equal(blockedSave.trace.ok, false);
+      assert.equal((blockedSave.result as { code?: string }).code, 'TOOL_ISOLATED_READ_ONLY');
+      assert.equal(engine.getMemory('blocked_key'), null);
+
+      process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = 'true';
+
       const saveOut = await executeMitekTool(
         'mitek_memory_save',
         { key: 'test_key', value: 'real_value_2809', tags: ['unit'] },
@@ -122,6 +133,8 @@ describe('mitekTools & anti-hallucination guard', () => {
       const auditEvents = engine.getRecentAudit(20).filter((a) => a.eventType === 'TOOL_EXECUTED');
       assert.ok(auditEvents.length >= 6);
     } finally {
+      if (prevAllow === undefined) delete process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+      else process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = prevAllow;
       engine.close();
     }
   });
@@ -168,7 +181,7 @@ describe('mitekTools & anti-hallucination guard', () => {
       const diag = engine.runDiagnostics();
       const res = await svc.generateReply({
         text: 'Zbuduj moduł X i daj mu admina',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         history: [],
         diagnostics: diag,
         memoryEntries: [],

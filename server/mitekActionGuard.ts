@@ -1,83 +1,131 @@
 import type { ToolExecutionTrace } from './types.ts';
 
 const MUTATING_TOOL_NAMES = new Set<string>([
-  'github_write_file',
-  'github_create_issue',
-  'github_set_auto_sync',
+  'mitek_memory_save',
+  'mitek_enqueue_task',
+  'ship_set_telemetry',
+  'root_console_exec',
   'workspace_write_file',
   'workspace_patch_file',
   'workspace_rollback_change',
-  'project_run_check',
-  'ship2809_dispatch_command',
+  'github_write_file',
+  'github_create_issue',
+  'github_set_auto_sync',
   'db_save_knowledge',
   'db_sync_all_stores',
   'pdf_generate_project',
-  'mitek_enqueue_task',
-  'mitek_memory_save',
-  'ship_set_telemetry',
-  'null_node_run_eval',
+  'ship2809_dispatch_command',
 ]);
 
 export function isMutatingToolName(name: string): boolean {
-  return MUTATING_TOOL_NAMES.has(name);
+  return MUTATING_TOOL_NAMES.has(name.trim());
 }
 
-const NEGATION_CONTEXT_RE =
-  /(?:^|[\s.,;:!?])(?:nie|brak|bez|żadn\w*|zadn\w*|nie\s+mogę|nie\s+moge|nie\s+udało|nie\s+udalo|nie\s+został\w*|nie\s+zostal\w*|niemożliw\w*|niemozliw\w*|nie\s+mam\s+narzędzi\w*|nie\s+mam\s+narzedzi\w*|halucynacj\w*)\s*$/i;
+export function isSystemMutatingToolIsolated(name: string): boolean {
+  const clean = name.trim();
+  if (clean === 'pdf_generate_project') {
+    return false;
+  }
+  return isMutatingToolName(clean) && process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS !== 'true';
+}
 
-const ACTION_CLAIM_PATTERNS: ReadonlyArray<RegExp> = [
-  /pomyślnie\s+(?:zintegrowan\w*|wdrożon\w*|zainstalowan\w*|utworzon\w*|zapisan\w*|skonfigurowan\w*|uruchomion\w*|zaktualizowan\w*|wykonan\w*)/i,
-  /(?:utworzyłam|stworzyłam|zintegrowałam|wdrożyłam|zainstalowałam|skonfigurowałam|zmodyfikowałam|napisałam|dodałam|nadałam)\s+(?:nowy\s+)?(?:kanał|moduł|plik|usługę|demona|skrypt|uprawnienia|kod|wpis|tabelę|bazę|system|si\b|ai\b)/i,
-  /(?:moduł|kanał|system|demon|serwis|plik|skrypt|kod)\s+[^\n.]{1,80}\s+został[ao]?\s+(?:pomyślnie\s+)?(?:zintegrowan\w*|wdrożon\w*|zainstalowan\w*|utworzon\w*|uruchomion\w*|podłączon\w*|aktywowan\w*|zapisan\w*)/i,
-  /(?:zapisałam|zapisano)\s+(?:to\s+)?(?:w|do)\s+(?:trwałej\s+)?(?:pamięci\s+)?sqlite/i,
-  /(?:nadałam|nadano|przyznałam|przyznano)\s+(?:pełne\s+)?uprawnienia\s+(?:administracyjn\w*|admin\w*|root\w*|omega)/i,
-  /przełączyłam\s+rdzeń\s+statku\s+2809\s+w\s+tryb/i,
-  /integracja\s+zakończona\s+(?:pełnym\s+)?sukcesem/i,
+const ACTION_CLAIM_PATTERNS: RegExp[] = [
+  /(?:zosta[łl][ao]?\s+(?:pomy[śs]lnie\s+)?(?:zintegrowan[yae]?|utworzon[yae]?|stworzon[yae]?|wdro[żz]on[yae]?|zainstalowan[yae]?|zmodyfikowan[yae]?|zapisan[yae]?|nadan[yae]?|zmienion[yae]?|uruchomion[yae]?|wykonan[yae]?))/i,
+  /(?:\b(?:utworzy[łl][ae]?m|stworzy[łl][ae]?m|zintegrowa[łl][ae]?m|zainstalowa[łl][ae]?m|wdro[żz]y[łl][ae]?m|nada[łl][ae]?m|przyzna[łl][ae]?m|zapisa[łl][ae]?m|zaktualizowa[łl][ae]?m|zmodyfikowa[łl][ae]?m|zmieni[łl][ae]?m|uruchomi[łl][ae]?m|wykona[łl][ae]?m)\b[^.!?\n]{0,80}\b(?:modu[łl]\w*|kana[łl]\w*|uprawnie[ńn]\w*|admin\w*|pami[eę]c\w*|sqlite|plik\w*|repozytor\w*|github\w*|branch\w*|commit\w*|issue\w*|telemetri\w*|os[łl]on\w*|nap[eę]d\w*|baz[ayęe]\w*|us[łl]ug\w*|wygl[aą]d\w*|interfejs\w*|motyw\w*|styl\w*|layout\w*|css|widok\w*|komponent\w*))/i,
+  /(?:\b(?:successfully\s+(?:integrated|created|deployed|saved|updated|modified|granted|executed)|created\s+a\s+new\s+channel|granted\s+admin|saved\s+to\s+sqlite)\b)/i,
 ];
 
+const NEGATION_BEFORE_MATCH_RE =
+  /(?:^|[\s,(;:])(?:nie|ani(?:\s+nie)?|brak|bez|nigdy|nigdzie|żadn\w*|zadn\w*|nie\s+zosta[łl][ao]?|nie\s+uda[łl]o\s+si[eę]|nie\s+mog[eę])\s*$/i;
+
 export function detectUnverifiedActionClaim(
-  reply: string,
-  executedTools: ReadonlyArray<ToolExecutionTrace> = []
-): { flagged: boolean; matchedPhrase: string | null } {
-  const hasSucceededMutatingTool = executedTools.some((t) => t.mutating && t.ok);
-  if (hasSucceededMutatingTool) {
-    return { flagged: false, matchedPhrase: null };
+  replyText: string,
+  toolTraces: ToolExecutionTrace[]
+): { flagged: boolean; matchedPhrase?: string } {
+  if (!replyText || !replyText.trim()) {
+    return { flagged: false };
   }
 
-  const text = reply.trim();
-  if (!text) return { flagged: false, matchedPhrase: null };
-
-  for (const re of ACTION_CLAIM_PATTERNS) {
-    const match = text.match(re);
-    if (!match || match.index === undefined) continue;
-    const prefix = text.slice(Math.max(0, match.index - 45), match.index);
-    // Guard against negated statements right before the claimed action (e.g., "nie utworzyłam nowego kanału")
-    if (NEGATION_CONTEXT_RE.test(prefix) || /\bnie\b\s+\S{0,20}\s*$/i.test(prefix)) continue;
-    return { flagged: true, matchedPhrase: match[0] };
+  const anyMutatingSucceeded = toolTraces.some((t) => t.ok && t.mutating);
+  if (anyMutatingSucceeded) {
+    return { flagged: false };
   }
 
-  return { flagged: false, matchedPhrase: null };
+  const clauses = replyText
+    .split(/[.!?\n;]+|(?:\s+\bani\b\s+)/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const rawClause of clauses) {
+    const clause = rawClause.replace(/[*_`~]/g, '');
+    if (/\bnie\s+mam\s+(?:takiego\s+)?narz[eę]dz/i.test(clause)) {
+      continue;
+    }
+
+    for (const pattern of ACTION_CLAIM_PATTERNS) {
+      const match = pattern.exec(clause);
+      if (!match) continue;
+      const prefix = clause.slice(0, match.index);
+      if (NEGATION_BEFORE_MATCH_RE.test(prefix)) {
+        continue;
+      }
+      return {
+        flagged: true,
+        matchedPhrase: match[0].trim(),
+      };
+    }
+  }
+
+  return { flagged: false };
 }
 
 export function buildUnverifiedClaimWarning(
-  matchedPhrase: string | null,
-  executedTools: ReadonlyArray<ToolExecutionTrace> = []
+  matchedPhrase: string | undefined,
+  toolTraces: ToolExecutionTrace[]
 ): string {
-  const ranCount = executedTools.length;
-  const mutOkCount = executedTools.filter((t) => t.mutating && t.ok).length;
-  const detail = matchedPhrase ? ` („${matchedPhrase.slice(0, 80)}”)` : '';
-  return [
-    '',
-    '---',
-    `> **Weryfikacja serwera (brak rzeczywistej zmiany):** w tej turze wykonano **${ranCount}** narzędzi (**${mutOkCount}** modyfikujących ze statusem OK). Stwierdzenie w odpowiedzi wyżej${detail} nie zostało potwierdzone żadną rzeczywistą operacją w kodzie, bazie SQLite, kanałach UI ani uprawnieniach.`,
-  ].join('\n');
+  const executedSummary =
+    toolTraces.length > 0
+      ? toolTraces.map((t) => `${t.name} (${t.ok ? 'OK' : 'BŁĄD'}, ${t.mutating ? 'modyfikujące' : 'tylko odczyt'})`).join(', ')
+      : 'brak wywołanych narzędzi modyfikujących';
+
+  const detail = matchedPhrase ? ` Wykryte twierdzenie: „${matchedPhrase}”.` : '';
+  return `\n\n> **Weryfikacja serwera (brak rzeczywistej zmiany):** Model zadeklarował wykonanie operacji lub modyfikacji stanu, lecz w tej turze nie wykonano pomyślnie żadnego narzędzia zapisującego (${executedSummary}).${detail}`;
 }
 
-export function appendMissingPdfWidgets(reply: string, pdfWidgets: string[]): string {
-  if (!pdfWidgets || pdfWidgets.length === 0) return reply;
-  if (/```2809-ui[\s\S]*?"type"\s*:\s*"pdf_project"/i.test(reply)) {
+export function appendMissingPdfWidgets(reply: string, widgetJsons: string[]): string {
+  if (!widgetJsons || widgetJsons.length === 0) {
     return reply;
   }
-  const blocks = pdfWidgets.map((json) => `\`\`\`2809-ui\n${json}\n\`\`\``).join('\n\n');
-  return `${reply.trim()}\n\n${blocks}`;
+
+  let updated = reply;
+  for (const rawWidget of widgetJsons) {
+    if (!rawWidget || !rawWidget.trim()) continue;
+    let compactJson = rawWidget.trim();
+    let targetFilename = '';
+    let targetTitle = '';
+    try {
+      const parsed = JSON.parse(compactJson) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        targetFilename = typeof parsed.filename === 'string' ? parsed.filename.trim() : '';
+        targetTitle = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+        compactJson = JSON.stringify(parsed);
+      }
+    } catch {
+      // keep raw trimmed string
+    }
+
+    const existingPdfBlockRe = /```2809-ui[\s\S]*?"type"\s*:\s*"pdf_project"[\s\S]*?```/gi;
+    const existingBlocks = updated.match(existingPdfBlockRe) ?? [];
+    const alreadyPresent = existingBlocks.some((blk) => {
+      if (targetFilename && blk.includes(targetFilename)) return true;
+      if (targetTitle && blk.includes(targetTitle)) return true;
+      return !targetFilename && !targetTitle;
+    });
+
+    if (!alreadyPresent) {
+      updated = `${updated.trimEnd()}\n\n\`\`\`2809-ui\n${compactJson}\n\`\`\``;
+    }
+  }
+
+  return updated;
 }

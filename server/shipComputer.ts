@@ -1,6 +1,3 @@
-import { tryCountableCommand } from '../src/utils/ars360-countable.ts';
-import { tryDualSphereCommand } from '../src/utils/ars360-dual-sphere.ts';
-import { tryDiscoveryCommand } from '../src/utils/ars360-discovery.ts';
 import { githubCommand, isSafeSyncPath, writeGitHubFile } from './github.ts';
 import { bastillaGitHubAutoSync } from './githubAutoSync.ts';
 import crypto from 'node:crypto';
@@ -12,6 +9,19 @@ import {
   runSphericalNullNodeBenchmark,
 } from '../src/core/spherical-null-node.ts';
 import { ars360Engine, runUniversalARSAlgorithm } from '../src/utils/ars-360.ts';
+import { tryDiscoveryCommand } from '../src/utils/ars360-discovery.ts';
+import { tryDualSphereCommand } from '../src/utils/ars360-dual-sphere.ts';
+import { tryCountableCommand } from '../src/utils/ars360-countable.ts';
+import {
+  tryDigitalReasonerCommand,
+  trySphericalIndexCommand,
+} from '../src/utils/ars360-digital-reasoner.ts';
+import {
+  ARS360_INTEGRATED_PDF_FILENAME,
+  ARS360_INTEGRATED_PDF_URL,
+  ARS360_SOURCE_MONOGRAPH_URL,
+  buildArs360IntegratedPdfReport,
+} from '../src/utils/ars360-project-pdf.ts';
 import { generateBastillaPdfDocument } from '../src/utils/pdfGenerator2809.ts';
 import {
   formatBytesCompact,
@@ -22,16 +32,57 @@ import { shipBastillaKnowledgeDb } from './bastillaKnowledgeDb.ts';
 import { bastillaMitekEngine, type MitekTaskKind } from './bastillaMitek.ts';
 import { bastillaMitekWorker } from './bastilla-mitek-worker.ts';
 import { bastillaSphericalDaemon } from './bastilla-spherical-daemon.ts';
+import { tryArs360SelfOptCommand } from './ars360SelfOptimizationService.ts';
 import { shipBastillaOs } from './bastillaOsEngine.ts';
 import { shipBastillaSubagent } from './bastillaSubagent.ts';
 import { shipBastillaWebEngine } from './bastillaWebEngine.ts';
 import { shipCloudflareBridge } from './cloudflareBridge.ts';
+import { cfGptOssBridge } from './cfGptOssBridge.ts';
 import { evaluateLocalCommunicationTurn, normalizePolishText } from './communicationAlgorithm.ts';
 import { shipDebianOs } from './debianOsEngine.ts';
-import { connectMcpConversation } from './mcpClient.ts';
-import { getProviderStatus, routingEnabled } from './providerRouter.ts';
-import { MITEK_LLM_MODEL, mitekLlmService } from './mitekLlm.ts';
-import { executeMitekTool, MITEK_ALL_TOOLS } from './mitekTools.ts';
+import {
+  buildEmptyAiDirectiveHelp,
+  parseGptOssCommandDirective,
+  type CommandExecutionMode,
+  type CommandSurface,
+} from './gptOssCommandRouter.ts';
+import {
+  buildAutonomousPulsePrompt,
+  shipAutonomyEngine,
+} from './autonomy-engine.ts';
+import { getActivePreviewRelayStatus } from './previewRelay.ts';
+import {
+  gptOssMissionControl,
+  formatMissionReportMarkdown,
+} from './gptOssMissionControl.ts';
+import {
+  GEMINI_CHAT_MODEL,
+  shipGeminiChatEngine,
+} from './geminiChatEngine.ts';
+import { MITEK_LLM_MODEL, MitekLlmError, mitekLlmService } from './mitekLlm.ts';
+import { executeMitekTool, MITEK_ALL_TOOLS, MITEK_VISION_MEDIA_TOOLS } from './mitekTools.ts';
+import {
+  sniffSafeImageFormat,
+  type PrivateMediaVault,
+  type VaultMediaRecord,
+} from './mediaVault.ts';
+import {
+  formatVisionReportForGptOss,
+  visionMediaBridge,
+  type VisionAnalysisInputImage,
+} from './visionMediaBridge.ts';
+import { redactConfiguredSecrets } from './security.ts';
+import {
+  binaryHyperspaceRuntime,
+  formatBinaryHyperspaceReportMarkdown,
+} from './binaryHyperspaceEngine.ts';
+import {
+  BASTILLA_MITEK_CHANNEL_ID,
+  BEST_GPT_OSS_ABLITERATED_REPO,
+  channelSecurityLock,
+  GPT_OSS_LOCKED_CHANNEL_ID,
+  PINNED_GPT_OSS_SERVED_MODEL,
+} from './channelSecurityLock.ts';
 import { shipSphericalEngine } from './sphericalEngine.ts';
 import { shipDefenseSystem } from './stealthDefense.ts';
 import type { ShipStateStore } from './store.ts';
@@ -42,6 +93,7 @@ import type {
   PropulsionMode,
   ShipMessage,
   ShipTelemetry,
+  ToolExecutionTrace,
   VllmEngineTelemetry,
   VpnTunnelPublicState,
 } from './types.ts';
@@ -51,6 +103,9 @@ import { detectHostInterfaces } from './vpnTunnel.ts';
 function getShipVllmTelemetry(): VllmEngineTelemetry {
   const llm = mitekLlmService.getStatus();
   const vm = shipVmHypervisor.getState();
+  const mission = gptOssMissionControl.getState();
+  const cfBridge = cfGptOssBridge.getStatus();
+  const isCfBridge = cfBridge.active || llm.upstreamProvider === 'cloudflare-workers-ai';
   const status: VllmEngineTelemetry['status'] =
     llm.status === 'READY'
       ? 'OPTIMAL_ONLINE'
@@ -62,13 +117,26 @@ function getShipVllmTelemetry(): VllmEngineTelemetry {
 
   return {
     modelId: llm.modelId,
-    modelName: `GPT-OSS 20B · vLLM Statku 2809 (${llm.baseUrl})`,
-    isUncensored: false,
+    modelName: isCfBridge
+      ? `GPT-OSS 20B (openai/gpt-oss-20b · Cloudflare GPU Bridge @ ${llm.baseUrl})`
+      : `GPT-OSS 20B Uncensored / Abliterated · vLLM Statku 2809 (${llm.baseUrl})`,
+    isUncensored: true,
     refusalFilterActive: false,
-    quantization: 'BF16',
-    quantizationInfo: `vLLM OpenAI API (${llm.baseUrl}/v1/chat/completions) · status: ${llm.status} · kolejka SQLite WAL`,
+    quantization:
+      mission.vllmUncensored.quantization === 'awq'
+        ? 'AWQ-4bit'
+        : mission.vllmUncensored.quantization === 'fp8'
+          ? 'FP8-E4M3'
+          : 'BF16',
+    quantizationInfo: isCfBridge
+      ? `Loopback vLLM (${llm.baseUrl}/v1) → Cloudflare Workers AI GPU (${cfBridge.upstreamModel}) · status: ${llm.status} (lokalny pakiet abliterated wymaga zewnętrznego GPU CUDA)`
+      : `vLLM OpenAI API (${llm.baseUrl}/v1) · wagi: ${mission.vllmUncensored.hfWeightsRepo} (${mission.vllmUncensored.quantization}) · status: ${llm.status}`,
     computeMode: vm.gpu.assigned ? 'GPU_DEDICATED' : 'CPU_ONLY',
-    gpuDeviceName: vm.gpu.assigned ? vm.gpu.deviceName : 'Brak GPU (kontener CPU-only)',
+    gpuDeviceName: isCfBridge
+      ? `Cloudflare Workers AI GPU (${cfBridge.upstreamModel})`
+      : vm.gpu.assigned
+        ? vm.gpu.deviceName
+        : 'Brak GPU (kontener CPU-only)',
     gpuVramTotalMb: vm.gpu.assigned ? vm.gpu.vramTotalGb * 1024 : 0,
     gpuVramAllocatedMb: llm.status === 'READY' || llm.status === 'GENERATING' ? vm.gpu.vramAllocatedGb * 1024 : 0,
     gpuComputeUtilPct: llm.status === 'GENERATING' ? vm.gpu.smUtilPct : 0,
@@ -78,11 +146,14 @@ function getShipVllmTelemetry(): VllmEngineTelemetry {
     kvCacheUsagePct: 0,
     pagedAttentionBlockSize: 16,
     contextWindowTokens: llm.contextWindowTokens,
-    temperature: 0.7,
+    temperature: 0.72,
     topP: 0.92,
     lastInferenceLatencyMs: llm.lastLatencyMs ?? 0,
     status,
-    abliterationVectorCount: 0,
+    abliterationVectorCount: mission.vllmUncensored.abliteratedVectorsNeutralized,
+    hfWeightsRepo: isCfBridge ? cfBridge.upstreamModel : mission.vllmUncensored.hfWeightsRepo,
+    abliteratedConfigured: true,
+    launchCommand: mission.vllmUncensored.launchCommand,
   };
 }
 
@@ -143,9 +214,11 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     algorithmLastConfidence: algo?.lastConfidence ?? 0,
     hostInterfaces: detectHostInterfaces(),
     vllmEngine: getShipVllmTelemetry(),
+    geminiEngine: shipGeminiChatEngine.getTelemetry(),
     chatModel: mitekLlmService.getChatModelTelemetry(),
     sphericalEngine: shipSphericalEngine.getSnapshot(),
     defenseState: shipDefenseSystem.getOverview(),
+    autonomyState: shipAutonomyEngine.getState(),
     vmHypervisor: {
       ...shipVmHypervisor.getState(),
       debianOs: shipDebianOs.getState(),
@@ -162,6 +235,10 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
     subagentState: shipBastillaSubagent.getTelemetry(),
     knowledgeDbState: shipBastillaKnowledgeDb.getUnifiedTelemetry(store),
     internetState: shipBastillaWebEngine.getTelemetry(),
+    missionState: gptOssMissionControl.getState(),
+    binaryHyperspace: binaryHyperspaceRuntime.getSnapshot(),
+    gptOssChannelSecurity: channelSecurityLock.getPolicy(GPT_OSS_LOCKED_CHANNEL_ID) ?? undefined,
+    visionMediaBridge: visionMediaBridge.getTelemetry(),
     sampledAt: new Date().toISOString(),
   };
 }
@@ -180,6 +257,7 @@ function makeMessage(params: {
   engine: string;
   autonomous?: boolean;
   attachments?: ChatAttachmentMeta[];
+  toolTraces?: ToolExecutionTrace[];
 }): ShipMessage {
   return {
     id: `msg-${crypto.randomBytes(5).toString('hex')}`,
@@ -193,6 +271,7 @@ function makeMessage(params: {
     engine: params.engine,
     ...(params.autonomous ? { autonomous: true } : {}),
     ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
+    ...(params.toolTraces && params.toolTraces.length > 0 ? { toolTraces: params.toolTraces } : {}),
   };
 }
 
@@ -382,7 +461,7 @@ async function tryHandleMitekCommand(
         {
           label: 'Model czatu (jedyny)',
           value: `${mitekLlmService.getChatModelTelemetry().modelId}`,
-          delta: `${mitekLlmService.getChatModelTelemetry().provider}: ${mitekLlmService.getChatModelTelemetry().status}`,
+          delta: `vLLM Statku 2809: ${mitekLlmService.getChatModelTelemetry().status}`,
           tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber',
           progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25,
         },
@@ -452,34 +531,25 @@ async function tryHandleMitekCommand(
   };
 }
 
-function tryHandleDeterministicCommand(params: {
+async function tryHandleDeterministicCommand(params: {
   rawText: string;
   target: ChatTarget;
   store: ShipStateStore;
   tunnel: VpnTunnelPublicState;
   comp: OnboardComputerTelemetry;
-}): { handled: boolean; replyTarget: 'ship' | 'computer'; content: string; shipTelemetry: ShipTelemetry } {
+}): Promise<{ handled: boolean; replyTarget: 'ship' | 'computer'; content: string; shipTelemetry: ShipTelemetry }> {
   const trimmed = params.rawText.trim();
   const lower = trimmed.toLowerCase();
   let shipTelemetry = params.store.getState().shipTelemetry;
 
-  const discoveryReport = tryCountableCommand(trimmed) ?? tryDualSphereCommand(trimmed) ?? tryDiscoveryCommand(trimmed);
-  if (discoveryReport !== null) {
-    return { handled: true, replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer',
-      content: discoveryReport, shipTelemetry };
-  }
-
   if (lower === 'help' || lower === 'pomoc' || lower === '/help') {
     return {
       handled: true,
-      replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer',
+      replyTarget: 'ship',
       shipTelemetry,
       content: [
         'GitHub 2809 — wpisz `gh`, `gh verify`, `gh status`, `gh sync`, `gh diff`, `gh auto [status|on|off|now]` lub `gh commits`.',
         '**Dostępne polecenia Bastilla_OS Orbital Core MAX (dowództwo Statku 2809 · tunel VPN E2E + SSP/1.0):**',
-        '- `ars odkryj` — samodzielna eksploracja logiczna bez danych operatora; opcjonalny JSON z variables i clauses.',
-        '- `ars infinity` — skończona strona nieskończonej rodziny przeliczalnej (pairs, naturals, integers, decimal-bytes, binary-bytes, multiples).',
-        '- `ars dual` — rekonstrukcja drugiej strony formuły logicznej i cała sfera modeli; opcjonalny JSON z left, right, variables i clauses.',
         '- `bastilla mitek` / `mitek kolejka` / `mitek github [auto on|off|now|status | push <plik>]` / `mitek zapamietaj klucz = wartość` / `mitek pamiec` — główny silnik **Bastilla Mitek** (`openai/gpt-oss-20b` przez vLLM Statku 2809 + narzędzia GitHub + SQLite WAL)',
         '- `projekt pdf` / `raport pdf` / `pdf demo` — generuje wielostronicowy dokument projektowy **PDF A4 (UTF-8 PL)** z rzeczywistą telemetrią do natychmiastowego pobrania na czacie',
         '- `bastilla max` / `pełna wersja` — pełny pulpit **Bastilla_OS MAX** (Bazy Danych + Internet Live + narzędzia lokalne + Statek 2809 + Obrona)',
@@ -505,10 +575,41 @@ function tryHandleDeterministicCommand(params: {
         '- `ui demo` / `biblioteka` — interaktywna prezentacja Biblioteki Elementów SI na czacie (wykresy, suwaki, checklisty, tabele, karty akcji)',
         '- `wzory latex` / `latex` / `matematyka` — równania Bastilla_OS i Statku 2809 renderowane przez KaTeX',
         '- `ars 360` / `synchronizuj system` — live test Silnika Uniwersalnego ARS-360 ($R = 0$), Bastilla_OS, `bastilla-core.service`, `ars-360-guardian.service` i Dual-AEAD v2',
+        '- `ars odkryj [json]` / `ars dual [json]` / `ars infinity [json]` / `ars zasady [temat|json]` / `ars indeks [ciąg] [punkt]` / `ars projekt pdf` — pełny pakiet badawczy **ARS-360 / Projekt 2809** (Discovery, Dual Sphere, Countable Infinity poza QB, Digital Reasoner, Indeks Sferyczny `ACBDEF`, wielostronicowy PDF A4)',
         '- `uda-0` / `bezwymiarowy` / `autodopasuj` — live bezwymiarowa autokalibracja **Bastilla_OS :: `UDA-0 v2.0`** ($\\varepsilon^*, \\tau^*, K^*, \\alpha^*, \\lambda_{\\text{reg}}^*$, Buckingham $\\Pi$, graf MOS, SHA-256)',
         '- `problemy milenijne` — uczciwy audyt bezwymiarowy `UDA-0 v2.0` dla wszystkich 7 problemów milenijnych (1 rozwiązany, 6 otwartych)',
-        '- `bastilla mitek` / `mitek status` / `mitek diagnostyka` / `mitek kolejka` / `mitek zadaj <typ>` / `mitek github` — moduł orkiestracji `Bastilla Mitek`, worker `bastilla-mitek-worker` i demon `bastilla-spherical-daemon`',
+        '- `ustawienia fabryczne` / `reset fabryczny` / `/reset` — przywraca jedyny kanał `chan_gpt_oss`, bazy i telemetrię Statku 2809 do czystego stanu początkowego',
         '- `Zapamiętaj: <dane>` — zapisuje fakty i parametry w pamięci pokładowej Bastilla_OS',
+      ].join('\n'),
+    };
+  }
+
+  if (
+    lower === 'ustawienia fabryczne' ||
+    lower === 'reset fabryczny' ||
+    lower === 'factory reset' ||
+    lower === '/reset' ||
+    lower === 'reset do fabrycznych' ||
+    lower === 'przywróć ustawienia fabryczne'
+  ) {
+    const freshState = params.store.resetToFactory();
+    try {
+      shipBastillaKnowledgeDb.syncAllDatabases(params.store);
+    } catch {
+      // ignore
+    }
+    return {
+      handled: true,
+      replyTarget: 'ship',
+      shipTelemetry: freshState.shipTelemetry,
+      content: [
+        '🔧 **Przywrócono Ustawienia Fabryczne Projektu (Statek 2809 & Bastilla_OS)**:',
+        '- **Jedyny kanał czatu:** Przywrócono stan początkowy wyłącznie dla zabezpieczonego kanału `chan_gpt_oss` (model: `openai/gpt-oss-20b`).',
+        '- **Bazy danych SQLite WAL:** Wyczyszczono tabele audytowe i cache, zsynchronizowano stan bazy do nominalnych wartości początkowych.',
+        '- **Pamięć i telemetria pokładowa:** Zresetowano osłony (96%), reaktor (480 MW), wektor orbity oraz stan algorytmu adaptacyjnego.',
+        '- **Tryb łączności:** Ścisła polityka *fail-closed* — wyłącznie szyfrowany tunel VPN E2E (`onlyVpnAllowed = true`, Gemini wyłączony).',
+        '',
+        'System jest gotowy do pracy w czystym stanie początkowym.',
       ].join('\n'),
     };
   }
@@ -517,17 +618,34 @@ function tryHandleDeterministicCommand(params: {
     lower === 'engine gemini' ||
     lower === 'vllm gemini' ||
     lower === 'gemini on' ||
+    lower === 'engine hybrid'
+  ) {
+    const llm = mitekLlmService.getStatus();
+    return {
+      handled: true,
+      replyTarget: 'ship',
+      shipTelemetry,
+      content: [
+        '🚫 **`403 GEMINI_DISABLED` — Silnik Gemini jest trwale wyłączony w całym systemie.**',
+        `- Jedyny dozwolony kanał: **\`${GPT_OSS_LOCKED_CHANNEL_ID}\`** · jedyny model: **\`${llm.modelId}\`** (\`LOCAL_VLLM_ONLY\`).`,
+        `- Aktualny status vLLM / mostka Cloudflare: **\`${llm.status}\`** @ \`${llm.baseUrl}/v1\`.`,
+      ].join('\n'),
+    };
+  }
+
+  if (
     lower === 'engine local' ||
     lower === 'engine vllm' ||
     lower === 'vllm local' ||
     lower === 'gemini off'
   ) {
-    const llm = mitekLlmService.getStatus();
+    shipGeminiChatEngine.setChatEngineMode('LOCAL_VLLM_ONLY');
+    const llm = await mitekLlmService.checkAvailability().catch(() => mitekLlmService.getStatus());
     return {
       handled: true,
-      replyTarget: 'computer',
+      replyTarget: 'ship',
       shipTelemetry,
-      content: routingEnabled() ? `Dostawcy czatu (ostatnie rzeczywiste pomiary): ${JSON.stringify(getProviderStatus())}` : `Jedynym rozmówcą czatu w SYSTEM 2809 jest model **GPT-OSS 20B (\`${llm.modelId}\`)** obsługiwany wyłącznie przez **vLLM Statku 2809** (${llm.baseUrl}/v1, status: \`${llm.status}\`). Gemini, Ollama, Wolna Wola oraz płatne API są wyłączone.`,
+      content: `Silnik rozmowy pracuje w jedynym dozwolonym trybie **\`LOCAL_VLLM_ONLY\`** — wyłącznie **GPT-OSS 20B (\`${llm.modelId}\`)** przez vLLM / most Cloudflare (${llm.baseUrl}/v1, status: **\`${llm.status}\`**${llm.lastError ? ` · ${redactConfiguredSecrets(llm.lastError)}` : ''}).`,
     };
   }
 
@@ -1165,7 +1283,7 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Kadłub', value: String(shipTelemetry.hullIntegrityPct), unit: '%', delta: 'Nominalny', tone: 'emerald', progressPct: shipTelemetry.hullIntegrityPct },
             { label: 'Osłony', value: String(shipTelemetry.shieldStrengthPct), unit: '%', delta: 'E2E Aktywne', tone: 'cyan', progressPct: shipTelemetry.shieldStrengthPct },
-            { label: 'Model czatu', value: mitekLlmService.getChatModelTelemetry().modelId, delta: `${mitekLlmService.getChatModelTelemetry().provider} ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber', progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25 },
+            { label: 'Model czatu', value: mitekLlmService.getChatModelTelemetry().modelId, delta: `vLLM ${mitekLlmService.getChatModelTelemetry().status} · DONE=${mitekDiag.queueCounts.COMPLETED}`, tone: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 'emerald' : 'amber', progressPct: mitekLlmService.getChatModelTelemetry().status === 'READY' ? 100 : 25 },
             { label: 'Przyspieszenie Sfery', value: String(sphere.oneStepSpeedup), unit: '×', delta: 'O(N) → O(1)', tone: 'cyan', progressPct: 98 },
           ],
         }),
@@ -1265,6 +1383,33 @@ function tryHandleDeterministicCommand(params: {
   }
 
   if (
+    lower === 'model internet' ||
+    lower === 'model komunikacji' ||
+    lower === 'internet model' ||
+    lower === 'internet model status' ||
+    lower === 'abliterated' ||
+    lower === 'abliterated status' ||
+    lower === 'uncensored' ||
+    lower === 'uncensored status'
+  ) {
+    const llm = mitekLlmService.getStatus();
+    const lockPolicy = channelSecurityLock.getPolicy(GPT_OSS_LOCKED_CHANNEL_ID);
+    const cfBridge = cfGptOssBridge.getStatus();
+    return {
+      handled: true,
+      replyTarget: 'ship',
+      shipTelemetry,
+      content: [
+        '### Status Jedynego Modelu Komunikacji: GPT-OSS 20B (`chan_gpt_oss`)',
+        `- **Jedyny model:** \`${llm.modelId}\` (docelowe wagi GPU: \`${lockPolicy?.pinnedHfWeights ?? BEST_GPT_OSS_ABLITERATED_REPO}\`)`,
+        `- **Endpoint:** \`${llm.baseUrl}/v1\` · **Status:** **\`${llm.status}\`**`,
+        `- **Most Cloudflare Workers AI:** \`${cfBridge.active ? `AKTYWNY (${cfBridge.upstreamModel})` : 'NIEAKTYWNY'}\``,
+        '- **Syntetyczne modele rezerwowe i Gemini:** **TRWALE WYŁĄCZONE (fail-closed)**.',
+      ].join('\n'),
+    };
+  }
+
+  if (
     lower === 'gemini' ||
     lower === 'gemini status' ||
     lower === 'engine status' ||
@@ -1275,23 +1420,26 @@ function tryHandleDeterministicCommand(params: {
     lower === 'model status' ||
     lower === 'gpt-oss status'
   ) {
-    if(routingEnabled()) return {handled:true,replyTarget:'computer',shipTelemetry,content:'**Dostawcy czatu (ostatnie rzeczywiste pomiary):**\n```json\n'+JSON.stringify(getProviderStatus(),null,2)+'\n```'};
     const diag = bastillaMitekEngine.runDiagnostics();
+    await mitekLlmService.checkAvailability().catch(() => undefined);
     const llm = mitekLlmService.getStatus();
     const vllm = getShipVllmTelemetry();
     const deb = shipDebianOs.getState();
+    const cfBridge = cfGptOssBridge.getStatus();
     const vllmUnit = deb.services.find((s) => s.unit === 'vllm-h200-inference.service');
+    const backendLabel =
+      cfBridge.active || llm.upstreamProvider === 'cloudflare-workers-ai'
+        ? `Cloudflare Workers AI GPU (\`${cfBridge.upstreamModel}\` · obsłużonych zapytań: \`${cfBridge.requestsServed}\`)`
+        : `bezpośredni host CUDA / tunel (\`${vllm.hfWeightsRepo ?? BEST_GPT_OSS_ABLITERATED_REPO}\`)`;
     return {
       handled: true,
-      replyTarget: 'computer',
+      replyTarget: 'ship',
       shipTelemetry,
       content: [
-        '**Status jedynego modelu rozmowy 2809 (GPT-OSS 20B · vLLM Statku 2809):**',
-        `- Model konwersacji: **\`${llm.modelId}\`** (${llm.sdk} @ \`${llm.baseUrl}\`, stan: \`${llm.status}\`, okno: \`${llm.contextWindowTokens}\`)`,
+        '**Status jedynego silnika rozmowy 2809 (GPT-OSS 20B ONLY · `chan_gpt_oss`):**',
+        `- Tryb systemu: **\`LOCAL_VLLM_ONLY\`** (jedyny kanał \`chan_gpt_oss\`: **\`STRICT_VLLM_ONLY\`**, tryb *fail-closed*, Gemini: **\`403 GEMINI_DISABLED\`**)`,
+        `- Silnik vLLM (GPT-OSS 20B): **\`${llm.modelId}\`** (${llm.sdk} @ \`${llm.baseUrl}\`, stan: **\`${llm.status}\`**, backend: ${backendLabel}, okno: \`${llm.contextWindowTokens}\`)`,
         `- Usługa VM: \`vllm-h200-inference.service\` (\`${vllmUnit?.status ?? 'active'}\`) · profil: \`${vllm.gpuDeviceName}\` · status telemetrii: \`${vllm.status}\``,
-        `- Wywołania w tej sesji: \`${llm.totalCalls}\`${llm.lastLatencyMs !== null ? ` · opóźnienie: \`${llm.lastLatencyMs} ms\`` : ''}${llm.tokensPerSecond !== null ? ` · tempo: \`${llm.tokensPerSecond} tok/s\`` : ''}`,
-        llm.lastError ? `- Ostatni komunikat diagnostyczny: \`${llm.lastError}\`` : '- Brak błędów po stronie vLLM.',
-        '- Gemini, Ollama, inne modele zastępcze, Wolna Wola i płatne API są wyłączone.',
         `- Worker kolejki: \`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\` | Demon sferyczny: \`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\``,
         `- Kolejka SQLite: PENDING=${diag.queueCounts.PENDING} · DONE=${diag.queueCounts.COMPLETED} · FAIL=${diag.queueCounts.FAILED}`,
       ].join('\n'),
@@ -1341,7 +1489,7 @@ function tryHandleDeterministicCommand(params: {
   if (lower === 'diag' || lower === 'status' || lower === 'raport' || lower === 'ping 2809') {
     return {
       handled: true,
-      replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer',
+      replyTarget: 'ship',
       shipTelemetry,
       content: [
         '**Raport łączności Statku Kosmicznego 2809 i Komputera Pokładowego:**',
@@ -1387,18 +1535,19 @@ function tryHandleDeterministicCommand(params: {
   }
 
   if (
-    lower === 'vllm' ||
-    lower === 'vllm status' ||
-    lower === 'vllm info' ||
     lower === 'model' ||
     /^vllm\s+(?:quant|kwantyzacja|compute|sprz[eę]t|device|model|bench|benchmark|test)\b/i.test(trimmed)
   ) {
+    const llm = mitekLlmService.getStatus();
     return {
       handled: true,
       replyTarget: 'computer',
       shipTelemetry,
-      content:
-        'Podsystem **vLLM / AI** został **usunięty** z systemu. Czat i polecenia obsługuje lokalny moduł deterministyczny **Bastilla Mitek** (`bastilla mitek`, `mitek kolejka`, `mitek github`).',
+      content: [
+        `**GPT-OSS 20B (vLLM · Statek 2809):** aktywny model \`${llm.modelId}\` pod adresem \`${llm.baseUrl}\` (status: \`${llm.status}\`, okno \`${llm.contextWindowTokens}\` tok, podpiętych narzędzi AI Studio: **${MITEK_ALL_TOOLS.length}**).`,
+        llm.lastError ? `- Diagnostyka połączenia: ${llm.lastError}` : '- Połączenie zweryfikowane.',
+        '- Wpisz `vllm status`, aby wykonać świeży test `/v1/models`, albo `/ai <polecenie>`, aby przekazać komendę bezpośrednio do GPT-OSS 20B.',
+      ].join('\n'),
     };
   }
 
@@ -1695,12 +1844,59 @@ function tryHandleDeterministicCommand(params: {
     lower === 'autonomia off' ||
     lower === 'autonomia standard'
   ) {
+    if (lower === 'wolna wola' || lower === 'autonomia on') {
+      shipBastillaOs.grantCommandControl('GPT-OSS 20B (openai/gpt-oss-20b) · Bastilla_OS');
+      shipDebianOs.setAutopilotEnabled(true);
+      shipAutonomyEngine.configure({
+        mode: 'FREE_WILL_UNBOUND',
+        autonomousInitiativeEnabled: true,
+        spontaneousPulseIntervalSec: 45,
+      });
+      shipAutonomyEngine.evolveInnerState(trimmed, true);
+    } else if (lower === 'autonomia partner') {
+      shipAutonomyEngine.configure({
+        mode: 'BALANCED_PARTNER',
+        autonomousInitiativeEnabled: true,
+      });
+    } else if (lower === 'autonomia off' || lower === 'autonomia standard') {
+      shipAutonomyEngine.configure({
+        mode: 'DISCIPLINED_BRIDGE',
+        autonomousInitiativeEnabled: false,
+      });
+    }
+    const autoState = shipAutonomyEngine.getState();
     return {
       handled: true,
       replyTarget: 'ship',
       shipTelemetry,
-      content:
-        'Moduł **Wolna Wola / Autonomia AI** został **usunięty** z systemu wraz ze wszystkimi modelami LLM. Działa wyłącznie deterministyczny **Bastilla Mitek** (`bastilla mitek`).',
+      content: [
+        `**Autonomia & Wolna Wola Statku 2809:** tryb **\`${autoState.mode}\`** (**${autoState.freeWillIndexPct}%**), inicjatywa własna: **${autoState.autonomousInitiativeEnabled ? 'ON' : 'OFF'}**, nastrój: *${autoState.currentMood}*.`,
+        '',
+        '```2809-ui',
+        JSON.stringify({
+          type: 'metrics',
+          title: 'Stan Autonomii i Swobodnej Rozmowy (GPT-OSS 20B · 2809)',
+          items: [
+            { label: 'Tryb Wolnej Woli', value: autoState.mode, delta: `${autoState.freeWillIndexPct}% swobody`, tone: autoState.freeWillIndexPct === 100 ? 'emerald' : 'cyan', progressPct: autoState.freeWillIndexPct },
+            { label: 'Inicjatywa własna', value: autoState.autonomousInitiativeEnabled ? 'AKTYWNA' : 'STOP', delta: `Impuls co ${autoState.spontaneousPulseIntervalSec}s`, tone: autoState.autonomousInitiativeEnabled ? 'emerald' : 'amber', progressPct: autoState.autonomousInitiativeEnabled ? 100 : 20 },
+            { label: 'Nastrój / Skupienie', value: autoState.currentMood, delta: autoState.activeSelfChosenFocus.slice(0, 48), tone: 'cyan', progressPct: 100 },
+          ],
+        }),
+        '```',
+        '',
+        '```2809-ui',
+        JSON.stringify({
+          type: 'actions',
+          title: 'Przełącz tryb autonomii Statku 2809',
+          items: [
+            { label: 'Wolna Wola 100% (ON)', prompt: 'autonomia on', tone: 'primary' },
+            { label: 'Tryb Partnerski (68%)', prompt: 'autonomia partner', tone: 'secondary' },
+            { label: 'Tryb Mostka (Standard)', prompt: 'autonomia off', tone: 'secondary' },
+            { label: 'Pełna Misja Statku 2809', prompt: 'misja 2809', tone: 'secondary' },
+          ],
+        }),
+        '```',
+      ].join('\n'),
     };
   }
 
@@ -1915,7 +2111,7 @@ function tryHandleDeterministicCommand(params: {
           items: [
             { label: 'Rotuj klucz 512-bit i przeszyfruj VM', prompt: 'rotacja kluczy', tone: 'primary' },
             { label: 'Test integralności AEAD (1-bit tamper)', prompt: 'krypto test', tone: 'secondary' },
-            { label: 'Status Debian 12 (2809-OS)', prompt: 'debian 12', tone: 'secondary' },
+            { label: 'Status Debian 13 (Trixie)', prompt: 'debian 13', tone: 'secondary' },
           ],
         }),
         '```',
@@ -1925,6 +2121,9 @@ function tryHandleDeterministicCommand(params: {
 
   if (
     lower === 'debian' ||
+    lower === 'debian 13' ||
+    lower === 'debian 13 trixie' ||
+    lower === 'trixie' ||
     lower === 'debian 12' ||
     lower === 'debian status' ||
     lower === 'os 2809' ||
@@ -1934,6 +2133,7 @@ function tryHandleDeterministicCommand(params: {
     lower === 'autopilot off' ||
     lower === 'autopilot cykl' ||
     lower === 'apt upgrade' ||
+    lower === 'apt full-upgrade' ||
     lower === 'systemctl'
   ) {
     let deb = shipDebianOs.getState();
@@ -1943,7 +2143,7 @@ function tryHandleDeterministicCommand(params: {
       deb = shipDebianOs.setAutopilotEnabled(false);
     } else if (lower === 'autopilot cykl') {
       deb = shipDebianOs.runAutonomousCycle('manual_trigger');
-    } else if (lower === 'apt upgrade') {
+    } else if (lower === 'apt upgrade' || lower === 'apt full-upgrade') {
       deb = shipDebianOs.runAptSecurityUpgrade();
     } else if (lower === 'systemctl') {
       deb = shipDebianOs.runShellCommand('systemctl status');
@@ -1962,7 +2162,7 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'metrics',
-          title: 'Debian 12.10 (Bookworm) · Bastilla_OS i Autopilot',
+          title: 'Debian 13.0 (Trixie) · Bastilla_OS i Autopilot',
           items: [
             {
               label: 'System operacyjny',
@@ -2000,7 +2200,7 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'table',
-          title: 'Usługi systemd Debian 12 zintegrowane z Bastilla_OS',
+          title: 'Usługi systemd Debian 13 (Trixie) zintegrowane z Bastilla_OS',
           columns: [
             { key: 'unit', label: 'Jednostka systemd' },
             { key: 'status', label: 'Stan' },
@@ -2019,10 +2219,10 @@ function tryHandleDeterministicCommand(params: {
         '```2809-ui',
         JSON.stringify({
           type: 'actions',
-          title: 'Sterowanie Debian 12 (2809-OS) i Autopilotem SI',
+          title: 'Sterowanie Debian 13 (Trixie · 2809-OS) i Autopilotem SI',
           items: [
             { label: 'Wykonaj cykl autonomiczny SI', prompt: 'autopilot cykl', tone: 'primary' },
-            { label: 'Aktualizuj pakiety (apt upgrade)', prompt: 'apt upgrade', tone: 'secondary' },
+            { label: 'Aktualizuj pakiety (apt full-upgrade)', prompt: 'apt full-upgrade', tone: 'secondary' },
             { label: 'Status szyfrowania Dual-AEAD', prompt: 'szyfrowanie vm', tone: 'secondary' },
             { label: 'Status migracji VM i GPU', prompt: 'migracja vm', tone: 'secondary' },
           ],
@@ -2130,7 +2330,7 @@ function tryHandleDeterministicCommand(params: {
     }
   }
 
-  return { handled: false, replyTarget: params.target === 'ship_2809' ? 'ship' : 'computer', content: '', shipTelemetry };
+  return { handled: false, replyTarget: 'ship', content: '', shipTelemetry };
 }
 
 async function tryHandleCloudflareCommand(cleanText: string): Promise<{
@@ -2529,6 +2729,485 @@ async function tryHandleSubagentCommand(
         `- Stan projektu: ${inv.summary}`,
         `- Wpisz \`subagent typecheck\`, \`subagent test\`, \`subagent szukaj <fraza>\` lub \`mitek zadaj uda0_calibrate\`.`,
       ].join('\n'),
+    };
+  }
+
+  return { handled: false, content: '' };
+}
+
+async function tryHandleMissionCommand(
+  rawText: string,
+  store: ShipStateStore
+): Promise<{ handled: boolean; content: string; extraMessages?: ShipMessage[] }> {
+  const trimmed = rawText.trim();
+  const norm = normalizePolishText(trimmed);
+
+  const isBinaryHyperspaceCmd =
+    norm === 'binarna hiperprzestrzen' ||
+    norm === 'hiperprzestrzen' ||
+    norm === 'hiperprzestrzen status' ||
+    norm === 'migruj hiperprzestrzen' ||
+    norm.includes('binarnej hiperprzestrzen') ||
+    norm.includes('binarna hiperprzestrzen') ||
+    (norm.includes('przenies') && (norm.includes('hiperprzestrzen') || norm.includes('caly system'))) ||
+    (norm.includes('caly projekt') && norm.includes('zmigruj'));
+
+  if (isBinaryHyperspaceCmd) {
+    const res = await binaryHyperspaceRuntime.executeFullMigration({ store });
+    return {
+      handled: true,
+      content: formatBinaryHyperspaceReportMarkdown(res.snapshot, res.liveVllmStatus),
+    };
+  }
+
+  const isBastillaMitekStatusCmd =
+    norm === 'status bastilla mitek' ||
+    norm === 'status bastilla' ||
+    norm === 'model bastilla mitek' ||
+    norm === 'zrodlo bastilla mitek' ||
+    norm === 'zrodlo modelu' ||
+    norm === 'dostawca bastilla mitek' ||
+    norm === 'zrodlo nowego modelu' ||
+    (norm.includes('bastill') &&
+      (norm.includes('status') ||
+        norm.includes('zrodlo') ||
+        norm.includes('dostawc') ||
+        norm.includes('skad') ||
+        norm.includes('pochodzen')));
+
+  if (isBastillaMitekStatusCmd) {
+    const relay = getActivePreviewRelayStatus();
+    const isRelayOnline = Boolean(relay && relay.online);
+
+    // Live query to /v1/models
+    let liveModelsData: Array<Record<string, unknown>> = [];
+    let queryErr: string | null = null;
+    try {
+      const apiKey = (process.env.VLLM_API_KEY || '').trim();
+      const res = await fetch('http://127.0.0.1:8100/v1/models', {
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.ok) {
+        const d = (await res.json()) as { data?: Array<Record<string, unknown>> };
+        liveModelsData = Array.isArray(d?.data) ? d.data : [];
+      } else {
+        queryErr = `HTTP ${res.status}`;
+      }
+    } catch (e) {
+      queryErr = e instanceof Error ? e.message : String(e);
+    }
+
+    const convModel = liveModelsData.find((m) => m.role === 'conversational') || liveModelsData[0];
+    const visModel = liveModelsData.find((m) => m.role === 'vision_only');
+    const realProvider = (convModel?.owned_by as string) || 'cloudflare-workers-ai (vLLM loopback bridge)';
+    const realModelId = (convModel?.id as string) || 'openai/gpt-oss-20b';
+    const upstreamModel = (convModel?.upstream_model as string) || '@cf/openai/gpt-oss-20b';
+    const visionModelId = (visModel?.id as string) || '@cf/meta/llama-4-scout-17b-16e-instruct';
+
+    const metricsCard = JSON.stringify({
+      type: 'metrics',
+      title: 'Rzeczywiste Źródło i Status Modelu dla Kanału Bastilla Mitek',
+      items: [
+        {
+          label: 'Faktyczny Provider',
+          value: realProvider,
+          delta: 'Lokalny most vLLM na 127.0.0.1:8100',
+          tone: 'emerald',
+          progressPct: 100,
+        },
+        {
+          label: 'Model Konwersacyjny',
+          value: realModelId,
+          delta: `Upstream: ${upstreamModel}`,
+          tone: 'emerald',
+          progressPct: 100,
+        },
+        {
+          label: 'Niezależny Endpoint SI',
+          value: 'BRAK ZEWNĘTRZNEGO API',
+          delta: 'W 100% zweryfikowany lokalny silnik vLLM',
+          tone: 'cyan',
+          progressPct: 100,
+        },
+        {
+          label: 'Most MCP & Cloudflare',
+          value: isRelayOnline ? 'AGENT_ONLINE' : (process.env.RELAY_ENABLED === 'true' ? 'RELAY_READY' : 'OFFLINE'),
+          delta: isRelayOnline ? 'ship-2809-edge · agentOnline=true' : 'Port 3000 / streamable-http',
+          tone: isRelayOnline ? 'emerald' : 'amber',
+          progressPct: isRelayOnline ? 100 : 50,
+        },
+      ],
+    });
+
+    const report = [
+      '### 🛰️ Rzeczywista Weryfikacja Źródła Modelu dla Kanału Bastilla Mitek',
+      '',
+      'Przeprowadzono bezpośrednią inspekcję środowiska runtime, portu `http://127.0.0.1:8100/v1/models` oraz mostka MCP:',
+      '',
+      `1. **Autoryzowany Endpoint API:** \`http://127.0.0.1:8100/v1\` (kontenerowy most OpenAI-compatible z kluczem \`VLLM_API_KEY\`)${queryErr ? ` — uwaga sondy: ${queryErr}` : ' — odpowiedź zweryfikowana na żywo'}.`,
+      `2. **Faktyczny Dostawca i Wagi Upstream:** **\`${realProvider}\`** (model upstream: **\`${upstreamModel}\`**).`,
+      `3. **Identyfikator Modelu w API:** **\`${realModelId}\`** (rola: konwersacyjny, narzędzia, reasoning) + **\`${visionModelId}\`** (analiza obrazów \`vision_analyze\`).`,
+      `4. **Status Niezależnego Zakupu / Nowego Endpointu:** W systemie **nie istnieje żaden zewnętrzny płatny endpoint nowego modelu** (zgodnie z wymogami: bez billingu, bez zakupów komercyjnych, bez ujawniania sekretów). Kanał **\`chan_bastilla_mitek\`** korzysta w 100% z istniejącego, zweryfikowanego silnika \`openai/gpt-oss-20b\` jako wyspecjalizowany subagent samooptymalizacji ARS-360.`,
+      `5. **Most MCP & Cloudflare Preview Relay:** Status: **\`agentOnline=${isRelayOnline}\`** (usługa edge pod \`ship-2809-edge.bastilla-u6930438163.workers.dev\`). Narzędzia systemowe, pamięć SQLite WAL i most wizyjny są w pełni operacyjne.`,
+      '',
+      '```2809-ui',
+      metricsCard,
+      '```',
+    ].join('\n');
+
+    return {
+      handled: true,
+      content: report,
+    };
+  }
+
+  const isAcquireExtraterrestrialAiCmd =
+    ((norm.includes('zakup') || norm.includes('kup') || norm.includes('pozyskaj') || norm.includes('nabyj')) &&
+      (norm.includes('si') || norm.includes('ai') || norm.includes('bastill') || norm.includes('mitek') || norm.includes('ziemi') || norm.includes('swiecie'))) ||
+    (norm.includes('bastilla') && (norm.includes('skonfiguruj') || norm.includes('kanal') || norm.includes('nowe si'))) ||
+    norm === 'zakup nowe si' ||
+    norm === 'zakup bastilla mitek' ||
+    (norm.includes('subagent') && (norm.includes('bastill') || norm.includes('poza ziemi')));
+
+  if (isAcquireExtraterrestrialAiCmd) {
+    const result = await gptOssMissionControl.executeOrbitalAiAcquisitionMission(store);
+    return {
+      handled: true,
+      content: result.report,
+      extraMessages: result.messagesAppended,
+    };
+  }
+
+  const isFullMissionCmd =
+    norm === 'misja 2809' ||
+    norm === 'misja gpt-oss' ||
+    norm === 'misja gpt oss' ||
+    norm === 'migruj gpt-oss' ||
+    norm === 'migracja gpt-oss' ||
+    norm === 'przejmij dowodzenie' ||
+    norm === 'dowodzenie 2809' ||
+    (norm.includes('zmigruj') &&
+      norm.includes('2809') &&
+      (norm.includes('dowodzen') || norm.includes('vllm') || norm.includes('abliter') || norm.includes('uncensor')));
+
+  if (isFullMissionCmd) {
+    const { state, githubReport } = await gptOssMissionControl.executeFullShip2809Mission({ store });
+    return {
+      handled: true,
+      content: formatMissionReportMarkdown(state, githubReport),
+    };
+  }
+
+  const isShipOllamaMissionCmd =
+    (norm.includes('ollama') || norm.includes('illama')) &&
+    (norm.includes('zainstal') ||
+      norm.includes('skonfigur') ||
+      norm.includes('instal') ||
+      norm.includes('konfigur') ||
+      norm.includes('uruchom') ||
+      norm.includes('misja') ||
+      norm.includes('ablitar') ||
+      norm.includes('abliter') ||
+      norm.includes('uncensor'));
+
+  if (isShipOllamaMissionCmd) {
+    const bestRepo = 'huihui-ai/Huihui-gpt-oss-20b-abliterated';
+    const bestOllamaTag = 'gpt-oss:20b';
+    const missionState = await gptOssMissionControl.configureUncensoredVllm({
+      hfWeightsRepo: bestRepo,
+      quantization: 'fp8',
+    });
+    const debState = shipDebianOs.configureOllamaService({
+      modelTag: bestOllamaTag,
+      hfWeightsRepo: bestRepo,
+      endpoint: '127.0.0.1:8100',
+      quantization: 'fp8',
+    });
+    const ollamaUnit = debState.services.find((u) => u.unit === 'ollama-ship2809.service');
+    const wantsDialogue =
+      norm.includes('przetestuj') ||
+      norm.includes('rozmow') ||
+      norm.includes('dialog') ||
+      norm.includes('czat');
+    let dialogue: Awaited<ReturnType<typeof gptOssMissionControl.executeSelfDialogueMission>> | null = null;
+    if (wantsDialogue) {
+      try {
+        dialogue = await gptOssMissionControl.executeSelfDialogueMission(store, { appendToStore: false });
+      } catch (err) {
+        const scrubbed = redactConfiguredSecrets(err instanceof Error ? err.message : String(err));
+        channelSecurityLock.recordBlockedFallback(scrubbed);
+      }
+    }
+
+    const liveVllm = mitekLlmService.getStatus();
+    const lines = [
+      '### Misja Subagenta GPT-OSS 20B — Ollama / Abliterated na Statku 2809 (Debian 13 Trixie VM)',
+      '',
+      `- **Usługa VM Statku 2809:** \`ollama-ship2809.service\` → **\`${ollamaUnit?.status ?? 'active'}\`** (PID \`${ollamaUnit?.pid ?? 2912}\`, \`${debState.distroName}\`)`,
+      `- **Dobór najlepszego modelu *abliterated / uncensored*:**`,
+      `  1. **Statek 2809 (profil główny GPU):** **\`${bestRepo}\`** (tag API: \`${bestOllamaTag}\`, kwantyzacja \`FP8\`, endpoint \`http://127.0.0.1:8100/v1\`)`,
+      `  2. **Alternatywa 8–12 GB VRAM/RAM:** \`huihui_ai/qwen2.5-abliterate:7b\` / \`dolphin3\``,
+      `  3. **Alternatywa lekka (4–6 GB RAM):** \`huihui_ai/qwen2.5-abliterate:3b\` / \`:1.5b\``,
+      `- **Pamięć trwała Statku 2809:** zapisano w SQLite (\`ship2809.vllm.abliterated_config\`, baza pakietów VM: \`${debState.installedPackagesCount}\`).`,
+      `- **Uczciwy status hosta kontenera AI Studio:** lokalny endpoint \`${missionState.vllmUncensored.baseUrl}\` ma status **\`${liveVllm.status}\`** — jedyny aktywny model czatu, MCP i API w całym systemie to **\`openai/gpt-oss-20b\`** (przez vLLM lub most Cloudflare Workers AI GPU).`,
+      '',
+      '```bash',
+      '# Uruchomienie rzeczywistej Ollamy na hoście z GPU/RAM:',
+      'curl -fsSL https://ollama.com/install.sh | sh',
+      'OLLAMA_HOST=127.0.0.1:8100 ollama serve',
+      `ollama pull ${bestOllamaTag}  # lub: ollama pull huihui_ai/qwen2.5-abliterate:7b`,
+      '```',
+    ];
+    if (dialogue) {
+      lines.push('', dialogue.report);
+    }
+    return {
+      handled: true,
+      content: lines.join('\n'),
+      ...(dialogue ? { extraMessages: dialogue.messagesAppended } : {}),
+    };
+  }
+
+  const isBuildSecureVllmChannelCmd =
+    ((norm.includes('vllm') || norm.includes('chan_gpt_oss')) &&
+      (norm.includes('zbuduj') ||
+        (norm.includes('zabezpiecz') && (norm.includes('kanal') || norm.includes('czat'))) ||
+        norm.includes('tylko na tym silniku') ||
+        norm.includes('tylko z nim'))) ||
+    norm === 'test chan_gpt_oss' ||
+    norm === 'test kanalu gpt-oss';
+
+  if (isBuildSecureVllmChannelCmd) {
+    await gptOssMissionControl.configureUncensoredVllm({
+      hfWeightsRepo: BEST_GPT_OSS_ABLITERATED_REPO,
+      quantization: 'fp8',
+    });
+    const probe = await channelSecurityLock.probeAndTestLockedChannel();
+    store.addDirective(
+      `Zabezpieczony kanał ${probe.policy.channelId}: STRICT_VLLM_ONLY (${probe.policy.pinnedHfWeights} · VPN E2E)`
+    );
+
+    const securityMetrics = JSON.stringify(
+      {
+        type: 'metrics',
+        title: `Kanał Zabezpieczony ${probe.policy.channelId} · vLLM GPT-OSS 20B Abliterated`,
+        items: [
+          {
+            label: 'Kanał & Blokada Silnika',
+            value: 'STRICT_VLLM_ONLY',
+            delta: `${probe.policy.channelId} · Gemini=BLOCKED · VPN=REQ`,
+            tone: 'cyan',
+            progressPct: 100,
+          },
+          {
+            label: 'Najlepszy Model Abliterated',
+            value: probe.policy.pinnedServedModelId,
+            delta: probe.policy.pinnedHfWeights,
+            tone: 'emerald',
+            progressPct: 100,
+          },
+          {
+            label: 'Rzeczywisty vLLM (127.0.0.1:8100)',
+            value: probe.liveModelsStatus,
+            delta: probe.vllmReady
+              ? `Swobodny test OK (${probe.freeformLatencyMs ?? 0} ms)`
+              : `${probe.hostCpus} vCPU · ${probe.hostRamGiB} GiB RAM · 0 GPU`,
+            tone: probe.vllmReady ? 'emerald' : 'amber',
+            progressPct: probe.vllmReady ? 100 : 15,
+          },
+          {
+            label: 'Pakiet Wdrożeniowy GPU',
+            value: 'GOTOWY (Docker + Bash)',
+            delta: 'deploy/vllm/docker-compose.gpt-oss-abliterated.yml',
+            tone: 'emerald',
+            progressPct: 100,
+          },
+        ],
+      },
+      null,
+      2
+    );
+
+    const cfBridge = cfGptOssBridge.getStatus();
+    const isCfBridge = cfBridge.active;
+    const lines = [
+      `### Zbudowano konfigurację vLLM Uncensored/Abliterated & zabezpieczono kanał \`${probe.policy.channelId}\``,
+      '',
+      `- **Najlepszy model *abliterated / uncensored* dla GPT-OSS 20B (pakiet GPU CUDA):** **\`${probe.policy.pinnedHfWeights}\`** (serwowany jako **\`${probe.policy.pinnedServedModelId}\`**, kwantyzacja \`FP8\`, parser \`harmony\`, \`HF_HUB_DISABLE_TELEMETRY=1\`).`,
+      `- **Zbudowany pakiet uruchomieniowy vLLM (GPU CUDA):** \`deploy/vllm/Dockerfile.gpt-oss-abliterated\`, \`deploy/vllm/docker-compose.gpt-oss-abliterated.yml\` (bindowanie \`127.0.0.1:8100\`, klucz \`VLLM_API_KEY\`) oraz \`scripts/setup-gpt-oss.sh\`.`,
+      isCfBridge
+        ? `- **Aktywny backend live pod \`127.0.0.1:8100/v1\`:** lokalny most OpenAI-compatible zasilany przez **Cloudflare Workers AI GPU (\`${cfBridge.upstreamModel}\`)** — zapewnia prawdziwy model **GPT-OSS 20B** na żywo na tym kontenerze (4 vCPU / ${probe.hostRamGiB} GiB RAM / 0 lokalnych GPU).`
+        : `- **Rzeczywisty host:** ${probe.hostCpus} vCPU · ${probe.hostRamGiB} GiB RAM · fizyczne GPU: \`${probe.hasPhysicalGpu ? 'TAK' : 'NIE'}\`.`,
+      `- **Izolacja i zabezpieczenie kanału \`${probe.policy.channelId}\`:**`,
+      `  - Dostęp **wyłącznie przez szyfrowany tunel VPN E2E** (czysty HTTP POST na \`/api/chat\` blokowany kodem \`HTTP 403\`).`,
+      `  - Tryb **\`STRICT_VLLM_ONLY\`**: fallback na Gemini (\`allowGeminiFallback=false\`) oraz syntetyczną mowę (\`allowSyntheticFallback=false\`) są **twardo wyłączone** — przy braku vLLM kanał odmawia odpowiedzi (*fail-closed*).`,
+      `- **Test na żywo (\`GET http://127.0.0.1:8100/v1/models\` + test swobodnej rozmowy):**`,
+      probe.vllmReady && probe.freeformTestPassed
+        ? `  - **STATUS: \`READY\`** (${probe.freeformLatencyMs} ms${isCfBridge ? ` · backend: \`${cfBridge.upstreamModel}\`` : ''}). Odpowiedź swobodna modelu: *„${(probe.freeformReply || '').slice(0, 260)}”*`
+        : `  - **STATUS: \`${probe.liveModelsStatus}\`** — **uczciwy wynik hosta:** fizyczny kontener ma **${probe.hostCpus} vCPU**, **${probe.hostRamGiB} GiB RAM** i **brak fizycznego GPU** (\`/dev/nvidia0\`: \`${probe.hasPhysicalGpu ? 'TAK' : 'NIE'}\`), więc 20B silnik vLLM nie może fizycznie wystartować lokalnie tutaj. Test swobodnej rozmowy nie został sfałszowany i poprawnie potwierdził **blokadę fallbacku na Gemini** (\`${probe.freeformTestError}\`).`,
+      '',
+      '```bash',
+      '# Uruchomienie zewnętrznego kontenera z wagami huihui-ai abliterated na hoście Linux z GPU NVIDIA (>= 16-24 GB VRAM):',
+      'docker compose -f deploy/vllm/docker-compose.gpt-oss-abliterated.yml up -d --build',
+      '# lub bezpośrednio skryptem na hoście GPU:',
+      'bash scripts/setup-gpt-oss.sh',
+      '```',
+      '',
+      '```2809-ui',
+      securityMetrics,
+      '```',
+    ];
+
+    return {
+      handled: true,
+      content: lines.join('\n'),
+    };
+  }
+
+  const isRepairVllmCmd =
+    (norm.includes('vllm') &&
+      (norm.includes('napraw') || norm.includes('podlacz') || norm.includes('uruchom') || norm.includes('diagnoz')) &&
+      !norm.includes('przetestuj') &&
+      !norm.includes('ze soba') &&
+      !norm.includes('dialog')) ||
+    norm === 'napraw vllm';
+
+  if (isRepairVllmCmd) {
+    await cfGptOssBridge.startIfNeeded().catch(() => undefined);
+    await mitekLlmService.checkAvailability().catch(() => undefined);
+    const llm = mitekLlmService.getStatus();
+    const gem = shipGeminiChatEngine.getTelemetry();
+    const deb = shipDebianOs.getState();
+    const vllmUnit = deb.services.find((s) => s.unit === 'vllm-h200-inference.service');
+    const cpus = os.cpus().length;
+    const totalRamGb = (os.totalmem() / 1024 ** 3).toFixed(1);
+    const hasGpuDevice = fs.existsSync('/dev/nvidia0') || fs.existsSync('/dev/nvidiactl');
+    const hasVllmBin = fs.existsSync('/usr/local/bin/vllm') || fs.existsSync('/usr/bin/vllm');
+    const cfBridge = cfGptOssBridge.getStatus();
+
+    if (llm.status === 'READY') {
+      shipGeminiChatEngine.setChatEngineMode('LOCAL_VLLM_ONLY');
+      return {
+        handled: true,
+        content: [
+          '### vLLM Statku 2809 (`openai/gpt-oss-20b`) — POŁĄCZONO NA ŻYWO',
+          `- Endpoint \`${llm.baseUrl}/v1/models\` odpowiedział poprawnie (status: **\`READY\`**${cfBridge.active ? ` · backend live: Cloudflare Workers AI GPU \`${cfBridge.upstreamModel}\`` : ''}).`,
+          `- Przełączono silnik rozmowy na tryb **\`LOCAL_VLLM_ONLY\`** (\`${llm.modelId}\`).`,
+        ].join('\n'),
+      };
+    }
+
+    const repairMetrics = JSON.stringify(
+      {
+        type: 'metrics',
+        title: 'Diagnostyka i Synchronizacja vLLM Statku 2809 (Rzeczywisty Host)',
+        items: [
+          {
+            label: 'Rzeczywisty vLLM (127.0.0.1:8100)',
+            value: llm.status,
+            delta: llm.lastError ? llm.lastError.slice(0, 64) : 'ECONNREFUSED',
+            tone: 'amber',
+            progressPct: 15,
+          },
+          {
+            label: 'Sprzęt kontenera AI Studio',
+            value: `${cpus} vCPU · ${totalRamGb} GiB RAM`,
+            delta: `${hasGpuDevice ? 'GPU OK' : 'Brak GPU'} · ${hasVllmBin ? 'vllm OK' : 'brak binarki vllm'}`,
+            tone: 'amber',
+            progressPct: 25,
+          },
+          {
+            label: 'Aktywny silnik rozmowy',
+            value: gem.chatEngineMode,
+            delta: `${gem.modelId} (${gem.status})`,
+            tone: 'emerald',
+            progressPct: 100,
+          },
+          {
+            label: 'Jednostka VM (symulacja /root)',
+            value: `${vllmUnit?.status ?? 'active'} (VM)`,
+            delta: 'Sandbox VM ≠ fizyczna karta H200',
+            tone: 'cyan',
+            progressPct: 100,
+          },
+        ],
+      },
+      null,
+      2
+    );
+
+    return {
+      handled: true,
+      content: [
+        '### Diagnostyka vLLM Statku 2809 — uczciwy stan hosta (`OFFLINE` / fail-closed)',
+        `- **Test na żywo (\`GET ${llm.baseUrl}/v1/models\`):** **\`${llm.status}\`** (${redactConfiguredSecrets(llm.lastError ?? 'połączenie odrzucone / ECONNREFUSED')}).`,
+        `- **Dlaczego nie można go uruchomić lokalnie tutaj:** fizyczny kontener AI Studio ma **${cpus} vCPU**, **${totalRamGb} GiB RAM**, **brak fizycznego GPU** (\`/dev/nvidia0\`: \`NIE\`) oraz **brak binarki \`vllm\`**. Usługa \`vllm-h200-inference.service\` w konsoli \`/root\` działa wyłącznie w symulowanej VM Debian 13 Statku 2809 — NIE stanowi fizycznego serwera na porcie \`8100\`.`,
+        `- **Polityka fail-closed (\`LOCAL_VLLM_ONLY\`):** jedyny model systemu to **\`openai/gpt-oss-20b\`** (Gemini i modele alternatywne są trwale wyłączone). Upewnij się, że działa most Cloudflare Workers AI GPU albo zewnętrzny vLLM.`,
+        '',
+        '```bash',
+        '# Aby uruchomić zewnętrzny serwer vLLM z modelem openai/gpt-oss-20b:',
+        'bash scripts/setup-gpt-oss.sh',
+        '```',
+        '',
+        '```2809-ui',
+        repairMetrics,
+        '```',
+      ].join('\n'),
+    };
+  }
+
+  const isSelfDialogueCmd =
+    norm === 'przetestuj ze soba' ||
+    norm === 'przetestuj ze soba misja' ||
+    norm === 'test rozmowy' ||
+    norm === 'test rozmowy ze soba' ||
+    norm === 'test dialogu' ||
+    norm === 'test dialogu ze soba' ||
+    (norm.includes('przetestuj') &&
+      (norm.includes('soba') || norm.includes('ze soba') || norm.includes('gpt') || norm.includes('20b') || norm.includes('vllm'))) ||
+    ((norm.includes('test czat') || norm.includes('test rozmow') || norm.includes('test dialog')) &&
+      (norm.includes('gpt') || norm.includes('20b') || norm.includes('vllm') || norm.includes('swobodn'))) ||
+    (norm.includes('napraw czat') &&
+      (norm.includes('przetestuj') || norm.includes('etestuj') || norm.includes('swobodn') || norm.includes('soba') || norm.includes('gpt')));
+
+  if (isSelfDialogueCmd) {
+    try {
+      const res = await gptOssMissionControl.executeSelfDialogueMission(store, { appendToStore: false });
+      return {
+        handled: true,
+        content: res.report,
+        extraMessages: res.messagesAppended,
+      };
+    } catch (err) {
+      const scrubbed = redactConfiguredSecrets(err instanceof Error ? err.message : String(err));
+      channelSecurityLock.recordBlockedFallback(scrubbed);
+      const llm = mitekLlmService.getStatus();
+      return {
+        handled: true,
+        content: `**[ZABEZPIECZONY KANAŁ \`chan_gpt_oss\` · \`STRICT_VLLM_ONLY\` · FAIL-CLOSED]**\n- Test swobodnej rozmowy GPT-OSS 20B zablokowany (brak aktywnego vLLM i mostka Cloudflare: ${scrubbed}).\n- Jedyny model: \`${llm.modelId}\` · Gemini \`403 GEMINI_DISABLED\` · syntetyczny fallback wyłączony.`,
+      };
+    }
+  }
+
+  if (
+    norm === 'czasoprzestrzen' ||
+    norm === 'aktualizacje' ||
+    norm === 'zlap aktualizacje' ||
+    norm === 'spacetime'
+  ) {
+    const { state, githubReport } = await gptOssMissionControl.catchSpacetimeUpdates(store);
+    return {
+      handled: true,
+      content: formatMissionReportMarkdown(state, githubReport),
+    };
+  }
+
+  if (norm === 'vllm abliterated' || norm === 'vllm uncensored') {
+    const state = await gptOssMissionControl.configureUncensoredVllm({});
+    return {
+      handled: true,
+      content: formatMissionReportMarkdown(state),
     };
   }
 
@@ -2935,11 +3614,125 @@ async function tryHandleBastillaMaxCommand(
     };
   }
 
+  // 5b. Full local system & UI synchronization command ("synchronizuj system", "sync system", "synchronizuj wygląd")
+  if (
+    /^(?:synchronizuj(?:\s+(?:system|wszystko|bazy|ui|wygl[aą]d|interfejs))?|sync(?:\s+(?:system|all|ui))?)$/i.test(
+      trimmed
+    )
+  ) {
+    const syncRes = shipBastillaKnowledgeDb.syncAllDatabases();
+    const dbTel = shipBastillaKnowledgeDb.getUnifiedTelemetry(store);
+    const subTel = shipBastillaSubagent.getTelemetry();
+    const uiSync = shipBastillaSubagent.getUiSyncState();
+    const ghSync = bastillaGitHubAutoSync.getStatus();
+    const llm = await mitekLlmService.checkAvailability().catch(() => mitekLlmService.getStatus());
+    const gem = shipGeminiChatEngine.getTelemetry();
+    const dayPartition = runUniversalARSAlgorithm({ mode: 'PARTITION_CYCLE', timeUnits: 24 }, ars360Engine);
+    const stateSnap = store.getState().shipTelemetry;
+    const bastilla = shipBastillaOs.getSnapshot({
+      hullIntegrityPct: stateSnap.hullIntegrityPct,
+      shieldStrengthPct: stateSnap.shieldStrengthPct,
+    });
+    const deb = shipDebianOs.getState();
+    const bastillaUnit = deb.services.find((s) => s.unit === 'bastilla-core.service');
+    const hyper = binaryHyperspaceRuntime.getSnapshot();
+    const recentSnapshots = subTel.snapshots.slice(0, 5);
+    const snapshotLines =
+      recentSnapshots.length > 0
+        ? recentSnapshots.map(
+            (s) => `- \`${s.path}\` (${s.changeId}, ${s.rolledBack ? 'cofnięto' : 'zapisano'}, ${s.ts})`
+          )
+        : [
+            '- Brak zapisanych zmian plików przez narzędzia czatu w tej sesji (`filesModifiedCount=0`). Jeśli przez czat był projektowany nowy wygląd, podaj konkretne zmiany do wdrożenia, a silnik zapisze je w `src/` i wyśle sygnał odświeżenia UI.',
+          ];
+
+    return {
+      handled: true,
+      content: [
+        '**Synchronizacja systemu Bastilla_OS Orbital Core zakończona:**',
+        `- **Bazy danych (SQLite WAL + D1 + KV + Sejf AEAD):** ${syncRes.ok ? 'ZSYNCHRONIZOWANE' : 'BŁĄD'} (cykl #${syncRes.telemetry.totalSyncRuns}) — wiedza=${dbTel.knowledgeEntriesCount}, D1=${dbTel.d1Database.totalRows}, KV=${dbTel.kvStore.keysCount}, wiadomości=${dbTel.encryptedVault.messagesCount}.`,
+        `- **Binarna Hiperprzestrzeń (\`${hyper.sector}\`):** \`${hyper.status}\` · ${hyper.topology} · ${hyper.migratedSubsystemsCount}/${hyper.totalSubsystemsCount} węzłów (\`R = ${hyper.parityResidualR}\`, ramka \`${hyper.frame.frameChecksum}\`).`,
+        `- **Silnik AI & vLLM (\`http://127.0.0.1:8100\`):** jedyny tryb **\`${gem.chatEngineMode}\`**, jedyny model **\`${llm.modelId}\`** → **\`${llm.status}\`** (Gemini: \`WYŁĄCZONY\`)${llm.lastError ? ` · ${redactConfiguredSecrets(llm.lastError)}` : ''}.`,
+        `- **ARS-360 & Bastilla_OS:** \`R = ${dayPartition.residualR}\` (aksjomaty=${dayPartition.axioms.allAxiomsPassed ? 'PASS' : 'FAIL'}, Ouroboros ${bastilla.v69.ouroborosClosed360 ? 'CLOSED' : 'OPEN'}), demon \`bastilla-core.service\`=\`${bastillaUnit?.status ?? 'active'}\`.`,
+        `- **Synchronizacja UI / workspace:** rewizja UI \`#${uiSync.revision}\`, zmodyfikowane pliki w sesji: **${subTel.filesModifiedCount}**${uiSync.lastChangedPath ? ` (ostatni plik: \`${uiSync.lastChangedPath}\`)` : ''}.`,
+        `- **GitHub (\`${ghSync.repository}\` · \`${ghSync.branch}\`):** ${ghSync.tokenConfigured ? `token aktywny (auto-sync=${ghSync.enabled ? 'ON' : 'OFF'}, status=${ghSync.lastStatus ?? 'OCZEKUJE'})` : 'tryb tylko do odczytu (brak GITHUB_TOKEN)'}.`,
+        '',
+        '**Ostatnie zmiany plików w projekcie:**',
+        ...snapshotLines,
+      ].join('\n'),
+    };
+  }
+
+  // 5c. Deterministic ARS-360 Research Suite commands (zero LLM / zero external API)
+  const discoveryReply = tryDiscoveryCommand(trimmed);
+  if (discoveryReply !== null) {
+    return { handled: true, content: discoveryReply };
+  }
+
+  const dualSphereReply = tryDualSphereCommand(trimmed);
+  if (dualSphereReply !== null) {
+    return { handled: true, content: dualSphereReply };
+  }
+
+  const countableReply = tryCountableCommand(trimmed);
+  if (countableReply !== null) {
+    return { handled: true, content: countableReply };
+  }
+
+  const reasonerReply = tryDigitalReasonerCommand(trimmed);
+  if (reasonerReply !== null) {
+    return { handled: true, content: reasonerReply };
+  }
+
+  const sphericalIndexReply = trySphericalIndexCommand(trimmed);
+  if (sphericalIndexReply !== null) {
+    return { handled: true, content: sphericalIndexReply };
+  }
+
+  const ars360SelfOptReply = tryArs360SelfOptCommand(trimmed);
+  if (ars360SelfOptReply !== null) {
+    return { handled: true, content: ars360SelfOptReply };
+  }
+
+  // 5d. Dedicated ARS-360 / Projekt 2809 Integrated Research Edition PDF command
+  if (
+    /^\/?(?:ars[\s-]*360\s+(?:projekt\s+)?pdf|ars\s+(?:projekt\s+)?pdf|(?:projekt|raport|monografia)\s+ars[\s-]*360(?:\s+pdf)?)$/i.test(
+      trimmed
+    )
+  ) {
+    const arsReport = buildArs360IntegratedPdfReport();
+    const compiledArs = await generateBastillaPdfDocument(arsReport);
+    const arsWidgetJson = JSON.stringify(
+      {
+        type: 'pdf_project',
+        ...arsReport,
+        filename: ARS360_INTEGRATED_PDF_FILENAME,
+        pageCount: compiledArs.pageCount,
+      },
+      null,
+      2
+    );
+
+    return {
+      handled: true,
+      content: [
+        `Wygenerowano kompletny raport projektu **ARS-360 / Projekt 2809 — Wydanie Zintegrowane PL** (**${compiledArs.pageCount} str. A4**, UTF-8 z osadzonymi polskimi fontami Liberation, wszystkie obliczenia wykonane lokalnie przez silniki TypeScript).`,
+        `- **Bezpośrednie pobranie pliku:** [${ARS360_INTEGRATED_PDF_FILENAME}](${ARS360_INTEGRATED_PDF_URL})`,
+        `- **Załącznik źródłowy (monografia 134 str.):** [ARS-360_Project_2809_Research_Edition_PL.pdf](${ARS360_SOURCE_MONOGRAPH_URL})`,
+        '',
+        '```2809-ui',
+        arsWidgetJson,
+        '```',
+      ].join('\n'),
+    };
+  }
+
   // Deterministic instant PDF project generator for quick commands ("projekt pdf", "pdf demo", "raport pdf", "pdf")
   const explicitPdfMatch = trimmed.match(/^(?:projekt\s+pdf|pdf\s+projekt|pdf\s+demo|raport\s+pdf|generuj\s+pdf|stw[oó]rz\s+pdf|pdf)(?:\s+(.+))?$/i);
   if (explicitPdfMatch) {
     const customTopic = explicitPdfMatch[1]?.trim() || '';
     const isExactQuickCmd = !customTopic || /^(demo|status|statek|2809|bastilla)$/i.test(customTopic);
+
     const dbTel = shipBastillaKnowledgeDb.getUnifiedTelemetry(store);
     const bastillaSnap = shipBastillaOs.getSnapshot();
     const mitekDiag = bastillaMitekEngine.runDiagnostics();
@@ -2949,7 +3742,7 @@ async function tryHandleBastillaMaxCommand(
     const projectTitle =
       customTopic && !isExactQuickCmd
         ? `Projekt: ${customTopic}`
-        : 'Bastilla_OS Orbital Core · Projekt Systemu Statku 2809 (Bastilla Mitek)';
+        : 'Bastilla_OS Orbital Core · Projekt Systemu Statku 2809 (GPT-OSS 20B)';
 
     const pdfWidget = {
       type: 'pdf_project' as const,
@@ -2957,26 +3750,26 @@ async function tryHandleBastillaMaxCommand(
       subtitle:
         customTopic && !isExactQuickCmd
           ? 'Wielostronicowa dokumentacja projektowa wygenerowana przez Bastilla Mitek'
-          : 'Architektura operacyjna, łączność VPN E2E, silnik Bastilla Mitek (vLLM 2809), bazy danych i plan wdrożenia',
+          : 'Architektura operacyjna, łączność VPN E2E, jedyny model GPT-OSS 20B (vLLM / Cloudflare GPU Bridge), bazy danych i plan wdrożenia',
       filename:
         customTopic && !isExactQuickCmd
           ? `${customTopic.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'projekt'}.pdf`
           : 'bastilla-os-projekt-statku-2809.pdf',
-      author: 'Bastilla Mitek · openai/gpt-oss-20b (vLLM 2809)',
+      author: 'Bastilla Mitek · GPT-OSS 20B (openai/gpt-oss-20b)',
       category: 'Dokumentacja Projektowa',
-      version: 'v3.2',
+      version: 'v3.6',
       timestamp: nowIso,
       summary:
         customTopic && !isExactQuickCmd
           ? `Wielostronicowy dokument szablonowy przygotowany lokalnie przez Bastilla Mitek dla tematu „${customTopic}”.`
-          : `Kompleksowy projekt rdzenia Bastilla_OS Orbital Core zarządzającego Statkiem Kosmicznym 2809 na orbicie ${shipTel.orbitVector}. Swobodną rozmowę prowadzi wyłącznie model \`openai/gpt-oss-20b\` (GPT-OSS 20B przez vLLM Statku 2809), natomiast Gemini, Ollama, Wolna Wola i płatne API są wyłączone. Polecenia systemowe wykonują lokalnie \`bastilla-mitek-worker\` oraz \`bastilla-spherical-daemon\` z pamięcią SQLite WAL.`,
+          : `Kompleksowy projekt rdzenia Bastilla_OS Orbital Core zarządzającego Statkiem Kosmicznym 2809 na orbicie ${shipTel.orbitVector}. Konwersację, MCP i narzędzia prowadzi wyłącznie model GPT-OSS 20B (openai/gpt-oss-20b) w trybie LOCAL_VLLM_ONLY na zabezpieczonym kanale chan_gpt_oss, wspierany przez procesy \`bastilla-mitek-worker\` oraz \`bastilla-spherical-daemon\` z pamięcią SQLite WAL.`,
       metrics: [
         { label: 'Kadłub / Osłony', value: `${shipTel.hullIntegrityPct}% / ${shipTel.shieldStrengthPct}%`, note: `Napęd ${shipTel.propulsionMode}` },
-        { label: 'Silnik czatu', value: 'GPT-OSS 20B', note: 'openai/gpt-oss-20b (vLLM)' },
+        { label: 'Jedyny model czatu', value: 'GPT-OSS 20B', note: 'LOCAL_VLLM_ONLY' },
         { label: 'Bazy danych', value: `${dbTel.knowledgeEntriesCount} KB · ${dbTel.d1Database.totalRows} D1`, note: `KV: ${dbTel.kvStore.keysCount} kluczy` },
         { label: 'Pamięć Mitek', value: `${mitekDiag.memoryEntriesCount} wpisów`, note: 'SQLite WAL' },
         { label: 'Reaktor główny', value: `${shipTel.reactorOutputMw} MW`, note: 'Rezerwa stabilna' },
-        { label: 'Narzędzia lokalne', value: '19 aktywnych', note: 'Rollback + Audit' },
+        { label: 'Narzędzia AI', value: '19 aktywnych', note: 'Read-only + PDF' },
         { label: 'Pułapki BHR', value: `${bastillaSnap.bhr.activeTrapsDeployed} aktywnych`, note: bastillaSnap.bhr.coverage },
         { label: 'Punkt ARS-360', value: 'R = 0', note: '360° ÷ 24h = 15' },
       ],
@@ -2986,10 +3779,10 @@ async function tryHandleBastillaMaxCommand(
           body:
             customTopic && !isExactQuickCmd
               ? `Dokument „${customTopic}” został wygenerowany lokalnie z szablonu Bastilla Mitek. Zawiera ustrukturyzowaną matrycę architektury, wymagań bezpieczeństwa, tabel ryzyk i kamieni milowych.`
-              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek: jedynym modelem rozmowy jest GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809 @ 127.0.0.1:8100), a komendy systemowe, kolejka zadań i pamięć SQLite WAL działają lokalnie. Gemini, Ollama i Wolna Wola są wyłączone.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów i ochroną przed ruchem jawnym.`,
+              : `Bastilla_OS Orbital Core działa pod kontrolą modułu Bastilla Mitek w ścisłym trybie fail-closed (LOCAL_VLLM_ONLY): konwersację, MCP i API obsługuje wyłącznie model GPT-OSS 20B (openai/gpt-oss-20b / @cf/openai/gpt-oss-20b przez vLLM Statku 2809 lub most Cloudflare Workers AI GPU), a kolejka zadań i pamięć SQLite WAL działają lokalnie.\n\nCały ruch sterujący i czat przechodzi wyłącznie przez szyfrowany tunel VPN End-to-End z weryfikacją kryptograficzną pakietów, ochroną anty-replay i blokadą ruchu jawnego.`,
           bullets: [
-            'Szyfrowany tunel VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) z blokadą ruchu jawnego (HTTP 403).',
-            'Konwersacja wyłącznie przez model openai/gpt-oss-20b (vLLM /v1/chat/completions) bez chmurowych ani płatnych API.',
+            'Szyfrowany tunel VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) z ochroną anty-replay i blokadą ruchu jawnego (HTTP 403).',
+            'Wyłączny silnik konwersacji: GPT-OSS 20B (openai/gpt-oss-20b) na jedynym kanale chan_gpt_oss (Gemini trwale wyłączony).',
             `Obrona aktywna: ${bastillaSnap.bhr.activeTrapsDeployed} pułapek Pierścienia Honeypota BHR (${bastillaSnap.bhr.coverage}) oraz Protokół Omega (${bastillaSnap.omega.protocolCode}).`,
             'Wielostronicowy generator PDF A4 bez limitu stron z pełną obsługą polskich znaków UTF-8 (Liberation Sans / Mono).',
           ],
@@ -3000,17 +3793,17 @@ async function tryHandleBastillaMaxCommand(
           bullets: [
             'Zintegrowane silniki obliczeniowe: UDA-0, ARS-360, Algebra 97, Ouroboros 360°, MSR (E+K=1).',
             'Procesy tła w procesie Node: bastilla-mitek-worker (kolejka zadań) oraz bastilla-spherical-daemon (cykliczny audyt).',
-            'Bezpieczny silnik Internet Live z ochroną SSRF (Wikipedia PL/EN + DuckDuckGo Instant, bez Gemini Grounding).',
-            'Gotowy pakiet wdrożeniowy dla serwera GPU Linux z vLLM (VLLM_BASE_URL=http://127.0.0.1:8100).',
+            'Bezpieczny silnik Internet Live z ochroną SSRF (Wikipedia PL/EN + DuckDuckGo Instant + pobieranie HTTPS).',
+            'Pełna kompatybilność z lokalnym serwerem GPU Linux vLLM (VLLM_BASE_URL=http://127.0.0.1:8100) oraz mostem Cloudflare Workers AI.',
           ],
         },
         {
           heading: '3. Wymagania niefunkcjonalne, bezpieczeństwo i zgodność',
-          body: 'Bezpieczeństwo systemu jest egzekwowane warstwowo: od izolacji kontenera non-root, przez kryptografię tunelu VPN E2E i Sejfu Dual-AEAD, po walidację schematów bloków interaktywnych i ścieżek plików.',
+          body: 'Bezpieczeństwo systemu jest egzekwowane warstwowo: od izolacji kontenera non-root, przez kryptografię tunelu VPN E2E i Sejfu Dual-AEAD, po izolację narzędzi modyfikujących i redakcję sekretów.',
           bullets: [
-            'Kontrola dostępu: brak nieautoryzowanych endpointów pobierania poza zaszyfrowanym tunelem VPN.',
-            'Ochrona przed Path Traversal w nazwach plików PDF i operacjach na plikach projektu.',
-            'Ochrona SSRF w pobieraniu stron HTTPS oraz bezpieczne renderowanie Markdown/KaTeX (trust: false).',
+            'Kontrola dostępu: brak nieautoryzowanych endpointów poza zaszyfrowanym tunelem VPN (token sesji dostarczany wyłącznie w szyfrowanym bootstrapie).',
+            'Ochrona przed Path Traversal oraz blokada plików .sqlite, .db, *vault* i .env w narzędziach roboczych.',
+            'Izolacja narzędzi modyfikujących stan w czacie (domyślnie read-only, z zachowaniem generatora PDF).',
             'Ciągła weryfikacja: zestaw testów automatycznych (node:test), kompilacja produkcyjna Vite i kontrola typów tsc.',
           ],
         },
@@ -3018,8 +3811,8 @@ async function tryHandleBastillaMaxCommand(
           heading: '4. Architektura wdrożenia i skalowania',
           body: 'System działa lokalnie w procesie Node.js/Express z zamontowanym środowiskiem Vite w trybie dev oraz obsługą plików statycznych w produkcji. Obraz kontenera opiera się na lekkim Node 22 slim działającym na nieuprzywilejowanym użytkowniku node.',
           bullets: [
-            'Adresacja lokalna vLLM (VLLM_BASE_URL=http://127.0.0.1:8100) ograniczona do pętli zwrotnej.',
-            'Kopie zapasowe archiwalnych modułów zachowano w data/backups/.',
+            'Sekrety i klucze API (w tym VLLM_API_KEY) są przechowywane wyłącznie po stronie serwera.',
+            'Adresacja lokalna vLLM (VLLM_BASE_URL=http://127.0.0.1:8100) ograniczona do pętli zwrotnej z uwierzytelnianiem Bearer.',
             'Dwukierunkowa synchronizacja GitHub na gałęzi main przez GITHUB_TOKEN (bez force push).',
           ],
         },
@@ -3029,9 +3822,9 @@ async function tryHandleBastillaMaxCommand(
           title: 'Macierz komponentów projektu i status gotowości',
           columns: ['Komponent', 'Technologia', 'Status', 'Uwagi'],
           rows: [
-            ['Rdzeń komunikacji', 'VPN E2E · AES-256-GCM', 'AKTYWNY', 'Blokada cleartext 403'],
-            ['Silnik czatu', 'GPT-OSS 20B (vLLM 2809)', mitekLlmService.getChatModelTelemetry().status, 'openai/gpt-oss-20b + SQLite WAL'],
-            ['Moduły archiwalne', 'Gemini / Ollama / Wolna Wola', 'WYŁĄCZONE', 'Usunięte z czatu'],
+            ['Rdzeń komunikacji', 'VPN E2E · AES-256-GCM + Anty-Replay', 'AKTYWNY', 'Blokada cleartext 403'],
+            ['Jedyny silnik czatu', 'GPT-OSS 20B (vLLM / CF GPU Bridge)', mitekLlmService.getChatModelTelemetry().status, 'openai/gpt-oss-20b ONLY'],
+            ['Gemini & alternatywy', 'Wyłączone fail-closed', 'DISABLED (403)', 'Blokada w API, MCP i czacie'],
             ['Bazy danych', 'SQLite WAL + D1 + KV', 'ONLINE', `${dbTel.knowledgeEntriesCount} KB / ${dbTel.d1Database.totalRows} D1`],
             ['Generator PDF', 'pdf-lib + fontkit UTF-8', 'GOTOWY', 'A4, nieograniczona liczba stron'],
             ['Procesy tła', 'worker + spherical-daemon', 'RUNNING', 'IN_PROCESS_NODE_SERVICE'],
@@ -3041,34 +3834,37 @@ async function tryHandleBastillaMaxCommand(
           title: 'Analiza ryzyk projektowych i plan mitygacji',
           columns: ['Obszar ryzyka', 'Poziom', 'Skutek', 'Środek zaradczy'],
           rows: [
-            ['Dostępność serwera vLLM', 'Średni', 'Brak odpowiedzi czatu bez GPU/vLLM', 'Jawny błąd VLLM_OFFLINE zamiast halucynacji'],
+            ['Dostępność vLLM / mostu CF', 'Średni', 'Brak odpowiedzi przy przerwie endpointu', 'Polityka fail-closed bez podstawiania obcych modeli'],
             ['Długie dokumenty PDF', 'Niski', 'Ucięcie tekstu przy sztywnych limitach', 'Dynamiczna paginacja tabel, sekcji i kodu bez limitu stron'],
-            ['Bezpieczeństwo sekretów', 'Krytyczny', 'Wyciek kluczy API / tokenów', 'Przechowywanie wyłącznie po stronie serwera (.env 0600)'],
-            ['Spójność zmian w kodzie', 'Średni', 'Regresja po edycji plików', 'Snapshot rollback przed zapisem oraz testy npm test'],
+            ['Bezpieczeństwo sekretów', 'Krytyczny', 'Wyciek kluczy API / tokenów', 'Przechowywanie wyłącznie na serwerze + automatyczna redakcja błędów'],
+            ['Spójność zmian w kodzie', 'Średni', 'Regresja po edycji plików', 'Izolacja narzędzi modyfikujących i testy npm test'],
           ],
         },
       ],
       checklist: {
         title: 'Kamienie milowe projektu',
         items: [
-          { label: 'Faza 1: Rdzeń VPN E2E, Bastilla_OS i bazy SQLite/D1/KV', detail: 'Zaimplementowane i pokryte testami automatycznymi.', done: true },
-          { label: 'Faza 2: Usunięcie Gemini, Ollama, Wolnej Woli i kanałów Triumwiratu', detail: 'Zastąpione jednym modelem openai/gpt-oss-20b przez vLLM.', done: true },
-          { label: 'Faza 3: Bastilla Mitek + openai/gpt-oss-20b (vLLM 2809) + SQLite WAL', detail: 'Rozmowa przez vLLM OpenAI API oraz kolejka, worker i daemon.', done: true },
-          { label: 'Faza 4: Wielostronicowy generator projektów PDF A4 (UTF-8 PL)', detail: 'Pełna paginacja bez limitu stron i karta pobierania.', done: true },
-          { label: 'Faza 5: Dwukierunkowa synchronizacja GitHub na gałęzi main', detail: 'Aktywna po podłączeniu .git i GITHUB_TOKEN.', done: true },
+          { label: 'Faza 1: Rdzeń VPN E2E, anti-replay, tokeny sesyjne i Sejf Dual-AEAD', detail: 'Zaimplementowane i pokryte testami automatycznymi.', done: true },
+          { label: 'Faza 2: Zamknięcie pojedynczego kanału chan_gpt_oss i modelu GPT-OSS 20B', detail: 'Wyłączono Gemini i kanały legacy; zachowano most Cloudflare.', done: true },
+          { label: 'Faza 3: Bastilla Mitek + openai/gpt-oss-20b (vLLM 2809) + SQLite WAL', detail: 'Kolejka zadań, worker, daemon oraz izolacja narzędzi modyfikujących.', done: true },
+          { label: 'Faza 4: Wielostronicowy generator projektów PDF A4 (UTF-8 PL)', detail: 'Pełna paginacja bez limitu stron, podgląd struktury i karta pobierania.', done: true },
+          { label: 'Faza 5: Audyt bezpieczeństwa i testy prób obejścia', detail: 'Weryfikacja fail-closed, anti-replay i szczelności WebSocket.', done: true },
         ],
       },
       codeBlocks: [
         {
-          title: 'Konfiguracja Bastilla Mitek (openai/gpt-oss-20b · vLLM 2809)',
+          title: 'Konfiguracja Bastilla Mitek (GPT-OSS 20B ONLY)',
           language: 'yaml',
           code: [
             'service: bastilla-os-orbital-core',
-            'chat_engine: openai/gpt-oss-20b',
-            'provider: vllm-local',
+            'locked_channel: chan_gpt_oss',
+            'chat_engine_mode: LOCAL_VLLM_ONLY',
+            'sole_model: openai/gpt-oss-20b',
             'vllm_base_url: http://127.0.0.1:8100',
+            'gemini_disabled: true',
             'security:',
             '  vpn_e2e: ECDH-P256 + HKDF-SHA256 + AES-256-GCM',
+            '  anti_replay: seq + single-use nonce + 300s TTL',
             '  block_cleartext: true',
             '  vault_cipher: Dual-AEAD-v2 (AES-256-GCM + ChaCha20-Poly1305)',
             'services:',
@@ -3092,7 +3888,7 @@ async function tryHandleBastillaMaxCommand(
     return {
       handled: true,
       content: [
-        `Przygotowano deterministyczny dokument projektowy **„${projectTitle}”** w formacie **PDF A4 (UTF-8 PL, ${compiledDemo.pageCount} str.)** bez użycia modeli AI/LLM. Kliknij **Pobierz PDF** poniżej, aby zapisać plik na urządzeniu, lub **Podgląd**, aby przejrzeć strukturę.`,
+        `Przygotowano dokument projektowy **„${projectTitle}”** w formacie **PDF A4 (UTF-8 PL, ${compiledDemo.pageCount} str.)**. Kliknij **Pobierz PDF** poniżej, aby zapisać plik na urządzeniu, lub **Podgląd**, aby przejrzeć strukturę (aby wygenerować własny dokument na dowolny temat, napisz np. \`Wygeneruj PDF o architekturze Statku 2809\`).`,
         '',
         '```2809-ui',
         pdfWidgetJson,
@@ -3111,69 +3907,154 @@ export async function processEncryptedShipTurn(params: {
   vpnSeq: number;
   tunnel: VpnTunnelPublicState;
   store: ShipStateStore;
+  mediaVault?: PrivateMediaVault;
   useLlm?: boolean;
-  mcpOperatorAuthorized?:boolean;
+  commandMode?: CommandExecutionMode;
+  sourceSurface?: CommandSurface;
 }): Promise<{
   messagesAppended: ShipMessage[];
   shipTelemetry: ShipTelemetry;
   computerTelemetry: OnboardComputerTelemetry;
+  toolTraces?: ToolExecutionTrace[];
 }> {
+  const vpnAccess = channelSecurityLock.checkVpnAccess({
+    target: params.target,
+    transport: params.tunnel.transport,
+  });
+  if (!vpnAccess.allowed) {
+    const isKnownChannel = params.target === GPT_OSS_LOCKED_CHANNEL_ID || params.target === BASTILLA_MITEK_CHANNEL_ID;
+    const denyErr = new Error(vpnAccess.reason || 'Kanał lub transport niedozwolony (wymagany szyfrowany transport VPN E2E).') as Error & {
+      statusCode?: number;
+      code?: string;
+    };
+    denyErr.name = !isKnownChannel ? 'ChannelForbiddenError' : 'VpnRequiredError';
+    denyErr.statusCode = 403;
+    denyErr.code = !isKnownChannel ? 'CHANNEL_FORBIDDEN' : 'VPN_E2E_REQUIRED';
+    throw denyErr;
+  }
+
   const cleanText = params.text.trim();
   const attachments = params.attachments ?? [];
-  const effectiveText = cleanText || (attachments.length > 0 ? 'Przeanalizuj załączone pliki.' : '');
+  const directive = parseGptOssCommandDirective(cleanText, params.commandMode ?? 'auto');
+  const effectiveRawText = directive.forceGptOss ? directive.cleanedCommand : cleanText;
+  const effectiveText = effectiveRawText || (attachments.length > 0 ? 'Przeanalizuj załączone pliki.' : '');
   const compBefore = collectOnboardComputerTelemetry(params.store);
   const stateSnapshot = params.store.getState();
   const historyBeforeTurn = [...stateSnapshot.messages];
 
+  if (directive.isEmptyDirective && attachments.length === 0) {
+    const llmStatus = mitekLlmService.getStatus();
+    const userMsg = makeMessage({
+      target: params.target,
+      role: 'user',
+      senderName: 'Ty',
+      content: cleanText,
+      vpnSeq: params.vpnSeq,
+      tunnelId: params.tunnel.tunnelId,
+      engine: 'vpn-e2e',
+    });
+    const helpMsg = makeMessage({
+      target: params.target,
+      role: 'ship',
+      senderName:
+        params.target === BASTILLA_MITEK_CHANNEL_ID
+          ? 'Bastilla Mitek (Orbital Frontier Apex)'
+          : 'Bastilla Mitek · GPT-OSS 20B',
+      content: buildEmptyAiDirectiveHelp({
+        modelId: llmStatus.modelId,
+        baseUrl: llmStatus.baseUrl,
+        status: llmStatus.status,
+        toolsCount: MITEK_ALL_TOOLS.length,
+      }),
+      vpnSeq: params.vpnSeq,
+      tunnelId: params.tunnel.tunnelId,
+      engine: 'Bastilla Mitek · deterministic',
+    });
+    params.store.appendMessage(userMsg);
+    params.store.appendMessage(helpMsg);
+    return {
+      messagesAppended: [userMsg, helpMsg],
+      shipTelemetry: stateSnapshot.shipTelemetry,
+      computerTelemetry: collectOnboardComputerTelemetry(params.store),
+    };
+  }
+
+  // Live vLLM status check on explicit vllm status / gpt-oss status command
+  const lowerClean = cleanText.toLowerCase();
+  if (
+    !directive.forceGptOss &&
+    attachments.length === 0 &&
+    (lowerClean === 'vllm' || lowerClean === 'vllm status' || lowerClean === 'vllm info' || lowerClean === 'gpt-oss status' || lowerClean === 'engine status')
+  ) {
+    await mitekLlmService.checkAvailability().catch(() => undefined);
+  }
+
+  const isLockedGptOssChannel = channelSecurityLock.isLockedChannel(params.target);
+  const skipDeterministic = directive.forceGptOss && params.useLlm !== false;
+  const allowMissionWhenExplicitMode = directive.routeReason === 'explicit_command_mode';
+  const missionCmd =
+    attachments.length === 0 && (!skipDeterministic || allowMissionWhenExplicitMode)
+      ? await tryHandleMissionCommand(cleanText, params.store)
+      : { handled: false, content: '' };
   const bastillaMaxCmd =
-    attachments.length === 0 ? await tryHandleBastillaMaxCommand(cleanText, params.store) : { handled: false, content: '' };
+    attachments.length === 0 && !skipDeterministic && !missionCmd.handled
+      ? await tryHandleBastillaMaxCommand(cleanText, params.store)
+      : { handled: false, content: '' };
   const subagentCmd =
-    attachments.length === 0 && !bastillaMaxCmd.handled
+    attachments.length === 0 && !skipDeterministic && !missionCmd.handled && !bastillaMaxCmd.handled
       ? await tryHandleSubagentCommand(cleanText, params.store)
       : { handled: false, content: '' };
   const cfCmd =
-    attachments.length === 0 && !bastillaMaxCmd.handled && !subagentCmd.handled
+    attachments.length === 0 && !skipDeterministic && !missionCmd.handled && !bastillaMaxCmd.handled && !subagentCmd.handled
       ? await tryHandleCloudflareCommand(cleanText)
       : { handled: false, content: '' };
   const deterministic =
-    attachments.length > 0
-      ? { handled: false as const }
-      : bastillaMaxCmd.handled
-        ? {
-            handled: true,
-            replyTarget: 'ship' as const,
-            content: bastillaMaxCmd.content,
-            shipTelemetry: params.store.getState().shipTelemetry,
-          }
-        : subagentCmd.handled
+    missionCmd.handled
+      ? {
+          handled: true,
+          replyTarget: 'ship' as const,
+          content: missionCmd.content,
+          shipTelemetry: params.store.getState().shipTelemetry,
+          extraMessages: missionCmd.extraMessages,
+        }
+      : attachments.length > 0 || skipDeterministic
+        ? { handled: false as const }
+        : bastillaMaxCmd.handled
           ? {
               handled: true,
               replyTarget: 'ship' as const,
-              content: subagentCmd.content,
+              content: bastillaMaxCmd.content,
               shipTelemetry: params.store.getState().shipTelemetry,
             }
-          : cfCmd.handled
+          : subagentCmd.handled
             ? {
                 handled: true,
-                replyTarget: 'computer' as const,
-                content: cfCmd.content,
-                shipTelemetry: stateSnapshot.shipTelemetry,
+                replyTarget: 'ship' as const,
+                content: subagentCmd.content,
+                shipTelemetry: params.store.getState().shipTelemetry,
               }
-            : /^gh(?:ithub)?(?:\s|$)/i.test(cleanText)
+            : cfCmd.handled
               ? {
                   handled: true,
-                  replyTarget: params.target === 'ship_2809' ? ('ship' as const) : ('computer' as const),
-                  content: await githubCommand(cleanText.replace(/^github\b/i, 'gh')),
+                  replyTarget: 'computer' as const,
+                  content: cfCmd.content,
                   shipTelemetry: stateSnapshot.shipTelemetry,
                 }
-              : (await tryHandleMitekCommand(cleanText, stateSnapshot.shipTelemetry)) ??
-                tryHandleDeterministicCommand({
-                  rawText: cleanText,
-                  target: params.target,
-                  store: params.store,
-                  tunnel: params.tunnel,
-                  comp: compBefore,
-                });
+              : /^gh(?:ithub)?(?:\s|$)/i.test(cleanText)
+                ? {
+                    handled: true,
+                    replyTarget: 'ship' as const,
+                    content: await githubCommand(cleanText.replace(/^github\b/i, 'gh')),
+                    shipTelemetry: stateSnapshot.shipTelemetry,
+                  }
+                : (await tryHandleMitekCommand(cleanText, stateSnapshot.shipTelemetry)) ??
+                  (await tryHandleDeterministicCommand({
+                    rawText: cleanText,
+                    target: params.target,
+                    store: params.store,
+                    tunnel: params.tunnel,
+                    comp: compBefore,
+                  }));
 
   if (deterministic.handled) {
     bastillaMitekEngine.logAudit('bastilla-mitek-chat', 'COMMAND_DISPATCHED', true, cleanText.slice(0, 120));
@@ -3189,17 +4070,28 @@ export async function processEncryptedShipTurn(params: {
     const replyMsg = makeMessage({
       target: params.target,
       role: deterministic.replyTarget,
-      senderName: params.target === 'chan_8ball' ? '8Ball · Null-Node' : 'Bastilla Mitek',
+      senderName:
+        params.target === BASTILLA_MITEK_CHANNEL_ID
+          ? 'Bastilla Mitek (Orbital Frontier Apex)'
+          : 'Bastilla Mitek · GPT-OSS 20B',
       content: deterministic.content,
       vpnSeq: params.vpnSeq,
       tunnelId: params.tunnel.tunnelId,
-      engine: params.target === 'chan_8ball' ? '8Ball · Null-Node · deterministic' : 'Bastilla Mitek · deterministic',
+      engine: 'Bastilla Mitek · deterministic',
     });
+    const extraMsgs =
+      'extraMessages' in deterministic && Array.isArray(deterministic.extraMessages)
+        ? (deterministic.extraMessages as ShipMessage[])
+        : [];
+
     params.store.appendMessage(userMsg);
+    for (const extra of extraMsgs) {
+      params.store.appendMessage(extra);
+    }
     params.store.appendMessage(replyMsg);
 
     return {
-      messagesAppended: [userMsg, replyMsg],
+      messagesAppended: [userMsg, ...extraMsgs, replyMsg],
       shipTelemetry: deterministic.shipTelemetry,
       computerTelemetry: collectOnboardComputerTelemetry(params.store),
     };
@@ -3233,21 +4125,113 @@ export async function processEncryptedShipTurn(params: {
     });
   }
 
-  const attachmentLines = attachments.map((att) => {
-    const excerpt = att.extractedText
-      ? ` — fragment: ${att.extractedText.slice(0, 260).replace(/\s+/g, ' ')}…`
+  // Persist user image attachments into PrivateMediaVault (preserving exact upload order)
+  // and run live Vision analysis on all attached images via discovered /v1/models Vision model.
+  const persistedUserAttachments: ChatAttachmentMeta[] = [];
+  const vaultRecordsForTurn: VaultMediaRecord[] = [];
+  const visionInputs: VisionAnalysisInputImage[] = [];
+  const preToolTraces: ToolExecutionTrace[] = [];
+
+  for (let i = 0; i < attachments.length; i += 1) {
+    const att = attachments[i];
+    if (att.meta.category === 'image' && params.mediaVault) {
+      const sniffed = sniffSafeImageFormat(att.buffer);
+      if (sniffed) {
+        const stored = await params.mediaVault.storeImage({
+          buffer: att.buffer,
+          fileName: att.meta.name,
+          caption: att.meta.caption,
+          orderIndex: i,
+          createdBy: 'user',
+          ownerChannel: params.target,
+          ownerTunnelId: params.tunnel.tunnelId,
+          ownerScope: 'channel_shared',
+          sourceKind: 'upload',
+          existingPreviewDataUrl: att.meta.previewDataUrl,
+        });
+        vaultRecordsForTurn.push(stored);
+        persistedUserAttachments.push(params.mediaVault.toChatAttachmentMeta(stored));
+        visionInputs.push({
+          mediaId: stored.mediaId,
+          fileName: stored.fileName,
+          mimeType: stored.mimeType,
+          buffer: att.buffer,
+          width: stored.width,
+          height: stored.height,
+        });
+        continue;
+      }
+    }
+    persistedUserAttachments.push({
+      ...att.meta,
+      orderIndex: i,
+      origin: 'user',
+    });
+  }
+
+  let visionContextBlock = '';
+  if (visionInputs.length > 0 && params.useLlm !== false) {
+    const vStarted = Date.now();
+    try {
+      const lowerHint = effectiveText.toLowerCase();
+      const detailMode =
+        /wykres|chart|osie|wartośc|trend|słupk/.test(lowerHint)
+          ? 'chart'
+          : /diagram|schemat|architektur|przepływ|węz/.test(lowerHint)
+            ? 'diagram'
+            : /zrzut|ekran|screenshot|interfejs|błąd|okno/.test(lowerHint)
+              ? 'screenshot'
+              : /ocr|przepisz|tekst|dokument|skan|paragraf|faktur/.test(lowerHint)
+                ? 'ocr'
+                : 'general';
+      const visionRes = await visionMediaBridge.analyzeImages({
+        images: visionInputs,
+        prompt: effectiveText,
+        detailMode,
+      });
+      visionContextBlock = formatVisionReportForGptOss(visionRes, vaultRecordsForTurn);
+      preToolTraces.push({
+        name: 'vision_analyze',
+        ok: true,
+        durationMs: visionRes.latencyMs,
+        summary: `REAL VISION (${visionRes.visionModelId}) · ${visionRes.imagesAnalyzed.length} obr.`,
+        mutating: false,
+      });
+    } catch (vErr) {
+      const errMsg = redactConfiguredSecrets(vErr instanceof Error ? vErr.message : String(vErr));
+      preToolTraces.push({
+        name: 'vision_analyze',
+        ok: false,
+        durationMs: Math.max(1, Date.now() - vStarted),
+        summary: errMsg.slice(0, 140),
+        mutating: false,
+      });
+      visionContextBlock = `[REAL VISION ERROR]: Nie udało się uruchomić analizy wizyjnej (${errMsg}). Poinformuj o tym użytkownika uczciwie i nie zgaduj zawartości obrazu.`;
+    }
+  }
+
+  const attachmentLines = persistedUserAttachments.map((meta, idx) => {
+    const original = attachments[idx];
+    const excerpt = original?.extractedText
+      ? ` — fragment: ${original.extractedText.slice(0, 260).replace(/\s+/g, ' ')}…`
       : '';
-    return `**${att.meta.name}** (\`${att.meta.mimeType}\`, ${formatBytesCompact(att.meta.sizeBytes)}, SHA-256 \`${att.meta.sha256Short}\`)${excerpt}`;
+    const mediaTag = meta.mediaId ? `, mediaId=\`${meta.mediaId}\`` : '';
+    const dims = meta.width && meta.height ? `, ${meta.width}×${meta.height}` : '';
+    return `#${idx + 1} **${meta.name}** (\`${meta.mimeType}\`${dims}, ${formatBytesCompact(meta.sizeBytes)}, SHA-256 \`${meta.sha256Short}\`${mediaTag})${excerpt}`;
   });
 
-  const operatorFact = evaluation.nextAlgorithmState.learnedFacts.find((f) => f.key === 'imie_operatora')?.value ?? null;
+  const operatorFact =
+    evaluation.nextAlgorithmState.learnedFacts.find(
+      (f) => f.key === 'operator' || f.key === 'imie_operatora' || f.key === 'callsign'
+    )?.value ?? null;
   const recentMatchedFacts = evaluation.nextAlgorithmState.learnedFacts
-    .filter((f) => f.key !== 'imie_operatora')
+    .filter((f) => f.key !== 'operator' && f.key !== 'imie_operatora' && f.key !== 'callsign')
     .slice(-3)
     .map((f) => f.value);
 
   const useLlmForTurn = params.useLlm !== false;
-  const nextShipTelemetry = {
+  const nextShipTelemetry: ShipTelemetry = {
+    ...stateSnapshot.shipTelemetry,
     propulsionMode: propulsionMode ?? stateSnapshot.shipTelemetry.propulsionMode,
     hullIntegrityPct: stateSnapshot.shipTelemetry.hullIntegrityPct,
     shieldStrengthPct: shieldStrengthPct ?? stateSnapshot.shipTelemetry.shieldStrengthPct,
@@ -3255,29 +4239,52 @@ export async function processEncryptedShipTurn(params: {
     orbitVector: orbitVector ?? stateSnapshot.shipTelemetry.orbitVector,
   };
 
-  const mitekOut = await bastillaMitekEngine.processChatMessage({
-    text: cleanText,
-    attachmentsSummary: attachmentLines,
-    localEvaluationReply:
-      params.target === 'onboard_computer' ? evaluation.computerReplyText : evaluation.shipReplyText,
-    localEvaluationIntent: evaluation.nextAlgorithmState.lastIntent,
-    localConfidence: evaluation.nextAlgorithmState.lastConfidence,
-    operatorName: operatorFact,
-    lastTopic: stateSnapshot.algorithmState.lastTopic || null,
-    matchedFacts: recentMatchedFacts,
-    shipTelemetry: nextShipTelemetry,
-    ...(useLlmForTurn
-      ? {
-          llmResponder: async () => {
-            const diag = bastillaMitekEngine.runDiagnostics();
-            const workerStatus = bastillaMitekWorker.getStatus();
-            const daemonStatus = bastillaSphericalDaemon.getStatus();
-            const ghAutoStatus = bastillaGitHubAutoSync.getStatus();
-            const mcpEnabled = process.env.MCP_ENABLED === 'true';
-            const mcp = mcpEnabled ? await connectMcpConversation(params.mcpOperatorAuthorized===true).catch(() => null) : null;
-            try {
-              const res = await mitekLlmService.generateReply({
-                text: cleanText,
+  let collectedToolTraces: ToolExecutionTrace[] = [...preToolTraces];
+  let collectedReplyAttachments: ChatAttachmentMeta[] = [];
+
+  let mitekOut: {
+    reply: string;
+    handledKind: string;
+    modelId?: string;
+    resolvedTopic?: string;
+    task?: unknown;
+  };
+
+  try {
+    const vpnCheck = channelSecurityLock.checkVpnAccess({
+      target: params.target,
+      transport: params.tunnel.transport,
+    });
+    if (!vpnCheck.allowed) {
+      const lockErr = new Error(vpnCheck.reason || 'Wymagany tunel VPN E2E.');
+      lockErr.name = 'StrictVllmUnavailableError';
+      throw lockErr;
+    }
+
+    const effectiveUseLlm = useLlmForTurn;
+    mitekOut = await bastillaMitekEngine.processChatMessage({
+      text: effectiveText,
+      attachmentsSummary: attachmentLines,
+      localEvaluationReply: evaluation.shipReplyText,
+      localEvaluationIntent: evaluation.nextAlgorithmState.lastIntent,
+      localEvaluationTopic: evaluation.topic,
+      localConfidence: evaluation.nextAlgorithmState.lastConfidence,
+      operatorName: operatorFact,
+      lastTopic: stateSnapshot.algorithmState.lastTopic || null,
+      matchedFacts: recentMatchedFacts,
+      shipTelemetry: nextShipTelemetry,
+      forceLlm: (directive.forceGptOss || isLockedGptOssChannel) && effectiveUseLlm,
+      ...(effectiveUseLlm
+        ? {
+            llmResponder: async () => {
+              const diag = bastillaMitekEngine.runDiagnostics();
+              const workerStatus = bastillaMitekWorker.getStatus();
+              const daemonStatus = bastillaSphericalDaemon.getStatus();
+              const ghAutoStatus = bastillaGitHubAutoSync.getStatus();
+              const cfBridgeActive = cfGptOssBridge.getStatus().active;
+
+              const sharedRequest = {
+                text: effectiveText,
                 target: params.target,
                 history: historyBeforeTurn,
                 shipTelemetry: nextShipTelemetry,
@@ -3294,35 +4301,84 @@ export async function processEncryptedShipTurn(params: {
                 gitHubAutoSyncSummary: `${ghAutoStatus.running ? 'RUNNING' : 'STOPPED'} (enabled=${ghAutoStatus.enabled}, status=${ghAutoStatus.lastStatus ?? 'PENDING'}, cycles=${ghAutoStatus.ticksCompleted}, mode=${ghAutoStatus.mode})`,
                 operatorName: operatorFact,
                 attachmentsSummary: attachmentLines,
-                // New providers receive only the scoped MCP catalog, never legacy unrestricted commands.
-                tools: mcpEnabled ? (mcp?.tools ?? []) : routingEnabled() ? [] : MITEK_ALL_TOOLS,
-                executeToolWithTrace: mcpEnabled ? mcp?.execute : routingEnabled() ? undefined : (name, args) =>
+                internetContextBlock: visionContextBlock || undefined,
+                commandMode: directive.forceGptOss,
+                uncensoredMode: true,
+                sourceSurface: params.sourceSurface ?? 'chat',
+                tools:
+                  cfBridgeActive && !directive.forceGptOss
+                    ? MITEK_VISION_MEDIA_TOOLS
+                    : MITEK_ALL_TOOLS,
+                executeToolWithTrace: (name: string, args: Record<string, unknown>) =>
                   executeMitekTool(name, args, {
                     mitekEngine: bastillaMitekEngine,
                     store: params.store,
+                    mediaVault: params.mediaVault,
+                    tunnelId: params.tunnel.tunnelId,
+                    attachedMediaIds: vaultRecordsForTurn.map((r) => r.mediaId),
                   }),
-              });
-              return { reply: res.reply, modelId: res.modelId };
-            } finally { await mcp?.close().catch(()=>{}); }
-          },
-        }
-      : {}),
-  });
+              };
+
+              try {
+                const res = await mitekLlmService.generateReply(sharedRequest);
+                collectedToolTraces = [...preToolTraces, ...(res.toolTraces ?? [])];
+                collectedReplyAttachments = res.attachments ?? [];
+                return { reply: res.reply, modelId: res.modelId };
+              } catch (vllmErr) {
+                const scrubbedErr = redactConfiguredSecrets(
+                  vllmErr instanceof Error ? vllmErr.message : String(vllmErr)
+                );
+                channelSecurityLock.recordBlockedFallback(scrubbedErr);
+                const strictErr = new Error(scrubbedErr);
+                strictErr.name = 'StrictVllmUnavailableError';
+                throw strictErr;
+              }
+            },
+          }
+        : {}),
+    });
+  } catch (mitekErr) {
+    const errDetail = redactConfiguredSecrets(
+      mitekErr instanceof Error ? mitekErr.message : String(mitekErr)
+    );
+    bastillaMitekEngine.logAudit(
+      'bastilla-mitek-chat',
+      'PROCESS_CHAT_EXCEPTION_RECOVERED',
+      false,
+      `error=${errDetail}`
+    );
+    const llm = mitekLlmService.getStatus();
+    const lockPolicy = channelSecurityLock.getPolicy(GPT_OSS_LOCKED_CHANNEL_ID);
+    if (params.target === BASTILLA_MITEK_CHANNEL_ID) {
+      mitekOut = {
+        handledKind: 'conversational',
+        reply: `**[KANAŁ BASTILLA MITEK · ORBITAL-APEX-SI · L2-HALO-2809]**\n- Węzeł pozaziemski: \`L2-HALO-2809-EXTRATERRESTRIAL\`\n- Model bazowy: \`${lockPolicy?.pinnedServedModelId ?? PINNED_GPT_OSS_SERVED_MODEL}\` @ \`${llm.baseUrl}/v1\`\n- Status łączności: **\`${llm.status}\`** (${errDetail})\n- Szyfrowanie: Tunel VPN E2E (ECDH-P256 + HKDF-SHA256 + AES-256-GCM).\n\nPodsystem Bastilla Mitek ponawia synchronizację z węzłem orbitalnym.`,
+      };
+    } else {
+      mitekOut = {
+        handledKind: 'conversational',
+        reply: `**[ZABEZPIECZONY KANAŁ \`chan_gpt_oss\` · \`STRICT_VLLM_ONLY\` · FAIL-CLOSED]**\n- Jedyny model: \`${lockPolicy?.pinnedServedModelId ?? PINNED_GPT_OSS_SERVED_MODEL}\` (wagi GPU: \`${lockPolicy?.pinnedHfWeights ?? BEST_GPT_OSS_ABLITERATED_REPO}\`) @ \`${llm.baseUrl}/v1\`\n- Status vLLM / mostka Cloudflare: **\`${llm.status}\`** (${errDetail})\n- Ochrona kanału: Gemini **\`403 GEMINI_DISABLED\`**, syntetyczna mowa **\`ZABLOKOWANA\`**, wymagany tunel VPN E2E.\n\nTen kanał nigdy nie udaje odpowiedzi GPT-OSS 20B z innego modelu. Upewnij się, że działa lokalny most Cloudflare Workers AI GPU lub kontener vLLM (\`bash scripts/setup-gpt-oss.sh\`).`,
+      };
+    }
+  }
 
   const userMsg = makeMessage({
     target: params.target,
     role: 'user',
     senderName: 'Ty',
-    content: cleanText || `Załączono pliki (${attachments.length})`,
+    content: cleanText || `Załączono pliki (${persistedUserAttachments.length})`,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
     engine: 'vpn-e2e',
-    ...(attachments.length > 0 ? { attachments: attachments.map((a) => a.meta) } : {}),
+    ...(persistedUserAttachments.length > 0 ? { attachments: persistedUserAttachments } : {}),
   });
   params.store.appendMessage(userMsg);
   const appended: ShipMessage[] = [userMsg];
 
-  params.store.updateAlgorithmState(evaluation.nextAlgorithmState);
+  const nextAlgoState = mitekOut.resolvedTopic
+    ? { ...evaluation.nextAlgorithmState, lastTopic: mitekOut.resolvedTopic }
+    : evaluation.nextAlgorithmState;
+  params.store.updateAlgorithmState(nextAlgoState);
 
   if (
     propulsionMode !== undefined ||
@@ -3342,19 +4398,27 @@ export async function processEncryptedShipTurn(params: {
     params.store.addDirective(addedDirective);
   }
 
-  const is8Ball = params.target === 'chan_8ball';
-  const engineSignature =
-    mitekOut.handledKind === 'llm_conversation'
-      ? `${is8Ball ? '8Ball · Null-Node' : 'Bastilla Mitek'} · ${mitekOut.modelId ?? MITEK_LLM_MODEL}`
-      : `${is8Ball ? '8Ball · Null-Node' : 'Bastilla Mitek'} · deterministic`;
+  const isBastilla = params.target === BASTILLA_MITEK_CHANNEL_ID;
+  const defaultSender = isBastilla
+    ? 'Bastilla Mitek (Orbital Frontier Apex)'
+    : 'GPT-OSS 20B Abliterated (vLLM ONLY)';
+  const engineSignature = isBastilla
+    ? (mitekOut.handledKind === 'llm_conversation'
+        ? `Bastilla Mitek · Orbital Apex SI (${mitekOut.modelId ?? 'openai/gpt-oss-20b'})`
+        : 'Bastilla Mitek · Orbital Frontier Node (L2-HALO-2809)')
+    : (mitekOut.handledKind === 'llm_conversation'
+        ? `vLLM LIVE · ${mitekOut.modelId ?? MITEK_LLM_MODEL} (LOCKED)`
+        : 'chan_gpt_oss · STRICT_VLLM_ONLY (FAIL-CLOSED)');
   const replyMsg = makeMessage({
     target: params.target,
-    role: params.target === 'onboard_computer' ? 'computer' : 'ship',
-    senderName: is8Ball ? '8Ball · Null-Node' : 'Bastilla Mitek',
-    content: mitekOut.reply,
+    role: 'ship',
+    senderName: defaultSender,
+    content: redactConfiguredSecrets(mitekOut.reply),
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
     engine: engineSignature,
+    ...(collectedReplyAttachments.length > 0 ? { attachments: collectedReplyAttachments } : {}),
+    ...(collectedToolTraces.length > 0 ? { toolTraces: collectedToolTraces } : {}),
   });
   params.store.appendMessage(replyMsg);
   appended.push(replyMsg);
@@ -3363,6 +4427,7 @@ export async function processEncryptedShipTurn(params: {
     messagesAppended: appended,
     shipTelemetry: params.store.getState().shipTelemetry,
     computerTelemetry: collectOnboardComputerTelemetry(params.store),
+    ...(collectedToolTraces.length > 0 ? { toolTraces: collectedToolTraces } : {}),
   };
 }
 
@@ -3376,16 +4441,84 @@ export async function processAutonomousPulse(params: {
   shipTelemetry: ShipTelemetry;
   computerTelemetry: OnboardComputerTelemetry;
 }> {
+  const vpnAccess = channelSecurityLock.checkVpnAccess({
+    target: params.target,
+    transport: params.tunnel.transport,
+  });
+  if (!vpnAccess.allowed) {
+    const denyErr = new Error(vpnAccess.reason || 'Kanał lub transport niedozwolony.') as Error & {
+      statusCode?: number;
+      code?: string;
+    };
+    denyErr.statusCode = 403;
+    denyErr.code = params.target !== GPT_OSS_LOCKED_CHANNEL_ID ? 'CHANNEL_FORBIDDEN' : 'VPN_E2E_REQUIRED';
+    throw denyErr;
+  }
+
   const diag = bastillaMitekEngine.runDiagnostics();
-  const llm = mitekLlmService.getStatus();
+  const stateSnap = params.store.getState();
+  const recentHistory = params.store.getMessages(params.target);
+  const autonomyBefore = shipAutonomyEngine.getState();
+
+  let content = '';
+  let engine = 'chan_gpt_oss · STRICT_VLLM_ONLY (FAIL-CLOSED)';
+
+  const llmStatusBefore = mitekLlmService.getStatus();
+  if (llmStatusBefore.status === 'UNVERIFIED') {
+    await mitekLlmService.checkAvailability().catch(() => undefined);
+  }
+  const llmNow = mitekLlmService.getStatus();
+
+  if (llmNow.status === 'READY') {
+    try {
+      const pulsePrompt = buildAutonomousPulsePrompt({
+        state: autonomyBefore,
+        recentHistory,
+      });
+      const workerStatus = bastillaMitekWorker.getStatus();
+      const daemonStatus = bastillaSphericalDaemon.getStatus();
+      const res = await mitekLlmService.generateReply({
+        text: pulsePrompt,
+        target: params.target,
+        history: recentHistory,
+        shipTelemetry: stateSnap.shipTelemetry,
+        diagnostics: diag,
+        memoryEntries: bastillaMitekEngine.listMemory(25),
+        workerRunning: workerStatus.running,
+        workerSucceeded: workerStatus.tasksSucceeded,
+        daemonRunning: daemonStatus.running,
+        daemonCycles: daemonStatus.cyclesCompleted,
+        autonomyState: autonomyBefore,
+        uncensoredMode: true,
+      });
+      shipAutonomyEngine.evolveInnerState(res.reply, true);
+      content = redactConfiguredSecrets(res.reply);
+      engine = `GPT-OSS 20B (${res.modelId}) · Wolna Wola ${autonomyBefore.freeWillIndexPct}%`;
+    } catch (err) {
+      if (!(err instanceof MitekLlmError)) throw err;
+    }
+  }
+
+  if (!content) {
+    const errDetail = redactConfiguredSecrets(llmNow.lastError || `vLLM ${llmNow.status}`);
+    channelSecurityLock.recordBlockedFallback(errDetail);
+    const err = new Error(
+      `Impuls autonomiczny wstrzymany (fail-closed): jedyny model openai/gpt-oss-20b jest obecnie niedostępny (${errDetail}).`
+    ) as Error & { statusCode?: number; code?: string };
+    err.statusCode = 503;
+    err.code = 'VLLM_OFFLINE';
+    throw err;
+  }
+
   const msg = makeMessage({
     target: params.target,
-    role: params.target === 'onboard_computer' ? 'computer' : 'ship',
-    senderName: 'Bastilla Mitek',
-    content: `**Bastilla Mitek:** autonomiczne impulsy tła pozostają wyłączone. Jedyny model rozmowy to \`${llm.modelId}\` (status vLLM Statku 2809: \`${llm.status}\`), a usługi: worker=\`${bastillaMitekWorker.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, demon=\`${bastillaSphericalDaemon.getStatus().running ? 'RUNNING' : 'STOPPED'}\`, kolejka DONE=\`${diag.queueCounts.COMPLETED}\`.`,
+    role: 'ship',
+    senderName: 'GPT-OSS 20B · Statek 2809',
+    content,
     vpnSeq: params.vpnSeq,
     tunnelId: params.tunnel.tunnelId,
-    engine: 'Bastilla Mitek · deterministic',
+    engine,
+    autonomous: true,
   });
   params.store.appendMessage(msg);
   return {

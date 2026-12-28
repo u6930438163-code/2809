@@ -1,6 +1,6 @@
 {
-  "name": "SYSTEM 2809",
-  "description": "Centrum dowodzenia Statku Kosmicznego 2809",
+  "name": "Gpt20B",
+  "description": "System linux ",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

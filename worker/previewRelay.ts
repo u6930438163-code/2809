@@ -48,7 +48,7 @@ export class PreviewRelayCoordinator {
       if(old){await this.save(s);return old.digest!==hash?reply(409,'REQUEST_ID_CONFLICT'):Response.json({ok:true,requestId:id,state:old.state},{status:old.state==='done'?200:202});}
       if(!s.lastPoll||now-s.lastPoll>=ONLINE_TTL)return reply(503,'PREVIEW_OFFLINE');
       if(now-s.windowStart>=60_000){s.windowStart=now;s.windowCount=0;}
-      if(s.windowCount>=4||s.jobs.length>=MAX_JOBS||s.jobs.filter(j=>['queued','claimed'].includes(j.state)).length>=4)return reply(429,'RELAY_LIMIT');
+      if(s.windowCount>=6||s.jobs.length>=MAX_JOBS||s.jobs.filter(j=>['queued','claimed'].includes(j.state)).length>=6)return reply(429,'RELAY_LIMIT');
       s.windowCount++;s.lastRequest=now;s.jobs.push({id,digest:hash,created:now,state:'queued',question:q,context:c});await this.save(s);return Response.json({ok:true,requestId:id,state:'queued'},{status:202});
     }
     if(p==='result'){

@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 import { ars360Engine } from '../src/utils/ars-360.ts';
 import { SILambdaBastillaEngine } from '../src/core/bastilla-os.ts';
 import type { MitekMemoryEntry } from './bastillaMitek.ts';
-import { getProviderStatus } from './providerRouter.ts';
+import { getProviderStatus, redactConfiguredSecrets } from './providerRouter.ts';
+import { ars360SelfOptService } from './ars360SelfOptimizationService.ts';
 const exec = promisify(execFile);
 const MAX_FILE=32*1024;
 const safeFilename=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,75}\.(txt|md|json|csv)$/;
@@ -28,6 +29,7 @@ const readTools=[
   descriptor('memory_read','Read one MCP-namespaced persistent memory entry in existing SQLite.',{key:str(64)},['key']),
   descriptor('github_main_head','Read the actual public GitHub main HEAD of u6930438163-code/2809. No mutations or token exposure.',{},[],false,true),
   descriptor('ars360_relation','Run the existing ARS-360 mathematical relation on two numeric angles.',{a:num,b:num},['a','b']),
+  descriptor('ars360_self_opt_status','Read-only ARS-360 Self-Optimization MAX Dual Triangle, Antisphere, and Evidence Ledger status.'),
   descriptor('lambda_algebra97','Run existing Lambda SI Algebra 97 on two finite scalar inputs.',{x:num,sum:num},['x','sum']),
 ];
 const writeTools=[descriptor('files_create','Create a new bounded text file in the dedicated workspace. Never overwrite an existing different file.',{name:str(90),content:str(MAX_FILE)},['name','content'],true),descriptor('memory_create','Create immutable MCP-namespaced memory in existing SQLite. Does not overwrite other data.',{key:str(64),value:str(4096)},['key','value'],true)];
@@ -44,7 +46,7 @@ function validate(d:McpTool,args:ToolArgs) {
     if(spec.type==='number'&&(typeof v!=='number'||!Number.isFinite(v)||Math.abs(v)>1e12)) throw new Error('Invalid numeric argument');
   }
 }
-function redact(s:string) {let out=s; for(const [key,val] of Object.entries(process.env)) if(/TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL/i.test(key)&&val&&val.length>=8) out=out.split(val).join('[REDACTED]'); return out.replace(/\b(?:ghp_|github_pat_|AIza)[A-Za-z0-9_-]{12,}\b/g,'[REDACTED]');}
+function redact(s:string) {return redactConfiguredSecrets(s);}
 function diagnostics(){return {source:'actual local host',platform:os.platform(),release:os.release(),architecture:os.arch(),uptimeSeconds:Math.floor(os.uptime()),processUptimeSeconds:Math.floor(process.uptime()),memoryBytes:{total:os.totalmem(),free:os.freemem(),rss:process.memoryUsage().rss},nodeVersion:process.version,checkedAt:new Date().toISOString()};}
 // Do not use node:vm, a normal child process, or an unisolated interpreter.
 // A real namespace sandbox is required and probed on this host.
@@ -121,6 +123,7 @@ export class McpToolRegistry {
         }
       }
       case 'ars360_relation':return ars360Engine.R(ars360Engine.createPoint('a',Number(args.a),null),ars360Engine.createPoint('b',Number(args.b),null));
+      case 'ars360_self_opt_status':return ars360SelfOptService.getStatus();
       case 'lambda_algebra97':return new SILambdaBastillaEngine().algebra97(Number(args.x),Number(args.sum));
       case 'python_eval':case 'javascript_eval':return isolated(name==='python_eval'?'python':'javascript',String(args.code));
       default:throw new Error('Unknown tool');

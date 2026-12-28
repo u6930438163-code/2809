@@ -10,21 +10,103 @@ const rec=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Ar
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(v);
 const str=(v:unknown,n:number):v is string=>typeof v==='string'&&v.length<=n;
 function scrub(value:string){let result=value;for(const [k,v] of Object.entries(process.env))if(/KEY|TOKEN|PASSWORD|SECRET|CREDENTIAL/i.test(k)&&v&&v.length>=8)result=result.split(v).join('[REDACTED]');return result;}
+export interface PreviewRelayStatus {
+  configured: boolean;
+  running: boolean;
+  online: boolean;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+  lastErrorCode: string | null;
+  consecutiveFailures: number;
+  pollIntervalMs: number;
+  jobsCompleted: number;
+  jobsFailed: number;
+}
+const HEALTHY_POLL_MS=12_000, DRAIN_POLL_MS=400, MIN_BACKOFF_MS=5_000, MAX_BACKOFF_MS=30_000;
+function backoffDelay(failures:number){
+  const exp=Math.min(MAX_BACKOFF_MS,MIN_BACKOFF_MS*(2**Math.max(0,failures-1)));
+  const jitter=Math.floor(Math.random()*500);
+  return Math.min(MAX_BACKOFF_MS,exp+jitter);
+}
 export function createPreviewRelayAgent(ask:(question:string,context:string)=>Promise<unknown>,transport:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env){
-  const creds=previewRelayCredentials(env);let stopped=false,busy=false,timer:ReturnType<typeof setTimeout>|undefined;
+  const creds=previewRelayCredentials(env);
+  let stopped=false,running=false,busy=false,timer:ReturnType<typeof setTimeout>|undefined;
+  let lastSuccessAt:string|null=null,lastErrorAt:string|null=null,lastErrorCode:string|null=null;
+  let consecutiveFailures=0,nextIntervalMs=HEALTHY_POLL_MS,jobsCompleted=0,jobsFailed=0;
+  function recordSuccess(){lastSuccessAt=new Date().toISOString();consecutiveFailures=0;lastErrorCode=null;}
+  function recordError(code:string){lastErrorAt=new Date().toISOString();lastErrorCode=scrub(code).slice(0,64);consecutiveFailures++;}
   async function post(endpoint:'poll'|'complete',body:unknown){
-    if(!creds)throw new Error('RELAY_UNCONFIGURED');const res=await transport(`${PREVIEW_EDGE}/api/relay/agent/${endpoint}`,{method:'POST',headers:{Authorization:`Bearer ${creds.agent}`,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(8000)});
-    if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw new Error('RELAY_HTTP_ERROR');const r=await res.json();if(!rec(r)||r.ok!==true)throw new Error('RELAY_INVALID_RESPONSE');return r;
+    if(!creds)throw new Error('RELAY_UNCONFIGURED');
+    const res=await transport(`${PREVIEW_EDGE}/api/relay/agent/${endpoint}`,{method:'POST',headers:{Authorization:`Bearer ${creds.agent}`,'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(10_000)});
+    if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw new Error(`RELAY_HTTP_${res.status}`);
+    const r=await res.json();if(!rec(r)||r.ok!==true)throw new Error('RELAY_INVALID_RESPONSE');return r;
   }
-  async function tick(){if(stopped||busy||!creds)return false;busy=true;try{
-    const response=await post('poll',{});const j=response.job;if(j===null)return true;
-    if(!rec(j)||!id(j.requestId)||!str(j.claim,100)||!str(j.question,2000)||!j.question.trim()||!str(j.context,8000))return false;
-    let completion:Record<string,unknown>={requestId:j.requestId,claim:j.claim,success:false};
-    try{const r=await ask(j.question,j.context);if(rec(r)&&str(r.reply,12000)&&str(r.model,200)&&str(r.provider,100))completion={...completion,success:true,result:{reply:scrub(r.reply),model:scrub(r.model),provider:scrub(r.provider)}};}catch{/* never synthesize output or retry a model call */}
-    // Only the completion receipt may be retried; never re-run the question.
-    for(let i=0;i<2;i++){try{await post('complete',completion);return true;}catch{if(stopped)break;}}
-    return false;
-  }catch{return false;}finally{busy=false;}}
-  const run=async()=>{await tick();if(!stopped){timer=setTimeout(run,15_000);timer.unref?.();}};
-  return {configured:Boolean(creds),tick,start(){if(!creds||stopped||timer)return;timer=setTimeout(run,0);timer.unref?.();},stop(){stopped=true;if(timer)clearTimeout(timer);}};
+  async function sleep(ms:number){if(stopped)return;await new Promise<void>(resolve=>{const t=setTimeout(resolve,ms);t.unref?.();});}
+  async function tickWithOutcome():Promise<{ok:boolean;hadJob:boolean}>{
+    if(stopped||busy||!creds)return {ok:false,hadJob:false};
+    busy=true;
+    try{
+      const response=await post('poll',{});
+      recordSuccess();
+      const j=response.job;
+      if(j===null)return {ok:true,hadJob:false};
+      if(!rec(j)||!id(j.requestId)||!str(j.claim,100)||!str(j.question,2000)||!j.question.trim()||!str(j.context,8000)){
+        recordError('RELAY_INVALID_JOB');
+        return {ok:false,hadJob:false};
+      }
+      let completion:Record<string,unknown>={requestId:j.requestId,claim:j.claim,success:false};
+      let succeeded=false;
+      try{
+        const r=await ask(j.question,j.context);
+        if(rec(r)&&str(r.reply,12000)&&str(r.model,200)&&str(r.provider,100)){
+          completion={...completion,success:true,result:{reply:scrub(r.reply),model:scrub(r.model),provider:scrub(r.provider)}};
+          succeeded=true;
+        }
+      }catch{/* never synthesize output or retry a model call */}
+      // Only the completion receipt may be retried; never re-run the question.
+      for(let i=0;i<3;i++){
+        try{
+          await post('complete',completion);
+          recordSuccess();
+          if(succeeded)jobsCompleted++;else jobsFailed++;
+          return {ok:true,hadJob:true};
+        }catch(err){
+          recordError(err instanceof Error?err.message:'RELAY_COMPLETE_ERROR');
+          if(stopped)break;
+          if(i<2)await sleep(500*(i+1));
+        }
+      }
+      jobsFailed++;
+      return {ok:false,hadJob:true};
+    }catch(err){
+      recordError(err instanceof Error?err.message:'RELAY_POLL_ERROR');
+      return {ok:false,hadJob:false};
+    }finally{busy=false;}
+  }
+  async function tick(){return (await tickWithOutcome()).ok;}
+  const run=async()=>{
+    const outcome=await tickWithOutcome();
+    if(!stopped){
+      nextIntervalMs=outcome.ok?(outcome.hadJob?DRAIN_POLL_MS:HEALTHY_POLL_MS):backoffDelay(consecutiveFailures);
+      timer=setTimeout(run,nextIntervalMs);
+      timer.unref?.();
+    }
+  };
+  const instance = {
+    configured:Boolean(creds),
+    tick,
+    getStatus():PreviewRelayStatus{
+      const lastOkMs=lastSuccessAt?Date.parse(lastSuccessAt):0;
+      return {configured:Boolean(creds),running,online:running&&lastOkMs>0&&Date.now()-lastOkMs<50_000,lastSuccessAt,lastErrorAt,lastErrorCode,consecutiveFailures,pollIntervalMs:nextIntervalMs,jobsCompleted,jobsFailed};
+    },
+    start(){if(!creds||stopped||timer)return;running=true;timer=setTimeout(run,0);timer.unref?.();},
+    stop(){stopped=true;running=false;if(timer){clearTimeout(timer);timer=undefined;}},
+  };
+  activePreviewRelayAgent = instance;
+  return instance;
+}
+
+let activePreviewRelayAgent: ReturnType<typeof createPreviewRelayAgent> | null = null;
+export function getActivePreviewRelayStatus(): PreviewRelayStatus | null {
+  return activePreviewRelayAgent ? activePreviewRelayAgent.getStatus() : null;
 }

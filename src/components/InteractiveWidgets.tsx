@@ -32,7 +32,7 @@ import {
   type TableWidgetData,
   type TabsWidgetData,
   type WidgetTone,
-} from '../utils/interactive-block-parser';
+} from '../utils/interactiveBlockParser';
 
 const TONE_TEXT: Record<WidgetTone, string> = {
   cyan: 'text-cyan-300',
@@ -90,6 +90,7 @@ const MetricsWidget: React.FC<{ data: MetricsWidgetData }> = ({ data }) => (
 );
 
 const ChartWidget = React.lazy(() => import('./ChartWidget'));
+const PdfProjectWidget = React.lazy(() => import('./PdfProjectWidget'));
 
 const ChecklistWidget: React.FC<{
   data: ChecklistWidgetData;
@@ -569,6 +570,18 @@ export const InteractiveWidgetRenderer: React.FC<WidgetRenderProps> = React.memo
         return <CodeWidget data={widget} />;
       case 'tabs':
         return <TabsWidget data={widget} />;
+      case 'pdf_project':
+        return (
+          <React.Suspense
+            fallback={
+              <div role="status" className="border border-slate-800 bg-[#070b13] px-4 py-3 text-xs font-mono text-slate-400 my-2">
+                Ładowanie karty dokumentu PDF…
+              </div>
+            }
+          >
+            <PdfProjectWidget data={widget} />
+          </React.Suspense>
+        );
       default:
         return null;
     }
@@ -585,6 +598,12 @@ export interface LibraryCatalogItem {
 }
 
 export const AI_INTERACTIVE_LIBRARY_CATALOG: LibraryCatalogItem[] = [
+  {
+    id: 'pdf-project',
+    title: 'Dokument Projektowy PDF A4 (UTF-8 PL)',
+    desc: 'Generuje wielostronicowy dokument PDF A4 z polskimi znakami, tabelami, KPI, podglądem struktury i przyciskiem pobierania.',
+    prompt: 'projekt pdf',
+  },
   {
     id: 'demo-all',
     title: 'Pełne demo Biblioteki SI (natychmiastowe)',

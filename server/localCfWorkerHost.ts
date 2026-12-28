@@ -479,8 +479,12 @@ export class LocalCfWorkerHost {
         socket.destroy();
         return;
       }
-      const auth=await verifyWorkerApiAuth(webReq,env,'api');
-      if(!auth.authorized){socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');socket.destroy();return;}
+      const auth = await verifyWorkerApiAuth(webReq, env, 'api');
+      if (!auth.authorized) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         void this.attachDoWebSocket(ws);
       });
@@ -502,7 +506,7 @@ export class LocalCfWorkerHost {
 
   private buildWorkerEnv(): ShipWorkerEnv {
     const rawAcct = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
-    const accountId = rawAcct.match(/[a-f0-9]{32}/i)?.[0]?.toLowerCase() || '8b4fc8cc0b4ff64c37b130683d86face';
+    const accountId = rawAcct.match(/[a-f0-9]{32}/i)?.[0]?.toLowerCase() || '';
     const rawWorker = (process.env.CLOUDFLARE_WORKER_NAME || '').trim().replace(/^CLOUDFLARE_WORKER_NAME=/i, '').trim();
     const workerName =
       !rawWorker || rawWorker === 'aistudio-new-backend' || !/^[a-z0-9-]+$/i.test(rawWorker)

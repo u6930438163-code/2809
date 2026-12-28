@@ -3,21 +3,32 @@ import {
   runSphericalNullNodeBenchmark,
 } from '../src/core/spherical-null-node.ts';
 import { executeShipAiTool, SHIP_AI_TOOLS } from './aiTools.ts';
-import { bastillaMitekEngine, type BastillaMitekEngine, type MitekTaskKind } from './bastillaMitek.ts';
-import { bastillaSphericalDaemon } from './bastilla-spherical-daemon.ts';
-import { bastillaMitekWorker } from './bastilla-mitek-worker.ts';
-import { bastillaGitHubAutoSync } from './githubAutoSync.ts';
+import type { BastillaMitekEngine, MitekTaskKind } from './bastillaMitek.ts';
+import { shipDebianOs } from './debianOsEngine.ts';
+import {
+  renderLocalGraphicImage,
+  type LocalImageFormat,
+  type LocalRenderKind,
+} from './localImageRenderer.ts';
+import {
+  isDangerousMediaReference,
+  MEDIA_ID_RE,
+  sanitizeMediaCaption,
+  type PrivateMediaVault,
+} from './mediaVault.ts';
 import { executeMitekGitHubTool, MITEK_GITHUB_TOOLS } from './mitekGitHubTools.ts';
 import {
   appendMissingPdfWidgets,
   buildUnverifiedClaimWarning,
   detectUnverifiedActionClaim,
   isMutatingToolName,
+  isSystemMutatingToolIsolated,
 } from './mitekActionGuard.ts';
-import type { MitekLlmToolDeclaration } from './mitekLlm.ts';
-import { scrubSecretsFromText } from './bastillaSubagent.ts';
+import { mitekLlmService, type MitekLlmToolDeclaration } from './mitekLlm.ts';
+import { redactConfiguredSecrets } from './security.ts';
 import type { ShipStateStore } from './store.ts';
-import type { PropulsionMode, ToolExecutionTrace } from './types.ts';
+import type { ChatAttachmentMeta, PropulsionMode, ToolExecutionTrace } from './types.ts';
+import { visionMediaBridge, type VisionAnalysisResult } from './visionMediaBridge.ts';
 
 export {
   appendMissingPdfWidgets,
@@ -26,62 +37,21 @@ export {
   isMutatingToolName,
 };
 
-const GITHUB_TOOL_NAMES = new Set(MITEK_GITHUB_TOOLS.map((t) => t.name));
-
-const ALLOWED_MITEK_TASK_KINDS: ReadonlyArray<MitekTaskKind> = [
-  'uda0_calibrate',
-  'ars360_check',
-  'algebra97_check',
-  'ouroboros_check',
-  'msr_check',
-  'comm_eval',
-  'diagnostics_snapshot',
-  'github_sync_check',
-];
-
-const ALLOWED_PROPULSION_MODES: ReadonlyArray<PropulsionMode> = [
-  'ION_CRUISE',
-  'ORBITAL_HOLD',
-  'VECTOR_THRUST',
-  'STANDBY',
-];
-
-export const MITEK_DIRECT_TOOLS: MitekLlmToolDeclaration[] = [
-  {
-    type: 'function',
-    name: 'mitek_enqueue_task',
-    description:
-      'Dodaje prawdziwe zadanie do kolejki SQLite WAL (bastilla-mitek-worker) i natychmiast je wykonuje oraz weryfikuje. Używaj zamiast udawać, że uruchomiłaś diagnostykę/kalibrację.',
-    parameters: {
-      type: 'object',
-      properties: {
-        kind: {
-          type: 'string',
-          enum: [...ALLOWED_MITEK_TASK_KINDS],
-          description: 'Typ zadania do wykonania w kolejce SQLite WAL.',
-        },
-        label: {
-          type: 'string',
-          description: 'Opcjonalny opis lub etykieta zadania.',
-        },
-      },
-      required: ['kind'],
-    },
-  },
+const DIRECT_MITEK_TOOLS: MitekLlmToolDeclaration[] = [
   {
     type: 'function',
     name: 'mitek_memory_save',
     description:
-      'Zapisuje rzeczywisty wpis klucz-wartość w trwałej pamięci SQLite WAL (tabela mitek_memory). Przeżywa restarty serwera.',
+      'Zapisuje trwały wpis (klucz i wartość) w lokalnej bazie pamięci SQLite WAL Bastilla Mitek (przeżywa restarty serwera).',
     parameters: {
       type: 'object',
       properties: {
-        key: { type: 'string', description: 'Unikalny krótki klucz pamięci (maks. 128 znaków).' },
-        value: { type: 'string', description: 'Wartość do trwałego zapisania.' },
+        key: { type: 'string', description: 'Unikalny klucz wpisu pamięci.' },
+        value: { type: 'string', description: 'Wartość tekstowa do trwałego zapisania.' },
         tags: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Opcjonalne tagi.',
+          description: 'Opcjonalne etykiety ułatwiające wyszukiwanie.',
         },
       },
       required: ['key', 'value'],
@@ -90,39 +60,50 @@ export const MITEK_DIRECT_TOOLS: MitekLlmToolDeclaration[] = [
   {
     type: 'function',
     name: 'mitek_memory_list',
-    description: 'Odczytuje zapisane wpisy z trwałej pamięci SQLite WAL (tabela mitek_memory).',
+    description: 'Zwraca listę zapisanych wpisów z trwałej pamięci SQLite WAL Bastilla Mitek.',
     parameters: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Maksymalna liczba wpisów (1–50, domyślnie 25).' },
+        limit: { type: 'number', description: 'Maksymalna liczba wpisów do pobrania (1–100, domyślnie 25).' },
       },
+    },
+  },
+  {
+    type: 'function',
+    name: 'mitek_enqueue_task',
+    description:
+      'Dodaje zadanie diagnostyczne lub obliczeniowe do kolejki SQLite WAL Bastilla Mitek i natychmiast je wykonuje z weryfikacją.',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          description:
+            'Typ zadania: "uda0_calibrate", "ars360_check", "algebra97_check", "ouroboros_check", "msr_check", "comm_eval", "github_sync_check" lub "diagnostics_snapshot".',
+        },
+        label: { type: 'string', description: 'Opcjonalna etykieta opisowa zadania.' },
+        payload: { type: 'object', description: 'Opcjonalny obiekt parametrów zadania.' },
+      },
+      required: ['kind'],
     },
   },
   {
     type: 'function',
     name: 'ship_set_telemetry',
     description:
-      'Rzeczywiście zmienia parametry operacyjne Statku Kosmicznego 2809 w trwałym stanie serwera (tryb napędu, osłony 0-100%, moc reaktora 100-1200 MW, wektor orbity).',
+      'Aktualizuje parametry operacyjne Statku Kosmicznego 2809 (moc reaktora, poziom osłon, tryb napędu, integralność kadłuba, wektor orbity) w zaszyfrowanym stanie serwera.',
     parameters: {
       type: 'object',
       properties: {
+        shieldStrengthPct: { type: 'number', description: 'Poziom osłon w procentach (0–100).' },
+        reactorOutputMw: { type: 'number', description: 'Moc reaktora w MW (0–1200).' },
         propulsionMode: {
           type: 'string',
-          enum: [...ALLOWED_PROPULSION_MODES],
-          description: 'Nowy tryb napędu.',
+          enum: ['ION_CRUISE', 'ORBITAL_HOLD', 'VECTOR_THRUST', 'STANDBY'],
+          description: 'Tryb napędu Statku 2809.',
         },
-        shieldStrengthPct: {
-          type: 'number',
-          description: 'Nowy poziom osłon (0–100%).',
-        },
-        reactorOutputMw: {
-          type: 'number',
-          description: 'Nowa moc reaktora (100–1200 MW).',
-        },
-        orbitVector: {
-          type: 'string',
-          description: 'Nowy wektor orbity (np. "LEO-2809-SYNC", maks. 64 znaki).',
-        },
+        hullIntegrityPct: { type: 'number', description: 'Integralność kadłuba w procentach (0–100).' },
+        orbitVector: { type: 'string', description: 'Docelowy wektor orbity.' },
       },
     },
   },
@@ -130,40 +111,129 @@ export const MITEK_DIRECT_TOOLS: MitekLlmToolDeclaration[] = [
     type: 'function',
     name: 'null_node_run_eval',
     description:
-      'Uruchamia rzeczywisty silnik sferyczny Null-Node v2 (src/core/spherical-null-node.ts): analiza 8 oktantów S², niezmienniczość SO(3), zbieżność 2/(3π), drzewo Merkle SHA-256, HMAC-SHA256 NN28 v2 oraz ograniczony regulator Statku 2809.',
+      'Uruchamia weryfikację matematyczną i kryptograficzną Sferycznego Systemu Null-Node v2 (S², SO(3), 2/(3π), drzewo Merkle SHA-256, HMAC-SHA256) oraz wylicza zalecenia regulatora Statku 2809.',
     parameters: {
       type: 'object',
       properties: {
-        sampleCount: {
-          type: 'number',
-          description: 'Liczba próbek na sferze S² (100–200000, domyślnie 10000).',
-        },
-        chunkSamples: {
-          type: 'number',
-          description: 'Rozmiar paczki dla drzewa Merkle (16–16384, domyślnie 512).',
-        },
+        sampleCount: { type: 'number', description: 'Liczba próbek strumienia Float64 (100–250000, domyślnie 10000).' },
+        chunkSamples: { type: 'number', description: 'Rozmiar bloku Merkle w próbkach (domyślnie 128).' },
         injectBalancedDipole: {
           type: 'boolean',
-          description: 'Czy wstrzyknąć zrównoważoną anomalię dipolową w test oktantów.',
+          description: 'Jeśli true, wstrzykuje kontrolowaną anomalię dipolową w celu przetestowania detekcji.',
         },
       },
     },
   },
   {
     type: 'function',
-    name: 'ship_run_diagnostics',
+    name: 'root_console_exec',
     description:
-      'Zwraca pełny, aktualny stan wszystkich rzeczywistych podsystemów Statku 2809 i Bastilla Mitek (telemetria, worker, demon sferyczny, kolejka SQLite, pamięć, GitHub Auto-Sync).',
+      'Wykonuje polecenie w SYMULOWANEJ konsoli VM /root systemu Debian 13 (Trixie) Bastilla_OS (sandbox in-memory Statku 2809 — NIE na fizycznym hoście AI Studio i NIE uruchamia prawdziwego GPU ani serwera vLLM na porcie 8100). Zwraca raport z VM oraz rzeczywisty status hosta vLLM.',
     parameters: {
       type: 'object',
-      properties: {},
+      properties: {
+        command: {
+          type: 'string',
+          description: 'Polecenie powłoki lub dyrektywa /root do wykonania w symulowanym sandboxie Debian 13 (Trixie).',
+        },
+      },
+      required: ['command'],
     },
   },
 ];
 
-// Deduplicated union: 13 MITEK_GITHUB_TOOLS + 19 unique SHIP_AI_TOOLS + 6 MITEK_DIRECT_TOOLS = 38 real tools
-const shipAiUniqueTools: MitekLlmToolDeclaration[] = SHIP_AI_TOOLS.filter(
-  (t) => !GITHUB_TOOL_NAMES.has(t.name)
+export const MITEK_VISION_MEDIA_TOOLS: MitekLlmToolDeclaration[] = [
+  {
+    type: 'function',
+    name: 'vision_analyze',
+    description:
+      'Analizuje rzeczywiste obrazy (zdjęcia, dokumenty graficzne, zrzuty ekranu, wykresy i diagramy) z prywatnego magazynu mediów za pomocą wykrytego modelu Vision pod /v1/models. Akceptuje wyłącznie zweryfikowane identyfikatory mediaId (med_...).',
+    parameters: {
+      type: 'object',
+      properties: {
+        mediaIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Lista identyfikatorów mediaId (med_...) obrazów do analizy. Jeśli pusta, używa obrazów załączonych do bieżącej wiadomości.',
+        },
+        prompt: {
+          type: 'string',
+          description: 'Szczegółowe pytanie lub instrukcja analizy wizualnej.',
+        },
+        detailMode: {
+          type: 'string',
+          enum: ['general', 'ocr', 'chart', 'diagram', 'screenshot'],
+          description: 'Tryb analizy: general, ocr, chart, diagram lub screenshot.',
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'render_image',
+    description:
+      'Renderuje lokalnie rzeczywistą grafikę, wykres, diagram, mapę orbitalną lub infografikę (PNG, JPEG lub WebP) bez płatnych API i zapisuje ją w prywatnym magazynie mediów; domyślnie dołącza wyrenderowany obraz bezpośrednio do odpowiedzi czatu z podpisem.',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['bar_chart', 'line_chart', 'radar_triangle', 'diagram', 'orbital_map', 'infographic', 'photorealistic'],
+          description: 'Typ wizualizacji lokalnej (lub photorealistic — aktywne wyłącznie gdy lokalny model generowania obrazów jest dostępny).',
+        },
+        title: { type: 'string', description: 'Tytuł grafiki/wykresu/diagramu.' },
+        subtitle: { type: 'string', description: 'Opcjonalny podtytuł.' },
+        format: { type: 'string', enum: ['png', 'jpeg', 'webp'], description: 'Format pliku obrazu: png (domyślnie), jpeg lub webp.' },
+        width: { type: 'number', description: 'Szerokość w pikselach (480–1400, domyślnie 860).' },
+        height: { type: 'number', description: 'Wysokość w pikselach (320–1000, domyślnie 520).' },
+        labels: { type: 'array', items: { type: 'string' }, description: 'Etykiety osi X / osi radaru / węzłów orbitalnych.' },
+        values: { type: 'array', items: { type: 'number' }, description: 'Wartości liczbowe dla wykresu.' },
+        unit: { type: 'string', description: 'Opcjonalna jednostka wartości (np. %, ms, MW).' },
+        nodes: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Węzły diagramu: [{ id, label, sublabel }].',
+        },
+        edges: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Połączenia diagramu: [{ from, to, label }].',
+        },
+        metrics: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Metryki dla infografiki/mapy: [{ label, value, pct }].',
+        },
+        caption: { type: 'string', description: 'Podpis wyświetlany pod obrazem w wiadomości czatu.' },
+        attachToChat: { type: 'boolean', description: 'Czy natychmiast wysłać obraz w wiadomości czatu (domyślnie true).' },
+      },
+      required: ['kind', 'title'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'send_image',
+    description:
+      'Wysyła rzeczywisty, wcześniej zweryfikowany obraz PNG/JPEG/WebP z prywatnego magazynu mediów bezpośrednio w wiadomości czatu wraz z podpisem, podglądem, powiększeniem i pobieraniem. Odrzuca ścieżki plików, sekrety i nieautoryzowane URL.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mediaId: { type: 'string', description: 'Zweryfikowany identyfikator obrazu (med_<24hex>) z prywatnego magazynu mediów.' },
+        caption: { type: 'string', description: 'Podpis obrazu w czacie.' },
+      },
+      required: ['mediaId'],
+    },
+  },
+];
+
+const DIRECT_TOOL_NAMES = new Set([
+  ...DIRECT_MITEK_TOOLS.map((t) => t.name),
+  ...MITEK_VISION_MEDIA_TOOLS.map((t) => t.name),
+]);
+const GITHUB_TOOL_NAMES = new Set(MITEK_GITHUB_TOOLS.map((t) => t.name));
+
+const UNIQUE_SHIP_AI_TOOLS: MitekLlmToolDeclaration[] = SHIP_AI_TOOLS.filter(
+  (t) => !GITHUB_TOOL_NAMES.has(t.name) && !DIRECT_TOOL_NAMES.has(t.name)
 ).map((t) => ({
   type: 'function',
   name: t.name,
@@ -176,320 +246,504 @@ const shipAiUniqueTools: MitekLlmToolDeclaration[] = SHIP_AI_TOOLS.filter(
 }));
 
 export const MITEK_ALL_TOOLS: MitekLlmToolDeclaration[] = [
+  ...MITEK_VISION_MEDIA_TOOLS,
   ...MITEK_GITHUB_TOOLS,
-  ...shipAiUniqueTools,
-  ...MITEK_DIRECT_TOOLS,
+  ...UNIQUE_SHIP_AI_TOOLS,
+  ...DIRECT_MITEK_TOOLS,
 ];
 
-export function summarizeToolResult(name: string, result: unknown): string {
-  if (!result || typeof result !== 'object') {
-    return result === undefined ? 'brak wyniku' : String(result).slice(0, 120);
+function summarizeResult(name: string, result: unknown, ok: boolean): string {
+  if (!ok) {
+    const errText =
+      result && typeof result === 'object' && typeof (result as Record<string, unknown>).error === 'string'
+        ? String((result as Record<string, unknown>).error)
+        : `błąd narzędzia ${name}`;
+    return errText.slice(0, 140);
   }
-  const rec = result as Record<string, unknown>;
-  if (rec.ok === false) {
-    const errText = typeof rec.error === 'string' ? rec.error : 'błąd wykonania';
-    return scrubSecretsFromText(errText).slice(0, 140);
+  if (result && typeof result === 'object') {
+    const rec = result as Record<string, unknown>;
+    if (typeof rec.count === 'number') return `${name}: ${rec.count} poz.`;
+    if (typeof rec.status === 'string') return `${name}: ${rec.status}`;
+    if (typeof rec.filename === 'string' && typeof rec.pageCount === 'number') {
+      return `${rec.filename} (${rec.pageCount} str.)`;
+    }
+    if (typeof rec.exitCode === 'number') return `${name}: exit=${rec.exitCode}`;
   }
-  switch (name) {
-    case 'mitek_enqueue_task': {
-      const id = typeof rec.id === 'string' ? rec.id : '—';
-      const status = typeof rec.status === 'string' ? rec.status : '—';
-      const kind = typeof rec.kind === 'string' ? rec.kind : '';
-      return `zadanie ${id} (${kind}) → ${status}`;
-    }
-    case 'mitek_memory_save': {
-      const entry = rec.entry as Record<string, unknown> | undefined;
-      return `zapisano ${String(entry?.key ?? rec.key ?? 'klucz')} w SQLite WAL`;
-    }
-    case 'mitek_memory_list': {
-      return `odczytano ${String(rec.count ?? (Array.isArray(rec.entries) ? rec.entries.length : 0))} wpisów`;
-    }
-    case 'ship_set_telemetry': {
-      const t = rec.shipTelemetry as Record<string, unknown> | undefined;
-      if (!t) return 'zaktualizowano telemetrię';
-      return `napęd=${String(t.propulsionMode)}, osłony=${String(t.shieldStrengthPct)}%, reaktor=${String(t.reactorOutputMw)} MW`;
-    }
-    case 'null_node_run_eval': {
-      const adv = rec.advisory as Record<string, unknown> | undefined;
-      const bench = rec.benchmark as Record<string, unknown> | undefined;
-      return `próbek=${String(bench?.sampleCount ?? '—')}, status=${String(adv?.status ?? 'OK')}, kontrast=${String(bench?.octantContrastRatio ?? '—')}×`;
-    }
-    case 'workspace_write_file':
-    case 'workspace_patch_file': {
-      const chg = typeof rec.changeId === 'string' ? rec.changeId : '';
-      return `${String(rec.path ?? 'plik')}${chg ? ` (snapshot ${chg})` : ''}`;
-    }
-    case 'workspace_read_file':
-      return `odczytano ${String(rec.path ?? 'plik')} (${String(rec.size ?? 0)} B)`;
-    case 'workspace_list_files':
-      return `${String(Array.isArray(rec.entries) ? rec.entries.length : 0)} pozycji w ${String(rec.path ?? '/')}`;
-    case 'workspace_search_code':
-      return `${String(Array.isArray(rec.matches) ? rec.matches.length : 0)} trafień`;
-    case 'project_run_check':
-      return `check=${String(rec.check ?? '')} exit=${String(rec.exitCode ?? 'ok')}`;
-    case 'pdf_generate_project':
-      return `${String(rec.filename ?? 'dokument.pdf')} (${String(rec.pageCount ?? '?')} str.)`;
-    case 'db_save_knowledge': {
-      const entry = rec.entry as Record<string, unknown> | undefined;
-      return `zapisano wpis ${String(entry?.id ?? '')}`;
-    }
-    case 'github_write_file': {
-      const sha = typeof rec.commitSha === 'string' ? rec.commitSha.slice(0, 8) : '';
-      return `${String(rec.status ?? 'OK')}${sha ? ` (${sha})` : ''}`;
-    }
-    case 'github_set_auto_sync':
-      return `auto-sync enabled=${String(rec.enabled ?? '')}`;
-    case 'github_list_commits':
-      return `${String(Array.isArray(rec.commits) ? rec.commits.length : 0)} commitów`;
-    case 'github_sync_check':
-      return `status=${String(rec.status ?? 'OK')}`;
-    case 'internet_web_search': {
-      const record = rec.record as Record<string, unknown> | undefined;
-      return `${String(Array.isArray(record?.sources) ? record.sources.length : 0)} źródeł`;
-    }
-    default:
-      return typeof rec.status === 'string' ? rec.status.slice(0, 100) : 'wykonano';
-  }
+  return `${name}: ok`;
 }
 
-export interface ExecuteMitekToolContext {
-  store?: ShipStateStore;
-  mitekEngine?: BastillaMitekEngine;
-  fetchImpl?: typeof fetch;
-  workspaceRoot?: string;
-}
-
-export interface ExecutedMitekToolOutcome {
-  result: unknown;
-  trace: ToolExecutionTrace;
-  pdfWidgetJson?: string;
+function scrubSecretsDeep(value: unknown, depth = 0): unknown {
+  if (depth > 10) return value;
+  if (typeof value === 'string') {
+    return redactConfiguredSecrets(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubSecretsDeep(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = scrubSecretsDeep(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 export async function executeMitekTool(
   name: string,
-  rawArgs: Record<string, unknown> = {},
-  ctx: ExecuteMitekToolContext = {}
-): Promise<ExecutedMitekToolOutcome> {
+  args: Record<string, unknown> = {},
+  ctx: {
+    mitekEngine: BastillaMitekEngine;
+    store?: ShipStateStore;
+    workspaceRoot?: string;
+    request?: typeof fetch;
+    mediaVault?: PrivateMediaVault;
+    tunnelId?: string;
+    attachedMediaIds?: string[];
+  }
+): Promise<{
+  result: unknown;
+  trace: ToolExecutionTrace;
+  pdfWidgetJson?: string;
+  attachedMedia?: ChatAttachmentMeta;
+}> {
   const started = Date.now();
-  const mitekEngine = ctx.mitekEngine ?? bastillaMitekEngine;
-  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+  const mutating = isMutatingToolName(name);
   let result: unknown;
+  let ok = true;
+  let pdfWidgetJson: string | undefined;
+  let attachedMedia: ChatAttachmentMeta | undefined;
 
   try {
-    if (GITHUB_TOOL_NAMES.has(name)) {
-      result = await executeMitekGitHubTool(name, args, {
-        request: ctx.fetchImpl,
-        cwd: ctx.workspaceRoot,
-      });
-    } else if (name === 'mitek_enqueue_task') {
-      const rawKind = typeof args.kind === 'string' ? args.kind.trim().toLowerCase() : '';
-      if (!ALLOWED_MITEK_TASK_KINDS.includes(rawKind as MitekTaskKind)) {
-        result = {
-          ok: false,
-          error: `Nieznany typ zadania „${rawKind}”. Dozwolone: ${ALLOWED_MITEK_TASK_KINDS.join(', ')}.`,
-        };
-      } else {
-        const task = mitekEngine.enqueueTask(rawKind as MitekTaskKind, {
-          source: 'chat-tool',
-          ...(typeof args.label === 'string' && args.label.trim() ? { label: args.label.trim().slice(0, 120) } : {}),
-        });
-        const executed = ctx.mitekEngine
-          ? await mitekEngine.processNextTask()
-          : await bastillaMitekWorker.tick();
-        const finalTask = mitekEngine.getTask(task.id) ?? executed ?? task;
-        result = {
-          ok: finalTask.status === 'COMPLETED',
-          id: finalTask.id,
-          kind: finalTask.kind,
-          status: finalTask.status,
-          verified: finalTask.verified,
-          attempts: finalTask.attempts,
-          lastError: finalTask.lastError,
-          result: finalTask.result,
-        };
-      }
+    if (isSystemMutatingToolIsolated(name)) {
+      ok = false;
+      result = {
+        ok: false,
+        code: 'TOOL_ISOLATED_READ_ONLY',
+        error: `Narzędzie modyfikujące stan (${name}) jest odizolowane w trybie read-only (ustaw SHIP_ALLOW_MUTATING_CHAT_TOOLS=true, aby odblokować zapis).`,
+      };
     } else if (name === 'mitek_memory_save') {
       const key = typeof args.key === 'string' ? args.key.trim() : '';
       const value = typeof args.value === 'string' ? args.value.trim() : '';
+      const tags = Array.isArray(args.tags) ? args.tags.filter((t): t is string => typeof t === 'string') : ['llm'];
       if (!key || !value) {
-        result = { ok: false, error: 'Wymagane są niepuste pola key oraz value.' };
+        ok = false;
+        result = { ok: false, error: 'Wymagane są niepuste pola key i value.' };
       } else {
-        const tags = Array.isArray(args.tags)
-          ? args.tags.filter((t): t is string => typeof t === 'string').slice(0, 12)
-          : ['chat-tool'];
-        const entry = mitekEngine.setMemory(key, value.slice(0, 4000), tags);
+        const entry = ctx.mitekEngine.setMemory(key, value, tags);
         result = { ok: true, entry };
       }
     } else if (name === 'mitek_memory_list') {
-      const limit =
-        typeof args.limit === 'number' && Number.isFinite(args.limit)
-          ? Math.max(1, Math.min(50, Math.round(args.limit)))
-          : 25;
-      const entries = mitekEngine.listMemory(limit);
+      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.max(1, Math.min(100, Math.round(args.limit))) : 25;
+      const entries = ctx.mitekEngine.listMemory(limit);
       result = { ok: true, count: entries.length, entries };
+    } else if (name === 'mitek_enqueue_task') {
+      const kind = (typeof args.kind === 'string' ? args.kind.trim() : '') as MitekTaskKind;
+      if (!kind) {
+        ok = false;
+        result = { ok: false, error: 'Wymagany jest typ zadania (kind).' };
+      } else {
+        const payloadObj =
+          args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
+            ? (args.payload as Record<string, unknown>)
+            : {};
+        const payload: Record<string, unknown> = {
+          source: 'gpt-oss-20b',
+          ...(typeof args.label === 'string' && args.label.trim() ? { label: args.label.trim() } : {}),
+          ...payloadObj,
+        };
+        const task = ctx.mitekEngine.enqueueTask(kind, payload, 1);
+        const executed = await ctx.mitekEngine.processNextTask({ retryBaseDelayMs: 5 });
+        const completed = executed?.status === 'COMPLETED';
+        ok = completed;
+        result = {
+          ok: completed,
+          taskId: task.id,
+          kind: task.kind,
+          status: executed?.status ?? task.status,
+          verified: Boolean(executed?.verified),
+          result: executed?.result ?? null,
+          lastError: executed?.lastError ?? null,
+        };
+      }
     } else if (name === 'ship_set_telemetry') {
       if (!ctx.store) {
-        result = { ok: false, error: 'Brak podpiętego magazynu stanu Statku 2809.' };
+        ok = false;
+        result = { ok: false, error: 'Brak podpiętego magazynu telemetrii Statku 2809 w tym kontekście.' };
       } else {
-        const patch: Partial<{
-          propulsionMode: PropulsionMode;
-          shieldStrengthPct: number;
-          reactorOutputMw: number;
-          orbitVector: string;
-        }> = {};
-        if (typeof args.propulsionMode === 'string') {
-          const mode = args.propulsionMode.trim().toUpperCase() as PropulsionMode;
-          if (!ALLOWED_PROPULSION_MODES.includes(mode)) {
-            result = {
-              ok: false,
-              error: `Nieprawidłowy propulsionMode. Dozwolone: ${ALLOWED_PROPULSION_MODES.join(', ')}.`,
-            };
-          } else {
-            patch.propulsionMode = mode;
-          }
-        }
-        if (!result && typeof args.shieldStrengthPct === 'number' && Number.isFinite(args.shieldStrengthPct)) {
+        const validModes: PropulsionMode[] = ['ION_CRUISE', 'ORBITAL_HOLD', 'VECTOR_THRUST', 'STANDBY'];
+        const patch: {
+          shieldStrengthPct?: number;
+          reactorOutputMw?: number;
+          propulsionMode?: PropulsionMode;
+          hullIntegrityPct?: number;
+          orbitVector?: string;
+        } = {};
+        if (typeof args.shieldStrengthPct === 'number' && Number.isFinite(args.shieldStrengthPct)) {
           patch.shieldStrengthPct = Math.max(0, Math.min(100, Math.round(args.shieldStrengthPct)));
         }
-        if (!result && typeof args.reactorOutputMw === 'number' && Number.isFinite(args.reactorOutputMw)) {
-          patch.reactorOutputMw = Math.max(100, Math.min(1200, Math.round(args.reactorOutputMw)));
+        if (typeof args.reactorOutputMw === 'number' && Number.isFinite(args.reactorOutputMw)) {
+          patch.reactorOutputMw = Math.max(0, Math.min(1200, Math.round(args.reactorOutputMw)));
         }
-        if (!result && typeof args.orbitVector === 'string' && args.orbitVector.trim()) {
-          patch.orbitVector = args.orbitVector.trim().slice(0, 64);
+        if (typeof args.hullIntegrityPct === 'number' && Number.isFinite(args.hullIntegrityPct)) {
+          patch.hullIntegrityPct = Math.max(0, Math.min(100, Math.round(args.hullIntegrityPct)));
         }
-        if (!result) {
-          if (Object.keys(patch).length === 0) {
-            result = {
-              ok: false,
-              error: 'Podaj przynajmniej jeden parametr: propulsionMode, shieldStrengthPct, reactorOutputMw lub orbitVector.',
-            };
-          } else {
-            const updated = ctx.store.updateShipTelemetry(patch);
-            result = { ok: true, applied: patch, shipTelemetry: updated };
-          }
+        if (typeof args.propulsionMode === 'string' && validModes.includes(args.propulsionMode as PropulsionMode)) {
+          patch.propulsionMode = args.propulsionMode as PropulsionMode;
+        }
+        if (typeof args.orbitVector === 'string' && args.orbitVector.trim()) {
+          patch.orbitVector = args.orbitVector.trim().slice(0, 80);
+        }
+        if (Object.keys(patch).length === 0) {
+          ok = false;
+          result = { ok: false, error: 'Podaj co najmniej jeden parametr telemetrii do zmiany.' };
+        } else {
+          const updated = ctx.store.updateShipTelemetry(patch);
+          result = { ok: true, shipTelemetry: updated };
         }
       }
     } else if (name === 'null_node_run_eval') {
       const sampleCount =
         typeof args.sampleCount === 'number' && Number.isFinite(args.sampleCount)
-          ? Math.max(100, Math.min(200_000, Math.round(args.sampleCount)))
+          ? Math.max(100, Math.min(250_000, Math.round(args.sampleCount)))
           : 10_000;
       const chunkSamples =
         typeof args.chunkSamples === 'number' && Number.isFinite(args.chunkSamples)
-          ? Math.max(16, Math.min(16_384, Math.round(args.chunkSamples)))
-          : 512;
+          ? Math.max(8, Math.min(4096, Math.round(args.chunkSamples)))
+          : 128;
       const injectDipoleAnomaly = Boolean(args.injectBalancedDipole);
-      const benchmark = runSphericalNullNodeBenchmark(sampleCount, {
+      const report = runSphericalNullNodeBenchmark(sampleCount, {
         chunkSamples,
         injectDipoleAnomaly,
+        testTamper: true,
+        testForgery: true,
       });
-      const shipState = ctx.store?.getState().shipTelemetry;
+      const shipTel = ctx.store?.getState().shipTelemetry;
+      const integrityVerified =
+        report.losslessRoundTrip.bitExactVerified &&
+        report.merkleIntegrity.proofVerified &&
+        report.hmacAuth.checkpointSignedVerified &&
+        report.hmacAuth.roundTripVerified;
       const advisory = computeShip2809ControlAdvisory({
-        hullIntegrityPct: shipState?.hullIntegrityPct ?? 100,
-        shieldStrengthPct: shipState?.shieldStrengthPct ?? 96,
-        reactorOutputMw: shipState?.reactorOutputMw ?? 480,
-        propulsionMode: shipState?.propulsionMode ?? 'ION_CRUISE',
-        nullBalanceResidual: benchmark.equilibriumBalanced.centroidResidualNorm,
-        asymmetricNoiseResidual: benchmark.noiseAnalysis.uncanceledAsymmetricNoiseNorm,
-        dipoleAnomalyDetected: benchmark.octantAnalysis.dipoleAnomalyDetected,
-        integrityVerified:
-          benchmark.losslessRoundTrip.bitExactVerified &&
-          benchmark.merkleIntegrity.proofVerified &&
-          benchmark.hmacAuth.roundTripVerified &&
-          benchmark.hmacAuth.forgeryRejected,
+        hullIntegrityPct: shipTel?.hullIntegrityPct ?? 100,
+        shieldStrengthPct: shipTel?.shieldStrengthPct ?? 96,
+        reactorOutputMw: shipTel?.reactorOutputMw ?? 480,
+        propulsionMode: shipTel?.propulsionMode ?? 'ION_CRUISE',
+        nullBalanceResidual: report.accumulator.nullBalanceResidual,
+        asymmetricNoiseResidual: report.noiseAnalysis.uncanceledAsymmetricNoiseNorm,
+        dipoleAnomalyDetected: report.octantAnalysis.dipoleAnomalyDetected,
+        integrityVerified,
       });
       result = {
         ok: true,
         benchmark: {
-          sampleCount: benchmark.sampleCount,
-          elapsedMs: benchmark.elapsedMs,
-          throughputSamplesPerSec: benchmark.throughputSamplesPerSec,
-          throughputMbPerSec: benchmark.throughputMbPerSec,
-          so3DetError: benchmark.rotationalInvariance.determinantError,
-          so3OrthogonalityError: benchmark.rotationalInvariance.orthogonalityError,
-          centroidResidualNorm: benchmark.equilibriumBalanced.centroidResidualNorm,
-          measuredProjectionMean: benchmark.twoOverThreePi.estimatedValue,
-          theoreticalProjectionMean: benchmark.twoOverThreePi.exactValue,
-          merkleRootHex: benchmark.merkleIntegrity.rootHex,
-          merkleChunkCount: benchmark.merkleIntegrity.chunkCount,
-          merkleProofVerified: benchmark.merkleIntegrity.proofVerified,
-          tamperedChunkIndex: benchmark.merkleIntegrity.tamperedChunkIndex,
-          hmacVerified: benchmark.hmacAuth.roundTripVerified,
-          forgeryRejected: benchmark.hmacAuth.forgeryRejected,
-          octantContrastRatio: benchmark.octantAnalysis.dipoleContrastRatio,
-          dipoleAnomalyDetected: benchmark.octantAnalysis.dipoleAnomalyDetected,
-          dipoleAnomalyInjected: injectDipoleAnomaly,
+          sampleCount: report.sampleCount,
+          elapsedMs: report.elapsedMs,
+          dipoleAnomalyDetected: report.octantAnalysis.dipoleAnomalyDetected,
+          octantContrastRatio: report.octantAnalysis.dipoleContrastRatio,
+          merkleProofVerified: report.merkleIntegrity.proofVerified,
+          hmacVerified: report.hmacAuth.checkpointSignedVerified && report.hmacAuth.roundTripVerified,
+          report,
         },
-        advisory,
+        advisory: {
+          status: advisory.status,
+          recommendedShieldTrimPct: advisory.recommendedShieldTrimPct,
+          recommendedDampingGain: advisory.recommendedDampingGain,
+          anomalyDetected: advisory.anomalyDetected,
+        },
       };
-    } else if (name === 'ship_run_diagnostics') {
-      const diag = mitekEngine.runDiagnostics();
-      const worker = bastillaMitekWorker.getStatus();
-      const daemon = bastillaSphericalDaemon.getStatus();
-      const autoSync = bastillaGitHubAutoSync.getStatus();
-      const telemetry = ctx.store?.getState().shipTelemetry ?? null;
-      result = {
-        ok: true,
-        shipTelemetry: telemetry,
-        diagnostics: diag,
-        worker,
-        sphericalDaemon: daemon,
-        githubAutoSync: autoSync,
-      };
+    } else if (name === 'root_console_exec') {
+      const cmd = typeof args.command === 'string' ? args.command.trim() : '';
+      if (!cmd) {
+        ok = false;
+        result = { ok: false, error: 'Podaj polecenie do wykonania w konsoli /root.' };
+      } else {
+        const deb = shipDebianOs.runShellCommand(cmd);
+        const rep = deb.lastRootReport;
+        const probesRealVllm = /\b(?:vllm|8100|ollama|nvidia|gpu|systemctl|ss|ps|curl|lsof|netstat)\b/i.test(cmd);
+        const realVllm = probesRealVllm
+          ? await mitekLlmService.checkAvailability().catch(() => mitekLlmService.getStatus())
+          : mitekLlmService.getStatus();
+        ok = (rep?.exitCode ?? 0) === 0;
+        result = {
+          ok,
+          simulatedVm: true,
+          simulatedVmNote:
+            'To jest symulowana konsola VM Debian 13 (Trixie) Statku 2809; nie uruchamia fizycznej karty NVIDIA H200 ani prawdziwego procesu vLLM na hoście AI Studio.',
+          realHostVllm: {
+            status: realVllm.status,
+            baseUrl: realVllm.baseUrl,
+            modelId: realVllm.modelId,
+            lastError: realVllm.lastError,
+          },
+          command: cmd,
+          cwd: deb.cwd,
+          exitCode: rep?.exitCode ?? 0,
+          classification: rep?.classification ?? 'SHELL',
+          summary: rep?.summary ?? '',
+          stdout: deb.lastShellOutput,
+          affectedSubsystems: rep?.affectedSubsystems ?? [],
+        };
+      }
+    } else if (name === 'vision_analyze') {
+      if (!ctx.mediaVault) {
+        ok = false;
+        result = { ok: false, code: 'MEDIA_VAULT_UNAVAILABLE', error: 'Prywatny magazyn mediów jest niedostępny.' };
+      } else {
+        const rawIds = Array.isArray(args.mediaIds)
+          ? args.mediaIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : [];
+        const targetIds = rawIds.length > 0 ? rawIds : (ctx.attachedMediaIds ?? []);
+        if (targetIds.length === 0) {
+          ok = false;
+          result = {
+            ok: false,
+            code: 'NO_MEDIA_IDS',
+            error: 'Brak identyfikatorów obrazów (mediaId) do analizy Vision.',
+          };
+        } else {
+          const modeRaw = typeof args.detailMode === 'string' ? args.detailMode : 'general';
+          const detailMode: VisionAnalysisResult['detailMode'] =
+            modeRaw === 'ocr' || modeRaw === 'chart' || modeRaw === 'diagram' || modeRaw === 'screenshot'
+              ? modeRaw
+              : 'general';
+          const visionRes = await visionMediaBridge.analyzeVaultMediaIds({
+            vault: ctx.mediaVault,
+            mediaIds: targetIds,
+            tunnelId: ctx.tunnelId || 'chan-session',
+            channel: 'chan_gpt_oss',
+            prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+            detailMode,
+            transport: ctx.request,
+          });
+          result = {
+            ok: true,
+            status: `VISION_OK (${visionRes.visionModelId})`,
+            visionModelId: visionRes.visionModelId,
+            latencyMs: visionRes.latencyMs,
+            detailMode: visionRes.detailMode,
+            imagesAnalyzed: visionRes.imagesAnalyzed,
+            analysisText: visionRes.analysisText,
+          };
+        }
+      }
+    } else if (name === 'render_image') {
+      if (!ctx.mediaVault) {
+        ok = false;
+        result = { ok: false, code: 'MEDIA_VAULT_UNAVAILABLE', error: 'Prywatny magazyn mediów jest niedostępny.' };
+      } else {
+        const rawKind = typeof args.kind === 'string' ? args.kind.trim().toLowerCase() : 'bar_chart';
+        if (rawKind === 'photorealistic') {
+          const tel = visionMediaBridge.getTelemetry();
+          if (!tel.photorealisticGenAvailable || !tel.photorealisticModelId) {
+            ok = false;
+            result = {
+              ok: false,
+              code: 'LOCAL_PHOTOREALISTIC_MODEL_UNAVAILABLE',
+              error:
+                'Generowanie fotorealistycznych obrazów jest wyłączone: brak rzeczywistego lokalnego modelu text-to-image na /v1/models. Dostępne jest lokalne renderowanie wykresów, diagramów, map orbitalnych i infografik PNG/JPEG/WebP.',
+            };
+          } else {
+            ok = false;
+            result = {
+              ok: false,
+              code: 'PHOTOREALISTIC_ENDPOINT_UNVERIFIED',
+              error: `Wykryty model ${tel.photorealisticModelId} nie ma zweryfikowanego lokalnego endpointu /v1/images/generations.`,
+            };
+          }
+        } else {
+          const validKinds: LocalRenderKind[] = [
+            'bar_chart',
+            'line_chart',
+            'radar_triangle',
+            'diagram',
+            'orbital_map',
+            'infographic',
+          ];
+          const kind: LocalRenderKind = validKinds.includes(rawKind as LocalRenderKind)
+            ? (rawKind as LocalRenderKind)
+            : 'bar_chart';
+          const rawFormat = typeof args.format === 'string' ? args.format.trim().toLowerCase() : 'png';
+          const format: LocalImageFormat =
+            rawFormat === 'jpeg' || rawFormat === 'jpg'
+              ? 'jpeg'
+              : rawFormat === 'webp'
+                ? 'webp'
+                : 'png';
+          const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, 80) : 'Wizualizacja 2810';
+          const subtitle = typeof args.subtitle === 'string' ? args.subtitle.trim().slice(0, 110) : undefined;
+          const labels = Array.isArray(args.labels)
+            ? args.labels.map((x) => String(x)).slice(0, 12)
+            : undefined;
+          const values = Array.isArray(args.values)
+            ? args.values.map((x) => Number(x)).filter((n) => Number.isFinite(n)).slice(0, 12)
+            : undefined;
+          const nodes = Array.isArray(args.nodes)
+            ? args.nodes
+                .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === 'object'))
+                .slice(0, 6)
+                .map((n, i) => ({
+                  id: String(n.id || `n${i + 1}`).slice(0, 24),
+                  label: String(n.label || `NODE ${i + 1}`).slice(0, 24),
+                  ...(typeof n.sublabel === 'string' ? { sublabel: n.sublabel.slice(0, 32) } : {}),
+                }))
+            : undefined;
+          const edges = Array.isArray(args.edges)
+            ? args.edges
+                .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+                .slice(0, 10)
+                .map((e) => ({
+                  from: String(e.from || '').slice(0, 24),
+                  to: String(e.to || '').slice(0, 24),
+                  ...(typeof e.label === 'string' ? { label: e.label.slice(0, 16) } : {}),
+                }))
+            : undefined;
+          const metrics = Array.isArray(args.metrics)
+            ? args.metrics
+                .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+                .slice(0, 6)
+                .map((m) => ({
+                  label: String(m.label || 'METRYKA').slice(0, 28),
+                  value: String(m.value || '—').slice(0, 24),
+                  ...(typeof m.pct === 'number' && Number.isFinite(m.pct) ? { pct: m.pct } : {}),
+                }))
+            : undefined;
+
+          const rendered = await renderLocalGraphicImage({
+            kind,
+            title,
+            subtitle,
+            format,
+            width: typeof args.width === 'number' ? args.width : undefined,
+            height: typeof args.height === 'number' ? args.height : undefined,
+            labels,
+            values,
+            unit: typeof args.unit === 'string' ? args.unit.slice(0, 12) : undefined,
+            nodes,
+            edges,
+            metrics,
+          });
+
+          const caption = sanitizeMediaCaption(args.caption) || `${title} (${format.toUpperCase()} · ${rendered.width}×${rendered.height})`;
+          const safeSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || kind;
+          const stored = await ctx.mediaVault.storeImage({
+            buffer: rendered.buffer,
+            fileName: `${safeSlug}${rendered.ext}`,
+            caption,
+            createdBy: 'assistant',
+            ownerChannel: 'chan_gpt_oss',
+            ownerTunnelId: ctx.tunnelId || 'chan-session',
+            ownerScope: 'channel_shared',
+            sourceKind: 'local_render',
+          });
+
+          const shouldAttach = args.attachToChat !== false;
+          if (shouldAttach) {
+            attachedMedia = ctx.mediaVault.toChatAttachmentMeta(stored, caption);
+          }
+
+          result = {
+            ok: true,
+            status: `RENDERED_${format.toUpperCase()}`,
+            mediaId: stored.mediaId,
+            fileName: stored.fileName,
+            mimeType: stored.mimeType,
+            width: stored.width,
+            height: stored.height,
+            sizeBytes: stored.sizeBytes,
+            sha256Short: stored.sha256Short,
+            caption: stored.caption,
+            rendererEngine: rendered.rendererEngine,
+            attachedToChat: shouldAttach,
+          };
+        }
+      }
+    } else if (name === 'send_image') {
+      if (!ctx.mediaVault) {
+        ok = false;
+        result = { ok: false, code: 'MEDIA_VAULT_UNAVAILABLE', error: 'Prywatny magazyn mediów jest niedostępny.' };
+      } else {
+        const rawMediaId = typeof args.mediaId === 'string' ? args.mediaId.trim() : '';
+        if (!rawMediaId || isDangerousMediaReference(rawMediaId) || !MEDIA_ID_RE.test(rawMediaId)) {
+          ok = false;
+          result = {
+            ok: false,
+            code: 'INVALID_MEDIA_REFERENCE',
+            error:
+              'Odrzucono żądanie send_image: dozwolone są wyłącznie zweryfikowane identyfikatory mediaId (med_<24hex>) z prywatnego magazynu mediów. Ścieżki plików, sekrety i zewnętrzne URL są zablokowane.',
+          };
+        } else {
+          const record = ctx.mediaVault.assertAccess(rawMediaId, {
+            tunnelId: ctx.tunnelId || 'chan-session',
+            channel: 'chan_gpt_oss',
+          });
+          const caption = sanitizeMediaCaption(args.caption) || record.caption || record.fileName;
+          attachedMedia = ctx.mediaVault.toChatAttachmentMeta(record, caption);
+          result = {
+            ok: true,
+            status: 'IMAGE_ATTACHED_TO_CHAT',
+            mediaId: record.mediaId,
+            fileName: record.fileName,
+            mimeType: record.mimeType,
+            width: record.width,
+            height: record.height,
+            sizeBytes: record.sizeBytes,
+            sha256Short: record.sha256Short,
+            caption,
+          };
+        }
+      }
+    } else if (GITHUB_TOOL_NAMES.has(name)) {
+      result = await executeMitekGitHubTool(name, args, {
+        cwd: ctx.workspaceRoot ?? process.cwd(),
+        request: ctx.request,
+      });
+      if (result && typeof result === 'object' && (result as Record<string, unknown>).ok === false) {
+        ok = false;
+      }
     } else {
       result = await executeShipAiTool(name, args, {
-        fetchImpl: ctx.fetchImpl,
-        workspaceRoot: ctx.workspaceRoot,
+        workspaceRoot: ctx.workspaceRoot ?? process.cwd(),
+        fetchImpl: ctx.request,
+        store: ctx.store,
       });
+      if (result && typeof result === 'object') {
+        const rec = result as Record<string, unknown>;
+        if (rec.ok === false) {
+          ok = false;
+        }
+        if (ok && name === 'pdf_generate_project' && typeof rec.widgetJson === 'string') {
+          pdfWidgetJson = rec.widgetJson;
+        }
+      }
     }
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    result = { ok: false, error: scrubSecretsFromText(rawMsg).slice(0, 400) };
+    ok = false;
+    result = { ok: false, error: redactConfiguredSecrets(err instanceof Error ? err.message : String(err)) };
   }
 
+  result = scrubSecretsDeep(result);
   const durationMs = Math.max(1, Date.now() - started);
-  const ok =
-    result !== null &&
-    typeof result === 'object' &&
-    (result as Record<string, unknown>).ok === false
-      ? false
-      : true;
-  const summary = summarizeToolResult(name, result);
-
-  let pdfWidgetJson: string | undefined;
-  if (name === 'pdf_generate_project' && ok && result && typeof result === 'object') {
-    const w = (result as Record<string, unknown>).widgetJson;
-    if (typeof w === 'string' && w.trim().startsWith('{')) {
-      pdfWidgetJson = w;
-    }
-  }
-
-  // Strip massive widgetJson from result returned back to LLM context so tokens aren't wasted
-  const llmFacingResult =
-    pdfWidgetJson && result && typeof result === 'object'
-      ? { ...(result as Record<string, unknown>), widgetJson: '[DOŁĄCZONE_AUTOMATYCZNIE_PRZEZ_SERWER]' }
-      : result;
+  const summary = redactConfiguredSecrets(summarizeResult(name, result, ok));
+  const trace: ToolExecutionTrace = {
+    name,
+    ok,
+    durationMs,
+    summary,
+    mutating,
+  };
 
   try {
-    mitekEngine.logAudit(
-      'bastilla-mitek-tool',
-      'TOOL_EXECUTED',
-      ok,
-      `${name} ok=${ok} ${durationMs}ms: ${summary}`.slice(0, 400)
-    );
+    ctx.mitekEngine.logAudit('mitek-tools', 'TOOL_EXECUTED', ok, `${name} (${durationMs}ms): ${summary}`);
   } catch {
-    // non-fatal audit write failure
+    // ignore audit failures if DB closed
   }
 
   return {
-    result: llmFacingResult,
-    trace: {
-      name,
-      ok,
-      durationMs,
-      summary,
-      mutating: isMutatingToolName(name),
-    },
+    result,
+    trace,
     ...(pdfWidgetJson ? { pdfWidgetJson } : {}),
+    ...(attachedMedia ? { attachedMedia } : {}),
   };
 }

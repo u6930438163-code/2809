@@ -121,7 +121,7 @@ test('deterministic obrona and honeypot test commands emit interactive 2809-ui w
 
   const res = await processEncryptedShipTurn({
     text: 'obrona',
-    target: 'ship_2809',
+    target: 'chan_gpt_oss',
     vpnSeq: 1,
     tunnel: vpn.getPublicState(),
     store,
@@ -132,7 +132,7 @@ test('deterministic obrona and honeypot test commands emit interactive 2809-ui w
 
   const drill = await processEncryptedShipTurn({
     text: 'honeypot test',
-    target: 'ship_2809',
+    target: 'chan_gpt_oss',
     vpnSeq: 2,
     tunnel: vpn.getPublicState(),
     store,

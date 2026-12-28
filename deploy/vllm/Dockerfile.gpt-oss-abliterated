@@ -1,0 +1,16 @@
+FROM vllm/vllm-openai:v0.10.2
+
+ENV HF_HUB_DISABLE_TELEMETRY=1 \
+    DO_NOT_TRACK=1 \
+    VLLM_HF_WEIGHTS=huihui-ai/Huihui-gpt-oss-20b-abliterated \
+    VLLM_MODEL=openai/gpt-oss-20b \
+    VLLM_HOST=127.0.0.1 \
+    VLLM_PORT=8100 \
+    VLLM_MAX_MODEL_LEN=32768 \
+    VLLM_GPU_MEMORY_UTILIZATION=0.92 \
+    VLLM_QUANTIZATION=fp8
+
+EXPOSE 8100
+
+ENTRYPOINT ["/bin/sh", "-c"]
+CMD ["exec vllm serve \"$VLLM_HF_WEIGHTS\" --served-model-name \"$VLLM_MODEL\" --host \"$VLLM_HOST\" --port \"$VLLM_PORT\" --max-model-len \"$VLLM_MAX_MODEL_LEN\" --gpu-memory-utilization \"$VLLM_GPU_MEMORY_UTILIZATION\" --quantization \"$VLLM_QUANTIZATION\" --enable-auto-tool-choice --tool-call-parser harmony --async-scheduling ${VLLM_API_KEY:+--api-key \"$VLLM_API_KEY\"}"]

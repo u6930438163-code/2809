@@ -31,7 +31,7 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
 
       const propTurn = await processEncryptedShipTurn({
         text: 'propulsion VECTOR_THRUST',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 1,
         tunnel: gateway.getPublicState(),
         store,
@@ -43,17 +43,17 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
 
       const diagTurn = await processEncryptedShipTurn({
         text: 'diag',
-        target: 'onboard_computer',
+        target: 'chan_gpt_oss',
         vpnSeq: 2,
         tunnel: gateway.getPublicState(),
         store,
       });
-      assert.equal(diagTurn.messagesAppended[1].role, 'computer');
+      assert.equal(diagTurn.messagesAppended[1].role, 'ship');
       assert.match(diagTurn.messagesAppended[1].content, /VECTOR_THRUST/);
 
       const bridgeTurn = await processEncryptedShipTurn({
         text: 'Sprawdź gotowość mostka i systemów pokładowych',
-        target: 'bridge',
+        target: 'chan_gpt_oss',
         vpnSeq: 3,
         tunnel: gateway.getPublicState(),
         store,
@@ -61,8 +61,8 @@ describe('Starship 2809 & Onboard Computer Engine', () => {
       });
       assert.equal(bridgeTurn.messagesAppended.length, 2);
       assert.equal(bridgeTurn.messagesAppended[1].role, 'ship');
-      assert.equal(bridgeTurn.messagesAppended[1].senderName, 'Bastilla Mitek');
-      assert.equal(bridgeTurn.messagesAppended[1].engine, 'Bastilla Mitek · deterministic');
+      assert.equal(bridgeTurn.messagesAppended[1].senderName, 'GPT-OSS 20B Abliterated (vLLM ONLY)');
+      assert.equal(bridgeTurn.messagesAppended[1].engine, 'chan_gpt_oss · STRICT_VLLM_ONLY (FAIL-CLOSED)');
       assert.equal(bridgeTurn.computerTelemetry.localAlgorithmMode, 'local-adaptive-no-api');
       assert.equal(bridgeTurn.computerTelemetry.algorithmAnalyzedMessages, 1);
     } finally {

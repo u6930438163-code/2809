@@ -117,7 +117,7 @@ test('deterministic migracja vm and gpu dual commands emit interactive 2809-ui c
   try {
     const res = await processEncryptedShipTurn({
       text: 'migracja vm',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 20,
       tunnel: makeFakeTunnel(),
       store,
@@ -131,7 +131,7 @@ test('deterministic migracja vm and gpu dual commands emit interactive 2809-ui c
 
     const gpuRes = await processEncryptedShipTurn({
       text: 'gpu dual',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 21,
       tunnel: makeFakeTunnel(),
       store,

@@ -24,10 +24,12 @@ export class LocalMcpClient {
     if(method==='initialize'){const sid=response.headers.get('Mcp-Session-Id');if(!sid||sid.length>128||!['2025-11-25','2025-06-18','2025-03-26'].includes(data.result.protocolVersion))throw new Error('Unsupported MCP session');this.session=sid;this.version=data.result.protocolVersion;}
     return data.result;
   }
-  async initialize(){await this.request('initialize',{protocolVersion:PROTOCOL,capabilities:{},clientInfo:{name:'2809-local-client',version:'1.0.0'}});await this.request('notifications/initialized',{},true);}
-  async listTools():Promise<McpTool[]>{const result=await this.request('tools/list');if(!Array.isArray(result?.tools)||result.tools.length>32)throw new Error('Invalid MCP tool list');return result.tools;}
-  async listResources(){return this.request('resources/list');}
-  async readResource(uri:string){return this.request('resources/read',{uri});}
+  async initialize(){this.session=null;await this.request('initialize',{protocolVersion:PROTOCOL,capabilities:{},clientInfo:{name:'2809-local-client',version:'1.0.0'}});await this.request('notifications/initialized',{},true);}
+  private async withSessionRecovery<T>(fn:()=>Promise<T>):Promise<T>{try{return await fn();}catch(err){if(err instanceof Error&&err.message==='MCP HTTP 404'){await this.initialize();return fn();}throw err;}}
+  async ping(){return this.withSessionRecovery(()=>this.request('ping'));}
+  async listTools():Promise<McpTool[]>{const result=await this.withSessionRecovery(()=>this.request('tools/list'));if(!Array.isArray(result?.tools)||result.tools.length>32)throw new Error('Invalid MCP tool list');return result.tools;}
+  async listResources(){return this.withSessionRecovery(()=>this.request('resources/list'));}
+  async readResource(uri:string){return this.withSessionRecovery(()=>this.request('resources/read',{uri}));}
   async callTool(name:string,args:Record<string,unknown>){return this.request('tools/call',{name,arguments:args});}
   async close(){if(!this.session)return;try{await this.transport(this.url,{method:'DELETE',headers:this.headers(),redirect:'error',signal:AbortSignal.timeout(2000)});}finally{this.session=null;}}
 }

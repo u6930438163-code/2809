@@ -7,33 +7,9 @@
         "Authorization": "Bearer ${input:github2809}",
         "X-MCP-Toolsets": "all"
       }
-    },
-    "2809-local": {
-      "type": "http",
-      "url": "${input:mcp2809url}",
-      "headers": {
-        "Authorization": "Bearer ${input:mcp2809token}"
-      }
     }
   },
   "inputs": [
-    {
-      "type": "promptString",
-      "id": "github2809",
-      "description": "GitHub PAT \u00b7 u6930438163-code/2809",
-      "password": true
-    },
-    {
-      "type": "promptString",
-      "id": "mcp2809url",
-      "description": "2809 MCP Streamable HTTP URL (operator-provided)",
-      "default": "http://127.0.0.1:3000/mcp"
-    },
-    {
-      "type": "promptString",
-      "id": "mcp2809token",
-      "description": "2809 MCP read token (host MCP_AUTH_TOKEN)",
-      "password": true
-    }
+    { "type": "promptString", "id": "github2809", "description": "GitHub PAT · u6930438163-code/2809", "password": true }
   ]
 }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bot, CheckCircle2, Cpu, FileText, Play, RefreshCw, ShieldAlert, ShieldCheck, Square, Terminal } from 'lucide-react';
 import {
   formatTime,
+  type CommandExecutionMode,
   type DebianAutopilotPolicies,
   type DebianOsState,
   type RootCommandReport,
@@ -23,6 +24,7 @@ export interface DebianControlPayload {
   unit?: string;
   serviceCommand?: 'start' | 'stop' | 'restart';
   shellCommand?: string;
+  commandMode?: CommandExecutionMode;
 }
 
 interface DebianOsPanelProps {
@@ -38,7 +40,9 @@ const SHELL_PRESETS = [
   '/root skanuj orbite i tarcze',
   'ls -la /root',
   'cat /root/README_2809.md',
+  'hostnamectl',
   'uname -a',
+  'dpkg -l',
   'systemctl status',
   'nvidia-smi',
   'free -h',
@@ -63,17 +67,26 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
   onDebianControl,
 }) => {
   const [feedback, setFeedback] = useState('');
+  const [errorFeedback, setErrorFeedback] = useState('');
   const [commandInput, setCommandInput] = useState('');
+  const [aiMode, setAiMode] = useState(false);
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
   const [inspectedReportId, setInspectedReportId] = useState<string | null>(null);
 
   const trigger = async (payload: DebianControlPayload, msg: string) => {
     setFeedback('');
-    await onDebianControl(payload);
-    if (payload.action === 'run_shell') {
-      setInspectedReportId(null);
+    setErrorFeedback('');
+    try {
+      await onDebianControl(payload);
+      if (payload.action === 'run_shell') {
+        setInspectedReportId(null);
+      }
+      setFeedback(msg);
+    } catch (err) {
+      setErrorFeedback(
+        err instanceof Error ? err.message : 'Błąd wykonania polecenia w konsoli /root.'
+      );
     }
-    setFeedback(msg);
   };
 
   const runTypedCommand = async (raw: string) => {
@@ -82,7 +95,14 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
     setCommandInput('');
     setHistoryCursor(-1);
     setInspectedReportId(null);
-    await trigger({ action: 'run_shell', shellCommand: cmd }, `Przetworzono w /root: ${cmd}`);
+    await trigger(
+      {
+        action: 'run_shell',
+        shellCommand: cmd,
+        ...(aiMode ? { commandMode: 'gpt_oss_20b' } : {}),
+      },
+      aiMode ? `Przetworzono przez GPT-OSS 20B w /root: ${cmd}` : `Przetworzono w /root: ${cmd}`
+    );
   };
 
   const handleConsoleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -124,13 +144,13 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
           <div className="flex items-center gap-2">
             <Bot className="w-5 h-5 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base sm:text-lg font-semibold text-slate-100">
-              {debianOs?.distroName || 'Debian GNU/Linux 12.10 (Bookworm) · 2809-OS Orbital LTS'}
+              {debianOs?.distroName || 'Debian GNU/Linux 13 (Trixie) · 2809-OS Orbital LTS'}
             </h2>
           </div>
           <p className="text-xs text-slate-400">
             Host{' '}
-            <span className="font-mono text-cyan-300">{debianOs?.hostname || 'ship2809-debian12'}</span> · Jądro{' '}
-            <span className="font-mono text-slate-200">{debianOs?.kernelVersion || '6.1.129-ship2809-rt-amd64'}</span>{' '}
+            <span className="font-mono text-cyan-300">{debianOs?.hostname || 'ship2809-debian13'}</span> · Jądro{' '}
+            <span className="font-mono text-slate-200">{debianOs?.kernelVersion || '6.12.22-ship2809-rt-amd64'}</span>{' '}
             · Natywna integracja z Bastilla_OS Orbital Core (<code className="font-mono text-cyan-300">bastilla-core.service</code>)
           </p>
         </div>
@@ -146,7 +166,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             ● AUTOPILOT SI: {autopilotEnabled ? 'AKTYWNY' : 'PAUZA'} · Cykl #{debianOs?.autopilot.cyclesCompleted ?? 1}
           </span>
           <span className="px-2.5 py-1 border border-slate-700 bg-[#07090e] text-cyan-300">
-            Debian 12.10 · Bookworm
+            Debian 13.0 · Trixie
           </span>
         </div>
       </div>
@@ -158,9 +178,9 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             <span>System i Jądro</span>
             <span className="text-cyan-400">LTS</span>
           </div>
-          <div className="text-sm font-semibold text-slate-100">Debian 12.10 Bookworm</div>
+          <div className="text-sm font-semibold text-slate-100">Debian 13.0 Trixie</div>
           <div className="text-[11px] text-slate-400">
-            {debianOs?.initSystem || 'systemd 252'} · {debianOs?.architecture || 'x86_64'}
+            {debianOs?.initSystem || 'systemd 257'} · {debianOs?.architecture || 'x86_64'}
           </div>
           <div className="text-[11px] text-emerald-300 truncate" title={debianOs?.rootfsEncryption}>
             RootFS: LUKS2 + Dual-AEAD 512-bit
@@ -322,7 +342,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               onClick={() =>
                 void trigger(
                   { action: 'apt_upgrade' },
-                  'Wykonano apt upgrade (bookworm-security) — 0 zaległych podatności CVE.'
+                  'Wykonano apt full-upgrade (trixie-security) — 0 zaległych podatności CVE.'
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium border border-cyan-700 text-cyan-200 hover:border-cyan-400 disabled:opacity-40 cursor-pointer"
@@ -431,11 +451,24 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
             <div className="flex items-center gap-2 font-semibold text-slate-100">
               <Terminal className="w-4 h-4 text-cyan-400 shrink-0" />
               <span className="font-mono text-xs">
-                root@{debianOs?.hostname || 'ship2809-debian12'}:{debianOs?.cwd || '/root'}#
+                root@{debianOs?.hostname || 'ship2809-debian13'}:{debianOs?.cwd || '/root'}#
               </span>
             </div>
-            <div className="flex items-center gap-2 font-mono text-[10px]">
-              <span className="text-emerald-400">VPN E2E · /root Sandbox · Bastilla_OS</span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+              <button
+                type="button"
+                aria-pressed={aiMode}
+                disabled={!isConnected || busy}
+                onClick={() => setAiMode((v) => !v)}
+                className={`px-2 py-0.5 border cursor-pointer disabled:opacity-40 transition-colors ${
+                  aiMode
+                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                    : 'border-slate-700 bg-[#0b1018] text-slate-300 hover:border-cyan-600'
+                }`}
+              >
+                {aiMode ? 'Tryb GPT-OSS 20B: AKTYWNY' : 'Tryb GPT-OSS 20B'}
+              </button>
+              <span className="text-emerald-400">VPN E2E · /root Sandbox</span>
               <button
                 type="button"
                 disabled={!isConnected || busy}
@@ -446,6 +479,15 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               </button>
             </div>
           </div>
+
+          {errorFeedback && (
+            <div
+              role="alert"
+              className="border border-rose-800/80 bg-rose-950/35 px-3 py-2 text-xs font-mono text-rose-200 break-words"
+            >
+              {errorFeedback}
+            </div>
+          )}
 
           {/* Interactive Command Form */}
           <form
@@ -469,7 +511,11 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 onChange={(e) => setCommandInput(e.target.value)}
                 onKeyDown={handleConsoleKeyDown}
                 disabled={!isConnected || busy}
-                placeholder="Wpisz dowolne polecenie /root (np. /root audyt orbity, ls -la /root, mkdir -p /root/test)"
+                placeholder={
+                  aiMode
+                    ? 'Zadanie / polecenie dla GPT-OSS 20B (36 narzędzi AI Studio)…'
+                    : 'Polecenie /root lub /ai <zadanie dla GPT-OSS 20B>…'
+                }
                 className="w-full bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none disabled:opacity-50"
                 autoComplete="off"
                 spellCheck={false}
@@ -480,7 +526,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               disabled={!isConnected || busy || !commandInput.trim()}
               className="px-3.5 py-1.5 bg-cyan-500 text-slate-950 font-mono text-xs font-semibold hover:bg-cyan-400 disabled:opacity-40 cursor-pointer shrink-0"
             >
-              Wykonaj
+              {aiMode ? 'Wykonaj SI' : 'Wykonaj'}
             </button>
           </form>
 
@@ -522,11 +568,11 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 {/* Terminal Output Window */}
                 <div className="border border-slate-800/90 bg-[#04060a] p-3 font-mono text-[11px] leading-relaxed text-emerald-300 overflow-x-auto max-h-[210px] overflow-y-auto">
                   <div className="text-cyan-400 mb-1.5">
-                    root@{debianOs?.hostname || 'ship2809-debian12'}:{activeReport?.cwd || debianOs?.cwd || '/root'}#{' '}
+                    root@{debianOs?.hostname || 'ship2809-debian13'}:{activeReport?.cwd || debianOs?.cwd || '/root'}#{' '}
                     {activeReport?.command || debianOs?.lastShellCommand || 'bastilla status'}
                   </div>
                   <pre className="whitespace-pre-wrap break-words text-slate-200">
-                    {activeReport?.stdout || debianOs?.lastShellOutput || 'Oczekiwanie na strumień konsoli Debian 12…'}
+                    {activeReport?.stdout || debianOs?.lastShellOutput || 'Oczekiwanie na strumień konsoli Debian 13 (Trixie)…'}
                   </pre>
                 </div>
 

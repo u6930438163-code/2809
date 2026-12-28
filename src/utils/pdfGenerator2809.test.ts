@@ -259,7 +259,7 @@ test('pdf_generate_project tool supports markdownContent, resilient JSON parsing
     // 2. Deterministic quick command "projekt pdf" -> >= 3 pages
     const quickTurn = await processEncryptedShipTurn({
       text: 'projekt pdf',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 3,
       tunnel: gateway.getPublicState(),
       store,

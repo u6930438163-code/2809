@@ -55,8 +55,10 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
 
     // Encrypt client -> ship packet (seq=1)
     const iv = webcrypto.getRandomValues(new Uint8Array(12));
-    const aad = new TextEncoder().encode(`${hs.tunnel.tunnelId}:c2s:1:ship_2809`);
-    const plaintext = new TextEncoder().encode(JSON.stringify({ kind: 'chat', text: 'Raport statku 2809', target: 'ship_2809' }));
+    const packetNonce1 = 'nonce-test-seq-1-abcdef0123456789';
+    const sentAtMs1 = Date.now();
+    const aad = new TextEncoder().encode(`${hs.tunnel.tunnelId}:c2s:1:chan_gpt_oss:${packetNonce1}:${sentAtMs1}`);
+    const plaintext = new TextEncoder().encode(JSON.stringify({ kind: 'chat', text: 'Raport statku 2809', target: 'chan_gpt_oss' }));
     const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 }, clientAesKey, plaintext);
 
     const decrypted = await gateway.decryptPacket<{ kind: string; text: string }>({
@@ -65,7 +67,9 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
       seq: 1,
       iv: toBase64(iv),
       ciphertext: toBase64(new Uint8Array(cipherBuf)),
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
+      packetNonce: packetNonce1,
+      sentAtMs: sentAtMs1,
     });
 
     assert.equal(decrypted.payload.text, 'Raport statku 2809');
@@ -79,14 +83,16 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
           seq: 1,
           iv: toBase64(iv),
           ciphertext: toBase64(new Uint8Array(cipherBuf)),
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
+          packetNonce: packetNonce1,
+          sentAtMs: sentAtMs1,
         }),
       (err: unknown) => err instanceof VpnPolicyError && err.code === 'VPN_REPLAY_REJECTED' && err.statusCode === 403
     );
 
     // Encrypt reply ship -> client and verify client can decrypt
-    const replyPkt = await gateway.encryptReply(hs.tunnel.tunnelId, 'ship_2809', { ok: true, msg: 'Połączenie E2E aktywne' });
-    const replyAad = new TextEncoder().encode(`${hs.tunnel.tunnelId}:s2c:${replyPkt.seq}:ship_2809`);
+    const replyPkt = await gateway.encryptReply(hs.tunnel.tunnelId, 'chan_gpt_oss', { ok: true, msg: 'Połączenie E2E aktywne' });
+    const replyAad = new TextEncoder().encode(`${hs.tunnel.tunnelId}:s2c:${replyPkt.seq}:chan_gpt_oss`);
     const replyPlain = await subtle.decrypt(
       { name: 'AES-GCM', iv: fromBase64(replyPkt.iv), additionalData: replyAad, tagLength: 128 },
       clientAesKey,
@@ -100,7 +106,9 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
     assert.equal(afterDisconnect.status, 'disconnected');
 
     const iv2 = webcrypto.getRandomValues(new Uint8Array(12));
-    const aad2 = new TextEncoder().encode(`${hs.tunnel.tunnelId}:c2s:2:ship_2809`);
+    const packetNonce2 = 'nonce-test-seq-2-abcdef0123456789';
+    const sentAtMs2 = Date.now();
+    const aad2 = new TextEncoder().encode(`${hs.tunnel.tunnelId}:c2s:2:chan_gpt_oss:${packetNonce2}:${sentAtMs2}`);
     const cipher2 = await subtle.encrypt({ name: 'AES-GCM', iv: iv2, additionalData: aad2, tagLength: 128 }, clientAesKey, plaintext);
     await assert.rejects(
       () =>
@@ -110,7 +118,9 @@ describe('VPN End-to-End Cryptographic Gateway', () => {
           seq: 2,
           iv: toBase64(iv2),
           ciphertext: toBase64(new Uint8Array(cipher2)),
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
+          packetNonce: packetNonce2,
+          sentAtMs: sentAtMs2,
         }),
       (err: unknown) => err instanceof VpnPolicyError && err.code === 'VPN_TUNNEL_OFFLINE' && err.statusCode === 403
     );
@@ -153,7 +163,9 @@ it('rejects oversized handshake keys, malformed tunnelId format, and non-safe-in
         seq: Number.MAX_SAFE_INTEGER + 1,
         iv: toBase64(new Uint8Array(12)),
         ciphertext: toBase64(new Uint8Array(32)),
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
+        packetNonce: 'nonce-test-oversize-seq-123456',
+        sentAtMs: Date.now(),
       }),
     (err: unknown) => err instanceof VpnPolicyError && err.code === 'VPN_REPLAY_REJECTED'
   );

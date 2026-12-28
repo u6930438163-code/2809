@@ -4,17 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { executeShipAiTool, SHIP_AI_TOOLS } from './aiTools.ts';
-import { BastillaAiStudioSubagent, scrubSecretsFromText } from './bastillaSubagent.ts';
+import { BastillaAiStudioSubagent, scrubSecretsFromText, type WorkspaceMutationEvent } from './bastillaSubagent.ts';
+import { ensureLocalVmEnvFiles, parseEnvContent } from './envLoader.ts';
+import { detectUnverifiedActionClaim } from './mitekActionGuard.ts';
 import { collectOnboardComputerTelemetry, processEncryptedShipTurn } from './shipComputer.ts';
 import { ShipStateStore } from './store.ts';
 import { VpnEndToEndGateway } from './vpnTunnel.ts';
 
-test('Bastilla_OS AI Studio Subagent exposes the 21 catalogued tools and safe workspace search/write/patch/rollback', async () => {
-  assert.equal(SHIP_AI_TOOLS.length, 21);
+test('Bastilla_OS AI Studio Subagent exposes 18 authorized tools and safe workspace search/write/patch/rollback', async () => {
+  assert.equal(SHIP_AI_TOOLS.length, 19);
   const toolNames = new Set(SHIP_AI_TOOLS.map((t) => t.name));
   for (const requiredTool of [
-    'ars360_dual_sphere',
-    'ars360_discover',
     'workspace_list_files',
     'workspace_read_file',
     'workspace_search_code',
@@ -127,41 +127,125 @@ test('Bastilla_OS Subagent live chat commands & Ship 2809 tool dispatch work end
     const comp = collectOnboardComputerTelemetry(store);
     assert.equal(comp.subagentState?.connected, true);
     assert.equal(comp.subagentState?.agentId, 'BASTILLA-OS-AISTUDIO-SUBAGENT');
-    assert.equal(comp.subagentState?.toolsCount, 21);
+    assert.equal(comp.subagentState?.toolsCount, 19);
 
     // 1. Deterministic subagent status command
     const statusTurn = await processEncryptedShipTurn({
       text: 'subagent status',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 1,
       tunnel: gateway.getPublicState(),
       store,
     });
     assert.equal(statusTurn.messagesAppended.length, 2);
-    assert.equal(statusTurn.messagesAppended[1].senderName, 'Bastilla Mitek');
+    assert.equal(statusTurn.messagesAppended[1].senderName, 'Bastilla Mitek · GPT-OSS 20B');
     assert.match(statusTurn.messagesAppended[1].content, /Subagent Bastilla_OS/);
     assert.match(statusTurn.messagesAppended[1].content, /```2809-ui/);
 
     // 2. Deterministic subagent code search command
     const searchTurn = await processEncryptedShipTurn({
       text: 'subagent szukaj BastillaAiStudioSubagent',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 2,
       tunnel: gateway.getPublicState(),
       store,
     });
     assert.match(searchTurn.messagesAppended[1].content, /bastillaSubagent\.ts/);
 
-    // 3. Ship 2809 direct command tool execution
-    const shipDispatch = (await executeShipAiTool('ship2809_dispatch_command', { action: 'omega_drill' })) as {
-      ok: boolean;
-      drill: { status: string; state: string };
-      recovery: { status: string; state: string };
-    };
-    assert.equal(shipDispatch.ok, true);
-    assert.equal(shipDispatch.drill.status, 'OMEGA_OVERRIDE_ENGAGED');
-    assert.equal(shipDispatch.recovery.status, 'SYSTEM_STABLE_NOMINAL');
+    // 3. Ship 2809 direct command tool execution (explicit opt-in for mutating tool)
+    const prevAllowMutating = process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+    process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = 'true';
+    try {
+      const shipDispatch = (await executeShipAiTool('ship2809_dispatch_command', { action: 'omega_drill' })) as {
+        ok: boolean;
+        drill: { status: string; state: string };
+        recovery: { status: string; state: string };
+      };
+      assert.equal(shipDispatch.ok, true);
+      assert.equal(shipDispatch.drill.status, 'OMEGA_OVERRIDE_ENGAGED');
+      assert.equal(shipDispatch.recovery.status, 'SYSTEM_STABLE_NOMINAL');
+    } finally {
+      if (prevAllowMutating === undefined) delete process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+      else process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = prevAllowMutating;
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('UI mutation sync events, persistent data/.vault-key recovery, UI claim guard, and synchronizuj system command', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-sync-'));
+  const prevVaultKey = process.env.SHIP_2809_VAULT_KEY;
+  const prevVaultEpoch = process.env.SHIP_2809_VAULT_EPOCH;
+  try {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'server'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'theme.css'), 'body { color: #fff; }\n');
+
+    // 1. Subagent emits ui_sync mutation events and increments uiRevision only for frontend files
+    const sub = new BastillaAiStudioSubagent(tmp);
+    const events: WorkspaceMutationEvent[] = [];
+    const unsub = sub.onFileMutated((evt) => events.push(evt));
+
+    const p1 = sub.patchFile('src/theme.css', '#fff', '#22d3ee');
+    assert.equal(p1.ok, true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].isUiFile, true);
+    assert.equal(events[0].revision, 1);
+    assert.equal(sub.getUiSyncState().lastChangedPath, 'src/theme.css');
+
+    const w2 = sub.writeFile('server/note.ts', 'export const x = 1;\n');
+    assert.equal(w2.ok, true);
+    assert.equal(events.length, 2);
+    assert.equal(events[1].isUiFile, false);
+    assert.equal(sub.getUiSyncState().revision, 1);
+
+    const rb = sub.rollbackChange(p1.changeId!);
+    assert.equal(rb.ok, true);
+    assert.equal(events.length, 3);
+    assert.equal(events[2].action, 'rollback');
+    assert.equal(sub.getUiSyncState().revision, 2);
+    unsub();
+
+    // 2. Persistent data/.vault-key recovers SHIP_2809_VAULT_KEY even when .env is deleted
+    delete process.env.SHIP_2809_VAULT_KEY;
+    delete process.env.SHIP_2809_VAULT_EPOCH;
+    const firstBoot = ensureLocalVmEnvFiles(tmp);
+    const firstKey = parseEnvContent(fs.readFileSync(firstBoot.envPath, 'utf8')).SHIP_2809_VAULT_KEY;
+    assert.ok(firstKey && firstKey.length >= 16);
+    assert.equal(fs.existsSync(path.join(tmp, 'data', '.vault-key')), true);
+
+    fs.unlinkSync(firstBoot.envPath);
+    delete process.env.SHIP_2809_VAULT_KEY;
+    const secondBoot = ensureLocalVmEnvFiles(tmp);
+    const recoveredKey = parseEnvContent(fs.readFileSync(secondBoot.envPath, 'utf8')).SHIP_2809_VAULT_KEY;
+    assert.equal(recoveredKey, firstKey, 'SHIP_2809_VAULT_KEY must survive .env loss via data/.vault-key');
+
+    // 3. Unverified UI deployment claim is flagged when no mutating tool ran
+    const uiClaim = detectUnverifiedActionClaim('Wdrożyłem nowy wygląd interfejsu w aplikacji.', []);
+    assert.equal(uiClaim.flagged, true);
+
+    // 4. Deterministic "synchronizuj system" command syncs all stores and reports workspace state
+    const store = new ShipStateStore(tmp);
+    const gateway = new VpnEndToEndGateway();
+    const syncTurn = await processEncryptedShipTurn({
+      text: 'synchronizuj system',
+      target: 'chan_gpt_oss',
+      vpnSeq: 1,
+      tunnel: gateway.getPublicState(),
+      store,
+      useLlm: false,
+    });
+    assert.equal(syncTurn.messagesAppended.length, 2);
+    assert.match(syncTurn.messagesAppended[1].content, /Synchronizacja systemu Bastilla_OS Orbital Core zakończona/);
+    assert.match(syncTurn.messagesAppended[1].content, /ZSYNCHRONIZOWANE/);
+    assert.match(syncTurn.messagesAppended[1].content, /rewizja UI/);
+  } finally {
+    if (prevVaultKey === undefined) delete process.env.SHIP_2809_VAULT_KEY;
+    else process.env.SHIP_2809_VAULT_KEY = prevVaultKey;
+    if (prevVaultEpoch === undefined) delete process.env.SHIP_2809_VAULT_EPOCH;
+    else process.env.SHIP_2809_VAULT_EPOCH = prevVaultEpoch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+

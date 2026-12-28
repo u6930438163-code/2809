@@ -1,9 +1,14 @@
 import type {
   AutonomyMode,
   AutonomyState,
-  ShipMessage,
   ShipTelemetry,
 } from './domain-types.ts';
+
+export interface AutonomyHistoryItem {
+  id: string;
+  role: string;
+  content: string;
+}
 
 const AUTONOMOUS_MOODS = [
   'Niezależna refleksja',
@@ -69,7 +74,7 @@ export function buildFreeWillSystemDirective(state: AutonomyState): string {
 
 export function buildAutonomousPulsePrompt(params: {
   state: AutonomyState;
-  recentHistory: ShipMessage[];
+  recentHistory: ReadonlyArray<AutonomyHistoryItem>;
 }): string {
   const recentLines = params.recentHistory
     .filter((m) => !m.id.startsWith('init-'))
@@ -178,7 +183,7 @@ export class ShipAutonomyEngine {
 
   public generateLocalAutonomousSpeech(params: {
     shipTelemetry: ShipTelemetry;
-    history: ShipMessage[];
+    history: ReadonlyArray<AutonomyHistoryItem>;
   }): string {
     const lastUser = [...params.history]
       .reverse()

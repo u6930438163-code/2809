@@ -43,13 +43,14 @@ function makeFakeTunnel(): VpnTunnelPublicState {
   };
 }
 
-test('Debian12OsEngine boots Debian 12.10 (Bookworm) 2809-OS with Autopilot enabled and 10 active systemd units', () => {
+test('Debian12OsEngine boots Debian 13.0 (Trixie) 2809-OS with Autopilot enabled and 11 active systemd units', () => {
   const osEngine = new Debian12OsEngine();
   const s = osEngine.getState();
 
-  assert.equal(s.codename, 'bookworm');
-  assert.equal(s.releaseVersion, '12.10');
-  assert.ok(s.kernelVersion.includes('6.1.129-ship2809'));
+  assert.equal(s.codename, 'trixie');
+  assert.equal(s.releaseVersion, '13.0');
+  assert.ok(s.kernelVersion.includes('6.12.22-ship2809'));
+  assert.ok(s.initSystem.includes('systemd 257'));
   assert.equal(s.aiIntegrationLevel, 'NATIVE_KERNEL_AND_SYSTEMD');
   assert.equal(s.securityStack.apparmorMode, 'enforce');
   assert.equal(s.securityStack.kernelHardeningScorePct, 100);
@@ -79,12 +80,20 @@ test('Debian 12 AI Autopilot auto-heals stopped critical systemd services and lo
   assert.ok(healed.autonomousLog[0]?.decision.includes('vllm-h200-inference.service'));
 });
 
-test('Debian 12 /root shell executes inspection commands and blocks host secret leaks / destructive wipes', () => {
+test('Debian 13 /root shell executes inspection commands and blocks host secret leaks / destructive wipes', () => {
   const osEngine = new Debian12OsEngine();
 
   const uname = osEngine.runShellCommand('uname -a');
-  assert.ok(uname.lastShellOutput.includes('Debian 12.10-2809'));
+  assert.ok(uname.lastShellOutput.includes('Debian 13.0-2809'));
   assert.equal(uname.lastRootReport?.exitCode, 0);
+
+  const hc = osEngine.runShellCommand('hostnamectl');
+  assert.ok(hc.lastShellOutput.includes('Trixie'));
+  assert.ok(hc.lastShellOutput.includes('systemd 257'));
+
+  const dpkg = osEngine.runShellCommand('dpkg -l');
+  assert.ok(dpkg.lastShellOutput.includes('base-files'));
+  assert.equal(dpkg.lastRootReport?.exitCode, 0);
 
   const nvidia = osEngine.runShellCommand('nvidia-smi');
   assert.ok(nvidia.lastShellOutput.includes('HBM3e') || nvidia.lastShellOutput.includes('NVIDIA-SMI'));
@@ -157,16 +166,16 @@ test('Debian 12 autopilot controls, APT upgrade, and telemetry attachment work c
   osEngine.stopBackgroundAutopilot();
 
   const comp = collectOnboardComputerTelemetry();
-  assert.equal(comp.vmHypervisor?.debianOs?.releaseVersion, '12.10');
-  assert.equal(comp.vmHypervisor?.debianOs?.codename, 'bookworm');
+  assert.equal(comp.vmHypervisor?.debianOs?.releaseVersion, '13.0');
+  assert.equal(comp.vmHypervisor?.debianOs?.codename, 'trixie');
 });
 
-test('Deterministic chat commands debian 12, autopilot cykl, and /root emit 2809-ui cards and Action Reports', async () => {
+test('Deterministic chat commands debian 13, autopilot cykl, and /root emit 2809-ui cards and Action Reports', async () => {
   const { store, cleanup } = makeTempStore();
   try {
     const res = await processEncryptedShipTurn({
-      text: 'debian 12',
-      target: 'ship_2809',
+      text: 'debian 13',
+      target: 'chan_gpt_oss',
       vpnSeq: 60,
       tunnel: makeFakeTunnel(),
       store,
@@ -175,13 +184,13 @@ test('Deterministic chat commands debian 12, autopilot cykl, and /root emit 2809
     assert.equal(res.messagesAppended.length, 2);
     const reply = res.messagesAppended[1];
     assert.ok(reply.content.includes('```2809-ui'));
-    assert.ok(reply.content.includes('Debian 12.10 (Bookworm)'));
+    assert.ok(reply.content.includes('Debian 13 (Trixie)'));
     assert.equal(res.computerTelemetry.vmHypervisor?.debianOs?.autopilot.enabled, true);
 
     const beforeCycles = shipDebianOs.getState().autopilot.cyclesCompleted;
     const cycleRes = await processEncryptedShipTurn({
       text: 'autopilot cykl',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 61,
       tunnel: makeFakeTunnel(),
       store,
@@ -191,7 +200,7 @@ test('Deterministic chat commands debian 12, autopilot cykl, and /root emit 2809
 
     const rootChatRes = await processEncryptedShipTurn({
       text: '/root skanuj orbite i tarcze --radius 220',
-      target: 'onboard_computer',
+      target: 'chan_gpt_oss',
       vpnSeq: 62,
       tunnel: makeFakeTunnel(),
       store,

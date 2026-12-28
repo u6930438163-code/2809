@@ -39,8 +39,9 @@ try{
           if(name!=='ars360_relation'||args.a!==350||args.b!==10)return {ok:false,error:'Only the smoke-test mathematical operation is permitted'};
           const r=await client.callTool(name,args);if(r.isError!==false)return {ok:false};const value=JSON.parse(r.content[0].text);if(value.angularDistanceDeg===20)actualCalls++;return value;
         }});
-        const expected=mode==='gemini'?'gemini':'vllm';const verified=output.provider===expected&&actualCalls===1&&(mode!=='fallback'||Boolean(output.fallbackReason));
-        results[mode]={verified,actualProvider:output.provider,actualModel:output.modelId,toolCalls:actualCalls,fallbackReason:output.fallbackReason??null,...(mode==='fallback'?{fault:'locally removed Gemini credential for this test; real vLLM inference required'}:{})};if(!verified)failures++;
+        const typedOutput = output as typeof output & { provider?: string; fallbackReason?: string | null };
+        const expected=mode==='gemini'?'gemini':'vllm';const verified=typedOutput.provider===expected&&actualCalls===1&&(mode!=='fallback'||Boolean(typedOutput.fallbackReason));
+        results[mode]={verified,actualProvider:typedOutput.provider??null,actualModel:typedOutput.modelId,toolCalls:actualCalls,fallbackReason:typedOutput.fallbackReason??null,...(mode==='fallback'?{fault:'locally removed Gemini credential for this test; real vLLM inference required'}:{})};if(!verified)failures++;
       }catch{results[mode]={verified:false,reason:'Actual model call failed or did not complete'};failures++;}
       finally{for(const [k,v] of Object.entries(old))if(v===undefined)delete process.env[k];else process.env[k]=v;}
     }
