@@ -10,6 +10,7 @@ import type {
   DebianJournalEntry,
   DebianOsState,
   DebianServiceUnit,
+  RootCommandReport,
   VllmEngineTelemetry,
 } from './types.ts';
 import { shipVmEncryption } from './vmEncryptionEngine.ts';
@@ -652,6 +653,94 @@ export class Debian13OsEngine {
     this.lastShellCommand = report.command;
     this.lastShellOutput = report.stdout;
     this.updatedAt = report.executedAt;
+    return this.getState();
+  }
+
+  public recordAiReport(report: RootCommandReport): DebianOsState {
+    this.rootConsole.recordExternalReport(report);
+    this.lastShellCommand = report.command;
+    this.lastShellOutput = report.stdout;
+    this.updatedAt = report.executedAt;
+    this.pushJournal(
+      'bastilla-core',
+      report.exitCode === 0 ? 'INFO' : 'WARN',
+      `[GPT-OSS 20B /root] ${report.command.slice(0, 90)} -> ${report.summary}`
+    );
+    return this.getState();
+  }
+
+  public configureOllamaService(params: {
+    modelTag: string;
+    hfWeightsRepo: string;
+    endpoint?: string;
+    quantization?: string;
+  }): DebianOsState {
+    const nowIso = new Date().toISOString();
+    const safeModel = params.modelTag.trim().slice(0, 120) || 'gpt-oss:20b';
+    const safeRepo = params.hfWeightsRepo.trim().slice(0, 160) || 'huihui-ai/Huihui-gpt-oss-20b-abliterated';
+    const safeEndpoint = params.endpoint?.trim() || '127.0.0.1:8100';
+    const safeQuant = params.quantization?.trim().toUpperCase() || 'FP8';
+    const description = `Ollama Runtime Statku 2809 (${safeModel} · ${safeRepo} [${safeQuant}] @ http://${safeEndpoint}/v1)`;
+    const existing = this.services.find((s) => s.unit === 'ollama-ship2809.service');
+    if (existing) {
+      existing.description = description;
+      existing.status = 'active';
+      existing.restartsCount += 1;
+      existing.lastChangedAt = nowIso;
+    } else {
+      this.services.push({
+        unit: 'ollama-ship2809.service',
+        description,
+        subsystem: 'gpu-ai',
+        critical: false,
+        status: 'active',
+        pid: 2912,
+        memoryMb: 288,
+        cpuPct: 1.6,
+        restartsCount: 0,
+        lastChangedAt: nowIso,
+      });
+      this.installedPackagesCount += 1;
+    }
+    this.updatedAt = nowIso;
+    this.pushJournal(
+      'ollama-ship2809',
+      'INFO',
+      `Zainstalowano/skonfigurowano usługę ollama-ship2809.service (Debian 13 VM): model=${safeModel}, wagi=${safeRepo}, endpoint=http://${safeEndpoint}/v1.`
+    );
+    return this.getState();
+  }
+
+  public enableBinaryHyperspaceService(sector = 'BH-2810-Q12'): DebianOsState {
+    const nowIso = new Date().toISOString();
+    const description = `Binary Hyperspace Q12 Lattice Router (${sector} · Gray-code XOR parity R=0)`;
+    const existing = this.services.find((s) => s.unit === 'binary-hyperspace.service');
+    if (existing) {
+      existing.description = description;
+      existing.status = 'active';
+      existing.restartsCount += 1;
+      existing.lastChangedAt = nowIso;
+    } else {
+      this.services.push({
+        unit: 'binary-hyperspace.service',
+        description,
+        subsystem: 'ai-core',
+        critical: true,
+        status: 'active',
+        pid: 2810,
+        memoryMb: 192,
+        cpuPct: 1.1,
+        restartsCount: 0,
+        lastChangedAt: nowIso,
+      });
+      this.installedPackagesCount += 1;
+    }
+    this.updatedAt = nowIso;
+    this.pushJournal(
+      'binary-hyperspace',
+      'NOTICE',
+      `Przeniesiono demony systemd do Binarnej Hiperprzestrzeni (${sector}): binary-hyperspace.service ACTIVE (PID 2810).`
+    );
     return this.getState();
   }
 

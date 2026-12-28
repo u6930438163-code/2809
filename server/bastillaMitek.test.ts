@@ -211,32 +211,39 @@ describe('Bastilla Mitek integration suite', () => {
     engine.close();
   });
 
-  it('keeps SHIP_AI_TOOLS at 21 and dispatches mitek_diagnostics & mitek_github_check', async () => {
-    assert.equal(SHIP_AI_TOOLS.length, 21);
-    const diagRes = (await executeShipAiTool('ship2809_dispatch_command', {
-      action: 'mitek_diagnostics',
-    })) as { ok: boolean; diagnostics: { softwareOnly: boolean; aiRemoved: boolean; activeLlmModel: string } };
-    assert.equal(diagRes.ok, true);
-    assert.equal(diagRes.diagnostics.softwareOnly, true);
-    assert.equal(diagRes.diagnostics.aiRemoved, false);
-    assert.equal(diagRes.diagnostics.activeLlmModel, 'openai/gpt-oss-20b (GPT-OSS 20B · vLLM Statku 2809)');
+  it('keeps SHIP_AI_TOOLS at 19 and dispatches mitek_diagnostics & mitek_github_check', async () => {
+    assert.equal(SHIP_AI_TOOLS.length, 19);
+    const prevAllow = process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+    process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = 'true';
+    try {
+      const diagRes = (await executeShipAiTool('ship2809_dispatch_command', {
+        action: 'mitek_diagnostics',
+      })) as { ok: boolean; diagnostics: { softwareOnly: boolean; aiRemoved: boolean; activeLlmModel: string } };
+      assert.equal(diagRes.ok, true);
+      assert.equal(diagRes.diagnostics.softwareOnly, true);
+      assert.equal(diagRes.diagnostics.aiRemoved, false);
+      assert.equal(diagRes.diagnostics.activeLlmModel, 'openai/gpt-oss-20b (GPT-OSS 20B · vLLM Statku 2809)');
 
-    const ghRes = (await executeShipAiTool('ship2809_dispatch_command', {
-      action: 'mitek_github_check',
-    })) as { ok: boolean; status: string };
-    assert.ok(
-      [
-        'BLOCKED_NO_GIT_REPO',
-        'BLOCKED_NO_TOKEN',
-        'API_SYNC_IN_SYNC',
-        'API_SYNC_DIFF_DETECTED',
-        'SYNCED',
-        'AHEAD_LOCAL',
-        'BEHIND_REMOTE',
-        'CONFLICT_DIVERGED',
-        'ERROR',
-      ].includes(ghRes.status)
-    );
+      const ghRes = (await executeShipAiTool('ship2809_dispatch_command', {
+        action: 'mitek_github_check',
+      })) as { ok: boolean; status: string };
+      assert.ok(
+        [
+          'BLOCKED_NO_GIT_REPO',
+          'BLOCKED_NO_TOKEN',
+          'API_SYNC_IN_SYNC',
+          'API_SYNC_DIFF_DETECTED',
+          'SYNCED',
+          'AHEAD_LOCAL',
+          'BEHIND_REMOTE',
+          'CONFLICT_DIVERGED',
+          'ERROR',
+        ].includes(ghRes.status)
+      );
+    } finally {
+      if (prevAllow === undefined) delete process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS;
+      else process.env.SHIP_ALLOW_MUTATING_CHAT_TOOLS = prevAllow;
+    }
   });
 
   it('handles memory save/list, natural auto-task, llmResponder routing, and offline fallback via processChatMessage', async () => {
@@ -331,15 +338,15 @@ describe('Bastilla Mitek integration suite', () => {
     engine.close();
   });
 
-  it('drops old channels from store and preserves Bastilla Mitek senderName in deterministic mode', async () => {
+  it('migrates legacy channel messages to chan_gpt_oss in store and enforces STRICT_VLLM_ONLY senderName', async () => {
     const storeRoot = path.join(tmpDir, 'ship-turn-no-ai');
     const store = new ShipStateStore(storeRoot);
     const gateway = new VpnEndToEndGateway();
 
-    // Seed legacy channel message and verify reload strips it while keeping Bastilla Mitek senderName
+    // Seed legacy channel message and verify reload migrates it to chan_gpt_oss
     store.appendMessage({
       id: 'legacy-aethelgard-1',
-      target: 'chan_aethelgard',
+      target: 'chan_aethelgard' as unknown as 'chan_gpt_oss',
       role: 'ship',
       senderName: 'Aethelgard',
       content: 'Old channel message',
@@ -350,14 +357,15 @@ describe('Bastilla Mitek integration suite', () => {
     });
     const reloaded = new ShipStateStore(storeRoot);
     assert.equal(
-      reloaded.getState().messages.some((m) => m.target === 'chan_aethelgard'),
+      reloaded.getState().messages.some((m) => (m.target as string) === 'chan_aethelgard'),
       false
     );
-    assert.ok(reloaded.getState().messages.every((m) => m.role === 'user' || m.senderName === 'Bastilla Mitek'));
+    assert.ok(reloaded.getState().messages.every((m) => m.target === 'chan_gpt_oss'));
+    assert.ok(reloaded.getState().messages.every((m) => m.role === 'user' || m.senderName === 'GPT-OSS 20B (vLLM ONLY)'));
 
     const turn = await processEncryptedShipTurn({
       text: 'cześć, opowiedz mi bajkę',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 1,
       tunnel: gateway.getPublicState(),
       store: reloaded,
@@ -366,14 +374,14 @@ describe('Bastilla Mitek integration suite', () => {
 
     assert.equal(turn.messagesAppended.length, 2);
     const reply = turn.messagesAppended[1];
-    assert.equal(reply.senderName, 'Bastilla Mitek');
-    assert.equal(reply.engine, 'Bastilla Mitek · deterministic');
+    assert.equal(reply.senderName, 'GPT-OSS 20B Abliterated (vLLM ONLY)');
+    assert.equal(reply.engine, 'chan_gpt_oss · STRICT_VLLM_ONLY (FAIL-CLOSED)');
     assert.match(reply.content, /Bastilla Mitek/);
     assert.match(reply.content, /bez AI\/LLM/i);
 
     const idTurn = await processEncryptedShipTurn({
       text: 'Witaj kim jesteś?',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 2,
       tunnel: gateway.getPublicState(),
       store: reloaded,

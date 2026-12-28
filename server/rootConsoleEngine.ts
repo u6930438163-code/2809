@@ -372,6 +372,15 @@ export class RootConsoleEngine {
     return this.history.map((r) => this.cloneReport(r));
   }
 
+  public recordExternalReport(report: RootCommandReport): void {
+    const cloned = this.cloneReport(report);
+    this.lastReport = cloned;
+    this.history.unshift(this.cloneReport(cloned));
+    if (this.history.length > 30) {
+      this.history.length = 30;
+    }
+  }
+
   private cloneReport(r: RootCommandReport): RootCommandReport {
     return {
       ...r,

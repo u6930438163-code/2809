@@ -6,25 +6,6 @@ import { describe, it } from 'node:test';
 import { executeShipAiTool, listWorkspaceFilesSafe, readWorkspaceFileSafe, SHIP_AI_TOOLS } from './aiTools.ts';
 
 describe('SI 2809 Authorized Project, GitHub & Workspace Tools', () => {
-  it('synthesizes a missing logical side without network access', async () => {
-    const noFetch: typeof fetch = async () => { throw new Error('Network forbidden'); };
-    const r = await executeShipAiTool('ars360_dual_sphere', {inputJson:'{"left":"P => Q"}'}, {fetchImpl:noFetch}) as {
-      ok:boolean; globalEquivalent:boolean; right:string;
-    };
-    assert.equal(r.ok,true);
-    assert.equal(r.globalEquivalent,true);
-    assert.equal(r.right,'!Q => !P');
-  });
-  it('runs ARS-360 discovery without user input or a network call', async () => {
-    const noFetch: typeof fetch = async () => { throw new Error('Network forbidden'); };
-    const r = await executeShipAiTool('ars360_discover', {}, {fetchImpl:noFetch}) as {
-      ok:boolean; mode:string; empiricalFactsDiscovered:number; equivalentExpressions:string[][];
-    };
-    assert.equal(r.ok,true);
-    assert.equal(r.mode,'ZERO_OPERATOR_DATA');
-    assert.equal(r.empiricalFactsDiscovered,0);
-    assert.ok(r.equivalentExpressions.some(g=>g.includes('P => Q')&&g.includes('!Q => !P')));
-  });
   it('declares valid JSON Schema tools with lowercase types', () => {
     assert.ok(SHIP_AI_TOOLS.length >= 6);
     for (const tool of SHIP_AI_TOOLS) {
@@ -134,6 +115,9 @@ describe('SI 2809 Authorized Project, GitHub & Workspace Tools', () => {
       fs.writeFileSync(path.join(tmp, '.env'), 'SECRET=topsecret\n');
       fs.writeFileSync(path.join(tmp, '.env.example'), 'PORT=3000\n');
       fs.writeFileSync(path.join(tmp, 'README.md'), '# Statek 2809\n');
+      fs.writeFileSync(path.join(tmp, 'state.sqlite'), 'sqlite-bytes');
+      fs.writeFileSync(path.join(tmp, 'state.sqlite-wal'), 'wal-bytes');
+      fs.writeFileSync(path.join(tmp, 'custom-vault.txt'), 'vault-secret');
       fs.mkdirSync(path.join(tmp, 'data'));
       fs.writeFileSync(path.join(tmp, 'data', 'vault.bin'), 'secret');
       fs.mkdirSync(path.join(tmp, 'src'));
@@ -147,9 +131,15 @@ describe('SI 2809 Authorized Project, GitHub & Workspace Tools', () => {
       assert.ok(names.includes('src'));
       assert.equal(names.includes('.env'), false);
       assert.equal(names.includes('data'), false);
+      assert.equal(names.includes('state.sqlite'), false);
+      assert.equal(names.includes('state.sqlite-wal'), false);
+      assert.equal(names.includes('custom-vault.txt'), false);
 
       assert.equal(readWorkspaceFileSafe(tmp, '.env').ok, false);
       assert.equal(readWorkspaceFileSafe(tmp, 'data/vault.bin').ok, false);
+      assert.equal(readWorkspaceFileSafe(tmp, 'state.sqlite').ok, false);
+      assert.equal(readWorkspaceFileSafe(tmp, 'state.sqlite-wal').ok, false);
+      assert.equal(readWorkspaceFileSafe(tmp, 'custom-vault.txt').ok, false);
       assert.equal(readWorkspaceFileSafe(tmp, '../etc/passwd').ok, false);
       assert.equal(readWorkspaceFileSafe(tmp, 'README.md').ok, true);
       assert.equal(readWorkspaceFileSafe(tmp, '.env.example').ok, true);

@@ -299,7 +299,7 @@ test('GPT-OSS 20B subagent chat commands work end-to-end over VPN and public ste
     // 1. Subagent status command
     const statusTurn = await processEncryptedShipTurn({
       text: 'gpt-oss subagent',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 1,
       tunnel: gateway.getPublicState(),
       store,
@@ -311,7 +311,7 @@ test('GPT-OSS 20B subagent chat commands work end-to-end over VPN and public ste
     // 2. Dispatch mission command from chat
     const dispatchTurn = await processEncryptedShipTurn({
       text: 'gpt-oss misja: [ro] Sprawdź strukturę repozytorium testowego',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 2,
       tunnel: gateway.getPublicState(),
       store,
@@ -327,7 +327,7 @@ test('GPT-OSS 20B subagent chat commands work end-to-end over VPN and public ste
     // 3. List & inspect mission commands
     const listTurn = await processEncryptedShipTurn({
       text: 'gpt-oss misje',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 3,
       tunnel: gateway.getPublicState(),
       store,
@@ -336,7 +336,7 @@ test('GPT-OSS 20B subagent chat commands work end-to-end over VPN and public ste
 
     const inspectTurn = await processEncryptedShipTurn({
       text: `gpt-oss wynik ${createdMissionId}`,
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 4,
       tunnel: gateway.getPublicState(),
       store,

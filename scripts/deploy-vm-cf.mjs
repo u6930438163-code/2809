@@ -62,7 +62,7 @@ async function main() {
   } else {
     console.log('[Ship 2809 · CF VM Deploy] WDROŻENIE LOKALNE NA VM ZAKOŃCZONE SUKCESEM.');
     console.log('[Ship 2809 · CF VM Deploy] ZABLOKOWANE ZDALNE AKCJE W CHMURZE:');
-    console.log('  - Zdalny deploy KV/D1/Worker (account 8b4fc8cc0b4ff64c37b130683d86face): brak CLOUDFLARE_API_TOKEN.');
+    console.log(`  - Zdalny deploy KV/D1/Worker (${process.env.CLOUDFLARE_ACCOUNT_ID ? 'konto skonfigurowane' : 'brak CLOUDFLARE_ACCOUNT_ID'}): brak CLOUDFLARE_API_TOKEN.`);
     console.log('  - Zakup usług płatnych (R2 Storage / Workers Paid $5/mo dla Queues i Workflows): wymaga akceptacji billingu w dash.cloudflare.com.');
   }
 }

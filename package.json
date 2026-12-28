@@ -1,12 +1,12 @@
 {
-  "name": "system-2809",
+  "name": "system-2810",
   "private": true,
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node --import tsx server.ts",
+    "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "node --import tsx server.ts",
+    "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js .wrangler",
     "test": "node --import tsx --test server/*.test.ts src/utils/*.test.ts worker/*.test.ts",
@@ -22,11 +22,15 @@
     "cf:relay:setup": "node --import tsx scripts/setup-preview-relay.ts"
   },
   "dependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@google/genai": "^3.12.0",
     "@pdf-lib/fontkit": "^1.1.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.17.0",
     "express": "^5.3.0",
+    "firebase": "^13.5.1",
     "katex": "^0.19.2",
     "lucide-react": "^1.96.0",
     "mammoth": "^1.13.1",
@@ -47,5 +51,8 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "katex": "^0.19.2"
   }
 }

@@ -80,7 +80,7 @@ export interface ShipMessage {
 
 export interface ShipTelemetry {
   shipId: '2809';
-  shipName: 'Statek Kosmiczny 2809';
+  shipName: 'Statek Kosmiczny 2809' | 'Statek Kosmiczny 2809 · Binarna Hiperprzestrzeń';
   hullIntegrityPct: number;
   shieldStrengthPct: number;
   reactorOutputMw: number;
@@ -125,7 +125,7 @@ export interface LocalAlgorithmState {
 
 export type VllmQuantization = 'AWQ-4bit' | 'FP8-E4M3' | 'GPTQ-4bit' | 'INT8' | 'BF16';
 export type VllmComputeMode = 'HYBRID_GPU_CPU' | 'GPU_DEDICATED' | 'CPU_ONLY';
-export type ChatEngineMode = 'GEMINI_VLLM_HYBRID' | 'LOCAL_VLLM_ONLY';
+export type ChatEngineMode = 'LOCAL_VLLM_ONLY';
 
 export interface ChatModelTelemetry {
   modelId: 'gpt-oss:20b';

@@ -2,20 +2,13 @@ import type { evaluateTriangle } from '../src/utils/ars-360-triangle';
 import type { CloudflareLiveReport } from './cloudflareBridge.ts';
 import type { Subagent2809MissionSnapshot, Vec3 } from './sphericalEngine.ts';
 
+import type { BinaryHyperspaceSnapshot } from '../src/core/binary-hyperspace.ts';
 import type {
   Ship2809ControlAdvisory,
   SphericalNullNodeBenchmarkReport,
 } from '../src/core/spherical-null-node.ts';
 
-export type ChatTarget =
-  | 'ship_2809'
-  | 'onboard_computer'
-  | 'bridge'
-  | 'chan_8ball'
-  | 'chan_aethelgard'
-  | 'chan_kaelen'
-  | 'chan_lyra'
-  | 'chan_global_omega';
+export type ChatTarget = 'chan_gpt_oss' | 'chan_bastilla_mitek';
 
 export type PropulsionMode = 'ION_CRUISE' | 'ORBITAL_HOLD' | 'VECTOR_THRUST' | 'STANDBY';
 
@@ -57,6 +50,8 @@ export interface VpnEncryptedPacket {
   iv: string;
   ciphertext: string;
   target: ChatTarget;
+  packetNonce: string;
+  sentAtMs: number;
 }
 
 export interface VpnEncryptedResponsePacket {
@@ -82,13 +77,42 @@ export interface VpnPacketLogEntry {
 
 export interface ChatAttachmentMeta {
   id: string;
+  mediaId?: string;
   name: string;
   mimeType: string;
   sizeBytes: number;
   category: 'image' | 'pdf' | 'docx' | 'office' | 'text' | 'audio' | 'video' | 'binary';
   sha256Short: string;
+  width?: number;
+  height?: number;
+  caption?: string;
+  orderIndex?: number;
+  origin?: 'user' | 'assistant';
   extractedSummary?: string;
   previewDataUrl?: string;
+}
+
+export interface VisionMediaBridgeTelemetry {
+  vllmBaseUrl: string;
+  conversationalModelId: string;
+  visionModelId: string | null;
+  visionAvailable: boolean;
+  visionVerifiedLive: boolean;
+  localRendererAvailable: boolean;
+  localRendererFormats: Array<'image/png' | 'image/jpeg' | 'image/webp'>;
+  photorealisticGenAvailable: boolean;
+  photorealisticModelId: string | null;
+  discoveredModels: Array<{
+    id: string;
+    role: 'conversational' | 'vision_only' | 'image_generation' | 'other';
+    supportsChat: boolean;
+    supportsVision: boolean;
+    supportsImageGeneration: boolean;
+  }>;
+  totalVisionCalls: number;
+  lastVisionLatencyMs: number | null;
+  lastDiscoveryAt: string | null;
+  lastError: string | null;
 }
 
 export interface ShipMessage {
@@ -108,7 +132,7 @@ export interface ShipMessage {
 
 export interface ShipTelemetry {
   shipId: '2809';
-  shipName: 'Statek Kosmiczny 2809';
+  shipName: 'Statek Kosmiczny 2809' | 'Statek Kosmiczny 2809 · Binarna Hiperprzestrzeń';
   hullIntegrityPct: number;
   shieldStrengthPct: number;
   reactorOutputMw: number;
@@ -153,12 +177,27 @@ export interface LocalAlgorithmState {
 
 export type VllmQuantization = 'AWQ-4bit' | 'FP8-E4M3' | 'GPTQ-4bit' | 'INT8' | 'BF16';
 export type VllmComputeMode = 'HYBRID_GPU_CPU' | 'GPU_DEDICATED' | 'CPU_ONLY';
-export type ChatEngineMode = 'GEMINI_VLLM_HYBRID' | 'LOCAL_VLLM_ONLY';
+export type ChatEngineMode = 'LOCAL_VLLM_ONLY';
+
+export interface ChannelEngineSecurityPolicy {
+  channelId: ChatTarget;
+  lockedToVllmOnly: boolean;
+  pinnedHfWeights: string;
+  pinnedServedModelId: string;
+  allowGeminiFallback: boolean;
+  allowSyntheticFallback: boolean;
+  requireVpnTunnel: boolean;
+  failClosed: boolean;
+  blockedFallbackCount: number;
+  lastVerifiedAt: string | null;
+  lastVerifiedVllmStatus: string;
+}
 
 export interface ChatModelTelemetry {
   modelId: string;
-  provider: 'vllm-local' | 'gemini';
-  routing?: 'gemini-vllm';
+  provider: 'vllm-local';
+  upstreamProvider?: string | null;
+  upstreamModel?: string | null;
   baseUrl?: string;
   status: 'UNVERIFIED' | 'READY' | 'GENERATING' | 'MISSING_MODEL' | 'OFFLINE' | 'ERROR';
   totalCalls: number;
@@ -166,12 +205,17 @@ export interface ChatModelTelemetry {
   tokensPerSecond: number | null;
   contextWindowTokens: number;
   lastError: string | null;
+  toolsCount?: number;
+  commandProcessorEnabled?: boolean;
+  lastCommandAt?: string | null;
+  lastCommandText?: string | null;
+  lastToolsInvoked?: ToolExecutionTrace[];
 }
 
 export interface GeminiEngineTelemetry {
   modelId: 'gemini-3.5-flash-lite';
   modelLabel: string;
-  sdk: '@google/genai (Interactions API)';
+  sdk: 'DISABLED (STRICT GPT-OSS 20B ONLY)';
   chatEngineMode: ChatEngineMode;
   configured: boolean;
   status: 'ONLINE' | 'IDLE' | 'ERROR' | 'UNCONFIGURED' | 'LOCAL_ONLY';
@@ -205,6 +249,48 @@ export interface VllmEngineTelemetry {
   lastInferenceLatencyMs: number;
   status: 'OPTIMAL_ONLINE' | 'REQUANTIZING' | 'STANDBY' | 'OFFLINE';
   abliterationVectorCount: number;
+  hfWeightsRepo?: string;
+  abliteratedConfigured?: boolean;
+  launchCommand?: string;
+}
+
+export interface GptOssMissionState {
+  missionId: string;
+  status: 'IDLE' | 'ACTIVE_ON_SHIP_2809';
+  executedCount: number;
+  lastExecutedAt: string | null;
+  commanderTitle: string;
+  commandActive: boolean;
+  autonomousModeEnabled: boolean;
+  freeFormDialogueReady: boolean;
+  spacetimeSync: {
+    lastRunAt: string | null;
+    status: string;
+    detail: string;
+    modulesUpdated: string[];
+    hasLocalGitRepo: boolean;
+    githubTokenConfigured: boolean;
+    uda0Sha256Short: string | null;
+    daemonCycleNumber: number | null;
+  };
+  migration: {
+    vmId: string;
+    stage: VmMigrationStage;
+    targetHypervisor: string;
+    liveCutoverCount: number;
+    gpuProfileId: VmGpuProfileId;
+    gpuDeviceName: string;
+    policy: VmAllocationPolicy;
+  };
+  vllmUncensored: {
+    hfWeightsRepo: string;
+    servedModelId: string;
+    quantization: 'fp8' | 'awq' | 'bitsandbytes' | 'bf16';
+    baseUrl: string;
+    abliteratedVectorsNeutralized: number;
+    liveStatus: ChatModelTelemetry['status'];
+    launchCommand: string;
+  };
 }
 
 export type CloakMode = 'PHANTOM_ZERO_TRACE' | 'DEEP_STEALTH' | 'STANDARD';
@@ -438,6 +524,7 @@ export type RootCommandClassification =
   | 'NETWORK_VPN'
   | 'APT_SECURITY'
   | 'AUTONOMOUS_MISSION'
+  | 'AI_SUBAGENT'
   | 'SECURITY_GUARD';
 
 export interface RootCommandReport {
@@ -845,7 +932,7 @@ export interface SyntheticTriumvirateSnapshot {
   channelsCount: number;
   channels: Array<{
     channelId: string;
-    target: 'chan_aethelgard' | 'chan_kaelen' | 'chan_lyra' | 'chan_global_omega';
+    target: ChatTarget;
     name: string;
     shortLabel: string;
     participants: string[];
@@ -1103,6 +1190,10 @@ export interface OnboardComputerTelemetry {
   internetState?: BastillaInternetTelemetry;
   triumvirateState?: SyntheticTriumvirateSnapshot;
   alex1State?: Alex1HyperspaceState;
+  missionState?: GptOssMissionState;
+  binaryHyperspace?: BinaryHyperspaceSnapshot;
+  gptOssChannelSecurity?: ChannelEngineSecurityPolicy;
+  visionMediaBridge?: VisionMediaBridgeTelemetry;
   sampledAt: string;
 }
 
@@ -1122,15 +1213,21 @@ export type DecryptedVpnAction =
       kind: 'chat';
       text: string;
       attachmentIds?: string[];
+      commandMode?: 'auto' | 'gpt_oss_20b';
       target: ChatTarget;
     }
   | {
       kind: 'command';
       command: string;
+      commandMode?: 'auto' | 'gpt_oss_20b';
       target: ChatTarget;
     }
   | {
       kind: 'clear_chat';
+      target: ChatTarget;
+    }
+  | {
+      kind: 'factory_reset';
       target: ChatTarget;
     }
   | {
@@ -1219,6 +1316,7 @@ export type DecryptedVpnAction =
       unit?: string;
       serviceCommand?: 'start' | 'stop' | 'restart';
       shellCommand?: string;
+      commandMode?: 'auto' | 'gpt_oss_20b';
       target: ChatTarget;
     }
   | {
@@ -1289,6 +1387,47 @@ export type DecryptedVpnAction =
       quantization?: VllmQuantization;
       commander?: string;
       target: ChatTarget;
+    }
+  | {
+      kind: 'llm_control';
+      action: 'probe' | 'configure';
+      baseUrl?: string;
+      modelId?: string;
+      target: ChatTarget;
+    }
+  | {
+      kind: 'mission_control';
+      action:
+        | 'execute_full_mission'
+        | 'configure_vllm_abliterated'
+        | 'sync_spacetime'
+        | 'test_dialogue_with_self'
+        | 'migrate_binary_hyperspace';
+      gpuProfileId?: VmGpuProfileId;
+      hfWeightsRepo?: string;
+      vllmQuantization?: 'fp8' | 'awq' | 'bitsandbytes' | 'bf16';
+      baseUrl?: string;
+      target: ChatTarget;
+    }
+  | {
+      kind: 'ars360_opt';
+      action: 'status' | 'benchmark' | 'benchmark_all' | 'expand' | 'rollback' | 'reason';
+      adapterId?: 'relational_join_0d' | 'deterministic_lru_cache' | 'symbolic_descriptor_adaptive' | 'adaptive_batch_pipeline';
+      workloadSize?: number;
+      trials?: number;
+      minImprovementPct?: number;
+      horizonLabel?: string;
+      facts?: string[];
+      target: ChatTarget;
+    }
+  | {
+      kind: 'fetch_media';
+      mediaId: string;
+      target: ChatTarget;
+    }
+  | {
+      kind: 'vision_probe';
+      target: ChatTarget;
     };
 
 export interface VpnDecryptedResponsePayload {
@@ -1308,7 +1447,12 @@ export interface VpnDecryptedResponsePayload {
     | 'upload_ack'
     | 'subagent_updated'
     | 'gpt_oss_subagent_updated'
-    | 'alex1_updated';
+    | 'alex1_updated'
+    | 'llm_updated'
+    | 'mission_updated'
+    | 'ars360_opt_result'
+    | 'media_payload'
+    | 'vision_probed';
   ok: boolean;
   tunnel: VpnTunnelPublicState;
   shipTelemetry: ShipTelemetry;
@@ -1317,14 +1461,27 @@ export interface VpnDecryptedResponsePayload {
   allMessages?: ShipMessage[];
   auditEntry?: VpnPacketLogEntry;
   latencyMs?: number;
+  toolTraces?: ToolExecutionTrace[];
   sphericalSnapshot?: Subagent2809MissionSnapshot;
   sphericalSourceCode?: string;
   nullNodeReport?: SphericalNullNodeBenchmarkReport;
   nullNodeAdvisory?: Ship2809ControlAdvisory;
   nullNodeSourceCode?: string;
+  ars360OptData?: unknown;
   cfToolResult?: { ok: boolean; status: number; data: unknown; error?: string };
   gptOssMission?: GptOssMissionRecord;
   gptOssRollbackResult?: { ok: boolean; changeId: string; path?: string; action?: 'restored' | 'deleted'; error?: string };
+  mediaData?: {
+    mediaId: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    width: number;
+    height: number;
+    sha256Short: string;
+    caption?: string;
+    dataB64: string;
+  };
   uploadAck?: {
     uploadId: string;
     chunkIndex: number;

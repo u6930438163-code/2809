@@ -3,7 +3,7 @@ import type { Express, Request, Response, NextFunction } from 'express';
 import { SlidingWindowRateLimiter } from './security.ts';
 import { McpToolRegistry } from './mcpTools.ts';
 import { registerLocalMcpRegistry } from './mcpClient.ts';
-import { getProviderStatus, probeGemini } from './providerRouter.ts';
+import { getProviderStatus } from './providerRouter.ts';
 import { mitekLlmService } from './mitekLlm.ts';
 
 const PROTOCOLS=['2025-11-25','2025-06-18','2025-03-26'];
@@ -60,7 +60,7 @@ export function mountMcpHost(app:Express,registry:McpToolRegistry,getRelayStatus
   const restRequests=new Map<string,{fingerprint:string;at:number;result:Promise<{ok:boolean;result?:unknown;error?:string}>}>();
   const sessions=new Map<string,Session>();const limiter=new SlidingWindowRateLimiter({windowMs:60_000,maxRequests:120,maxKeys:1000});let concurrent=0;
   let lastProbe=0;let probe:Promise<unknown>|null=null;
-  async function refresh(){if(probe)return probe;if(Date.now()-lastProbe<15_000)return;lastProbe=Date.now();probe=Promise.allSettled([probeGemini(),process.env.VLLM_ENABLED==='false'?Promise.resolve():mitekLlmService.checkAvailability(),registry.probeSandbox()]).finally(()=>{probe=null;});return probe;}
+  async function refresh(){if(probe)return probe;if(Date.now()-lastProbe<15_000)return;lastProbe=Date.now();probe=Promise.allSettled([process.env.VLLM_ENABLED==='false'?Promise.resolve():mitekLlmService.checkAvailability(),registry.probeSandbox()]).finally(()=>{probe=null;});return probe;}
   function gate(req:Request,res:Response,next:NextFunction){
     res.setHeader('Cache-Control','no-store');
     if(!mcpTransportEnabled()){res.status(503).json({error:'MCP disabled'});return;}

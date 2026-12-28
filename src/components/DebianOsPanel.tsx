@@ -4,6 +4,7 @@ import {
   formatTime,
   type Alex1ControlPayload,
   type Alex1HyperspaceState,
+  type CommandExecutionMode,
   type DebianAutopilotPolicies,
   type DebianOsState,
   type RootCommandReport,
@@ -25,6 +26,7 @@ export interface DebianControlPayload {
   unit?: string;
   serviceCommand?: 'start' | 'stop' | 'restart';
   shellCommand?: string;
+  commandMode?: CommandExecutionMode;
 }
 
 interface DebianOsPanelProps {
@@ -42,7 +44,9 @@ const SHELL_PRESETS = [
   '/root skanuj orbite i tarcze',
   'ls -la /root',
   'cat /root/README_2809.md',
+  'hostnamectl',
   'uname -a',
+  'dpkg -l',
   'systemctl status',
   'nvidia-smi',
   'free -h',
@@ -69,17 +73,26 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
   onAlex1Control,
 }) => {
   const [feedback, setFeedback] = useState('');
+  const [errorFeedback, setErrorFeedback] = useState('');
   const [commandInput, setCommandInput] = useState('');
+  const [aiMode, setAiMode] = useState(false);
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
   const [inspectedReportId, setInspectedReportId] = useState<string | null>(null);
 
   const trigger = async (payload: DebianControlPayload, msg: string) => {
     setFeedback('');
-    await onDebianControl(payload);
-    if (payload.action === 'run_shell') {
-      setInspectedReportId(null);
+    setErrorFeedback('');
+    try {
+      await onDebianControl(payload);
+      if (payload.action === 'run_shell') {
+        setInspectedReportId(null);
+      }
+      setFeedback(msg);
+    } catch (err) {
+      setErrorFeedback(
+        err instanceof Error ? err.message : 'Błąd wykonania polecenia w konsoli /root.'
+      );
     }
-    setFeedback(msg);
   };
 
   const runTypedCommand = async (raw: string) => {
@@ -88,7 +101,14 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
     setCommandInput('');
     setHistoryCursor(-1);
     setInspectedReportId(null);
-    await trigger({ action: 'run_shell', shellCommand: cmd }, `Przetworzono w /root: ${cmd}`);
+    await trigger(
+      {
+        action: 'run_shell',
+        shellCommand: cmd,
+        ...(aiMode ? { commandMode: 'gpt_oss_20b' } : {}),
+      },
+      aiMode ? `Przetworzono przez GPT-OSS 20B w /root: ${cmd}` : `Przetworzono w /root: ${cmd}`
+    );
   };
 
   const handleConsoleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -502,8 +522,21 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 root@{debianOs?.hostname || 'alex1-debian13'}:{debianOs?.cwd || '/root'}#
               </span>
             </div>
-            <div className="flex items-center gap-2 font-mono text-[10px]">
-              <span className="text-emerald-400">VPN E2E · /root Sandbox · Bastilla_OS</span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+              <button
+                type="button"
+                aria-pressed={aiMode}
+                disabled={!isConnected || busy}
+                onClick={() => setAiMode((v) => !v)}
+                className={`px-2 py-0.5 border cursor-pointer disabled:opacity-40 transition-colors ${
+                  aiMode
+                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                    : 'border-slate-700 bg-[#0b1018] text-slate-300 hover:border-cyan-600'
+                }`}
+              >
+                {aiMode ? 'Tryb GPT-OSS 20B: AKTYWNY' : 'Tryb GPT-OSS 20B'}
+              </button>
+              <span className="text-emerald-400">VPN E2E · /root Sandbox</span>
               <button
                 type="button"
                 disabled={!isConnected || busy}
@@ -514,6 +547,15 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               </button>
             </div>
           </div>
+
+          {errorFeedback && (
+            <div
+              role="alert"
+              className="border border-rose-800/80 bg-rose-950/35 px-3 py-2 text-xs font-mono text-rose-200 break-words"
+            >
+              {errorFeedback}
+            </div>
+          )}
 
           {/* Interactive Command Form */}
           <form
@@ -537,7 +579,11 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
                 onChange={(e) => setCommandInput(e.target.value)}
                 onKeyDown={handleConsoleKeyDown}
                 disabled={!isConnected || busy}
-                placeholder="Wpisz dowolne polecenie /root (np. /root audyt orbity, ls -la /root, mkdir -p /root/test)"
+                placeholder={
+                  aiMode
+                    ? 'Zadanie / polecenie dla GPT-OSS 20B (36 narzędzi AI Studio)…'
+                    : 'Polecenie /root lub /ai <zadanie dla GPT-OSS 20B>…'
+                }
                 className="w-full bg-transparent font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none disabled:opacity-50"
                 autoComplete="off"
                 spellCheck={false}
@@ -548,7 +594,7 @@ export const DebianOsPanel: React.FC<DebianOsPanelProps> = ({
               disabled={!isConnected || busy || !commandInput.trim()}
               className="px-3.5 py-1.5 bg-cyan-500 text-slate-950 font-mono text-xs font-semibold hover:bg-cyan-400 disabled:opacity-40 cursor-pointer shrink-0"
             >
-              Wykonaj
+              {aiMode ? 'Wykonaj SI' : 'Wykonaj'}
             </button>
           </form>
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import mammoth from 'mammoth';
+import { sniffSafeImageFormat } from './mediaVault.ts';
 import type { ChatAttachmentMeta } from './types.ts';
 
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
@@ -340,8 +341,8 @@ export async function extractAttachmentText(
     const pagesHint = pageMatches && pageMatches.length > 0 ? ` · ~${pageMatches.length} str.` : '';
     const nativeNote =
       buffer.length <= MAX_GEMINI_INLINE_MEDIA_BYTES
-        ? 'przekazany natywnie do analizy Gemini'
-        : 'duży PDF (>18 MB) · zapisany w sejfie 2809';
+        ? 'zapisany w prywatnym sejfie 2810'
+        : 'duży PDF (>18 MB) · zapisany w sejfie 2810';
     return {
       summary: `Dokument PDF${pagesHint} (${nativeNote})`,
     };
@@ -351,8 +352,8 @@ export async function extractAttachmentText(
     return {
       summary:
         buffer.length <= MAX_GEMINI_INLINE_MEDIA_BYTES
-          ? `Obraz ${mimeType.replace('image/', '').toUpperCase()} · analiza wizyjna aktywna`
-          : `Duży obraz (${formatBytesCompact(buffer.length)}) · zapisany w sejfie 2809`,
+          ? `Obraz ${mimeType.replace('image/', '').toUpperCase()} · analiza REAL VISION aktywna`
+          : `Duży obraz (${formatBytesCompact(buffer.length)}) · zapisany w sejfie 2810`,
     };
   }
 
@@ -656,9 +657,24 @@ export class ShipAttachmentVault {
     try {
       const fullBuffer = Buffer.concat(ordered);
       const sha256Short = crypto.createHash('sha256').update(fullBuffer).digest('hex').slice(0, 12);
-      const category = classifyAttachmentCategory(entry.name, entry.mimeType);
-      const extracted = await extractAttachmentText(fullBuffer, entry.name, entry.mimeType, category);
+      let effectiveMime = entry.mimeType;
+      const category = classifyAttachmentCategory(entry.name, effectiveMime);
+      let imageWidth: number | undefined;
+      let imageHeight: number | undefined;
 
+      if (category === 'image') {
+        const sniffed = sniffSafeImageFormat(fullBuffer);
+        if (!sniffed) {
+          throw new Error(
+            `Odrzucono plik „${entry.name}”: nieprawidłowa sygnatura obrazu (dozwolone wyłącznie zweryfikowane PNG, JPEG lub WebP; HTML/SVG/skrypty są zablokowane).`
+          );
+        }
+        effectiveMime = sniffed.mimeType;
+        imageWidth = sniffed.width || undefined;
+        imageHeight = sniffed.height || undefined;
+      }
+
+      const extracted = await extractAttachmentText(fullBuffer, entry.name, effectiveMime, category);
       const storageName = `${crypto.randomUUID()}.bin`;
       const filePath = this.resolveSafePath(storageName);
       fs.writeFileSync(filePath, fullBuffer, { mode: 0o600 });
@@ -671,10 +687,13 @@ export class ShipAttachmentVault {
       const meta: ChatAttachmentMeta = {
         id: entry.uploadId,
         name: entry.name,
-        mimeType: entry.mimeType,
+        mimeType: effectiveMime,
         sizeBytes: fullBuffer.length,
         category,
         sha256Short,
+        ...(imageWidth ? { width: imageWidth } : {}),
+        ...(imageHeight ? { height: imageHeight } : {}),
+        origin: 'user',
         extractedSummary: extracted.summary,
         ...(entry.previewDataUrl ? { previewDataUrl: entry.previewDataUrl } : {}),
       };
@@ -734,7 +753,10 @@ export class ShipAttachmentVault {
         );
       }
       resolved.push({
-        meta: record.meta,
+        meta: {
+          ...record.meta,
+          orderIndex: resolved.length,
+        },
         buffer,
         extractedText: record.extractedText,
       });

@@ -243,7 +243,7 @@ test('Bastilla_OS MAX chat commands (bastilla max, baza zapisz/szukaj/status) & 
     // 1. bastilla max dashboard
     const maxTurn = await processEncryptedShipTurn({
       text: 'bastilla max',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 1,
       tunnel: gateway.getPublicState(),
       store,
@@ -254,7 +254,7 @@ test('Bastilla_OS MAX chat commands (bastilla max, baza zapisz/szukaj/status) & 
     // 2. baza zapisz & baza szukaj
     const saveTurn = await processEncryptedShipTurn({
       text: 'baza zapisz TestMAX = Reaktor 2809 pracuje na 640 MW',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 2,
       tunnel: gateway.getPublicState(),
       store,
@@ -263,7 +263,7 @@ test('Bastilla_OS MAX chat commands (bastilla max, baza zapisz/szukaj/status) & 
 
     const searchTurn = await processEncryptedShipTurn({
       text: 'baza szukaj TestMAX',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 3,
       tunnel: gateway.getPublicState(),
       store,

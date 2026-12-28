@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { redactConfiguredSecrets } from './security.ts';
 import type {
   BastillaSubagentCheckKind,
   BastillaSubagentCheckState,
@@ -26,6 +27,11 @@ const BLOCKED_WORKSPACE_DIRS = new Set([
 const SENSITIVE_READ_PATTERNS = [
   /^\.env(?!\.example$)/i,
   /^\.dev\.vars/i,
+  /^\.vault-key/i,
+  /vault/i,
+  /\.sqlite(?:-wal|-shm)?$/i,
+  /\.db(?:-wal|-shm)?$/i,
+  /^secrets?\./i,
   /\.pem$/i,
   /\.key$/i,
   /^id_rsa/i,
@@ -41,6 +47,7 @@ const BLOCKED_WRITE_FILES = new Set([
   '.env.production',
   '.env.development',
   '.dev.vars',
+  '.vault-key',
 ]);
 
 const ALLOWED_WRITE_EXTENSIONS = new Set([
@@ -78,23 +85,27 @@ interface StoredFileSnapshot {
   rolledBack: boolean;
 }
 
+export interface WorkspaceMutationEvent {
+  relPath: string;
+  absPath: string;
+  isUiFile: boolean;
+  changeId: string;
+  action: 'write' | 'patch' | 'rollback';
+  revision: number;
+  ts: string;
+}
+
+function isFrontendUiPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return (
+    norm === 'index.html' ||
+    norm.startsWith('src/') ||
+    norm.startsWith('public/')
+  );
+}
+
 export function scrubSecretsFromText(input: string): string {
-  let out = input;
-  const secretKeys = [
-    'GEMINI_API_KEY',
-    'GITHUB_TOKEN',
-    'CLOUDFLARE_API_TOKEN',
-    'CLOUDFLARE_BACKEND_TOKEN',
-    'CLOUDFLARE_MCP_TOKEN',
-    'OPENAI_API_KEY',
-  ];
-  for (const key of secretKeys) {
-    const val = (process.env[key] || '').trim();
-    if (val && val.length >= 8) {
-      out = out.split(val).join('[REDACTED]');
-    }
-  }
-  return out;
+  return redactConfiguredSecrets(input);
 }
 
 export function isBlockedProjectRelPath(relPath: string, forWrite = false): boolean {
@@ -276,7 +287,7 @@ export function searchWorkspaceCodeSafe(
         matches.push({
           file: relFile,
           line: idx + 1,
-          preview: lines[idx].trim().slice(0, 180),
+          preview: scrubSecretsFromText(lines[idx].trim().slice(0, 180)),
         });
         if (matches.length >= limit) {
           truncated = true;
@@ -460,6 +471,10 @@ export class BastillaAiStudioSubagent {
   ];
   private recentExecutions: BastillaSubagentExecutionEntry[] = [];
   private snapshots: StoredFileSnapshot[] = [];
+  private uiRevision = 0;
+  private lastUiChangedPath: string | null = null;
+  private lastUiChangedAt: string | null = null;
+  private mutationListeners = new Set<(evt: WorkspaceMutationEvent) => void>();
   private lastChecks: Record<'typecheck' | 'test' | 'build', BastillaSubagentCheckState> = {
     typecheck: { status: 'IDLE', durationMs: null, checkedAt: null, summary: 'Gotowy do weryfikacji TypeScript' },
     test: { status: 'IDLE', durationMs: null, checkedAt: null, summary: 'Gotowy do uruchomienia testów node:test' },
@@ -468,6 +483,52 @@ export class BastillaAiStudioSubagent {
 
   constructor(workspaceRoot = process.cwd()) {
     this.workspaceRoot = workspaceRoot;
+  }
+
+  public onFileMutated(listener: (evt: WorkspaceMutationEvent) => void): () => void {
+    this.mutationListeners.add(listener);
+    return () => {
+      this.mutationListeners.delete(listener);
+    };
+  }
+
+  public getUiSyncState(): { revision: number; lastChangedPath: string | null; lastChangedAt: string | null } {
+    return {
+      revision: this.uiRevision,
+      lastChangedPath: this.lastUiChangedPath,
+      lastChangedAt: this.lastUiChangedAt,
+    };
+  }
+
+  private emitFileMutated(params: {
+    relPath: string;
+    absPath: string;
+    changeId: string;
+    action: 'write' | 'patch' | 'rollback';
+  }): void {
+    const isUiFile = isFrontendUiPath(params.relPath);
+    const ts = new Date().toISOString();
+    if (isUiFile) {
+      this.uiRevision += 1;
+      this.lastUiChangedPath = params.relPath;
+      this.lastUiChangedAt = ts;
+    }
+    const evt: WorkspaceMutationEvent = {
+      relPath: params.relPath,
+      absPath: params.absPath,
+      isUiFile,
+      changeId: params.changeId,
+      action: params.action,
+      revision: this.uiRevision,
+      ts,
+    };
+    for (const listener of this.mutationListeners) {
+      try {
+        listener(evt);
+      } catch {
+        // never let a listener break file writes
+      }
+    }
   }
 
   public setToolsCount(count: number): void {
@@ -581,6 +642,13 @@ export class BastillaAiStudioSubagent {
         durationMs: Math.max(1, Date.now() - started),
         summary: `${existedBefore ? 'Zaktualizowano' : 'Utworzono'} plik ${resolved.relPath} (${byteLen} B, snapshot ${changeId}).`,
         changeId,
+      });
+
+      this.emitFileMutated({
+        relPath: resolved.relPath,
+        absPath: resolved.absPath,
+        changeId,
+        action: 'write',
       });
 
       return {
@@ -697,6 +765,13 @@ export class BastillaAiStudioSubagent {
         changeId,
       });
 
+      this.emitFileMutated({
+        relPath: resolved.relPath,
+        absPath: resolved.absPath,
+        changeId,
+        action: 'patch',
+      });
+
       return {
         ok: true,
         path: resolved.relPath,
@@ -752,6 +827,13 @@ export class BastillaAiStudioSubagent {
             ? `Przywrócono poprzednią wersję pliku ${snap.path} (cofnięto ${changeId}).`
             : `Usunięto nowo utworzony plik ${snap.path} (cofnięto ${changeId}).`,
         changeId,
+      });
+
+      this.emitFileMutated({
+        relPath: snap.path,
+        absPath: resolved.absPath,
+        changeId,
+        action: 'rollback',
       });
 
       return { ok: true, changeId, path: snap.path, action };

@@ -171,7 +171,7 @@ test('Deterministic chat commands debian 13, autopilot cykl, and /root emit 2809
   try {
     const res = await processEncryptedShipTurn({
       text: 'debian 13',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 60,
       tunnel: makeFakeTunnel(),
       store,
@@ -187,7 +187,7 @@ test('Deterministic chat commands debian 13, autopilot cykl, and /root emit 2809
     const beforeCycles = shipDebianOs.getState().autopilot.cyclesCompleted;
     const cycleRes = await processEncryptedShipTurn({
       text: 'autopilot cykl',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 61,
       tunnel: makeFakeTunnel(),
       store,
@@ -197,7 +197,7 @@ test('Deterministic chat commands debian 13, autopilot cykl, and /root emit 2809
 
     const rootChatRes = await processEncryptedShipTurn({
       text: '/root skanuj orbite i tarcze --radius 220',
-      target: 'onboard_computer',
+      target: 'chan_gpt_oss',
       vpnSeq: 62,
       tunnel: makeFakeTunnel(),
       store,

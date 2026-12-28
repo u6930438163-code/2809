@@ -6,8 +6,10 @@ loadDotEnvFile();
 const cf=process.env.CLOUDFLARE_API_TOKEN?.trim();
 if(!cf||process.env.RELAY_ENABLED!=='true'){console.error('Set CLOUDFLARE_API_TOKEN and RELAY_ENABLED=true in AI Studio Secrets. No changes.');process.exit(1);}
 ensureLocalVmEnvFiles();
+const acct=(process.env.CLOUDFLARE_ACCOUNT_ID||'').trim();
 const c=previewRelayCredentials();
-const base='https://api.cloudflare.com/client/v4/accounts/8b4fc8cc0b4ff64c37b130683d86face/workers/scripts/ship-2809-edge/secrets';
+if(!acct){console.error('Set CLOUDFLARE_ACCOUNT_ID in environment/Secrets. No changes.');process.exit(1);}
+const base=`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(acct)}/workers/scripts/ship-2809-edge/secrets`;
 if(!cf||!c){console.error('Missing CLOUDFLARE_API_TOKEN or strong MCP_AUTH_TOKEN / relay credentials. No changes.');process.exit(1);}
 if(!c.backend||c.backend.length<32||c.backend===c.client||c.backend===c.agent){console.error('Missing separate strong BACKEND_AUTH_TOKEN. No changes.');process.exit(1);}
 const headers={Authorization:`Bearer ${cf}`,'Content-Type':'application/json'};

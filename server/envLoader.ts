@@ -147,6 +147,14 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     preservedKeys.push('RELAY_AGENT_TOKEN');
   }
 
+  let vllmApiKey = pick('VLLM_API_KEY');
+  if (!vllmApiKey || vllmApiKey.length < 16) {
+    vllmApiKey = crypto.randomBytes(32).toString('base64url');
+    generatedKeys.push('VLLM_API_KEY');
+  } else {
+    preservedKeys.push('VLLM_API_KEY');
+  }
+
   let vaultKey = pick('SHIP_2809_VAULT_KEY') || persistentVault.key || '';
   if (vaultKey.length < 16) {
     vaultKey = crypto.randomBytes(48).toString('base64url');
@@ -159,8 +167,8 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
   const vaultEpoch = Number.isSafeInteger(rawEpoch) && rawEpoch >= 1 ? String(rawEpoch) : '1';
   writePersistentVaultKeyFile(workspaceRoot, vaultKey, vaultEpoch);
 
-  const rawAcct = pick('CLOUDFLARE_ACCOUNT_ID', '8b4fc8cc0b4ff64c37b130683d86face');
-  const normalizedAcct = rawAcct.match(/[a-f0-9]{32}/i)?.[0]?.toLowerCase() || '8b4fc8cc0b4ff64c37b130683d86face';
+  const rawAcct = pick('CLOUDFLARE_ACCOUNT_ID');
+  const normalizedAcct = rawAcct.match(/[a-f0-9]{32}/i)?.[0]?.toLowerCase() || '';
   const rawWorkerName = pick('CLOUDFLARE_WORKER_NAME', 'ship-2809-edge').replace(/^CLOUDFLARE_WORKER_NAME=/i, '').trim();
   const normalizedWorkerName =
     !rawWorkerName || rawWorkerName === 'aistudio-new-backend' || !/^[a-z0-9-]+$/i.test(rawWorkerName)
@@ -202,6 +210,7 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['GITHUB_BRANCH', pick('GITHUB_BRANCH', 'main')],
     ['VLLM_BASE_URL', normalizedVllmBaseUrl],
     ['VLLM_MODEL', pick('VLLM_MODEL', 'openai/gpt-oss-20b')],
+    ['VLLM_API_KEY', vllmApiKey],
     ['ALLOWED_ORIGINS', pick('ALLOWED_ORIGINS')],
   ];
 

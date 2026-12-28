@@ -524,11 +524,10 @@ function detectIntent(params: {
   const norm = normalizePolishText(params.rawText);
   const stems = new Set(params.tokens.map(stemPolishToken));
 
-  // 0a. Continuation, chat repair, and free conversation requests
+  // 0a. Continuation & chat repair requests (note: natural "porozmawiajmy swobodnie" goes to warm greeting_check)
   if (
     norm.includes('kontyn') ||
     (norm.includes('napraw') && (norm.includes('czat') || norm.includes('rozmow') || norm.includes('vllm'))) ||
-    (norm.includes('swobod') && (norm.includes('rozmow') || norm.includes('czat') || norm.includes('pogad'))) ||
     norm.includes('mow dalej') ||
     norm.includes('opowiedz wiecej') ||
     norm.includes('rozwin to') ||
@@ -539,6 +538,22 @@ function detectIntent(params: {
       intent: 'followup_dialogue',
       confidence: 0.96,
       topic: 'kontynuacja swobodnej rozmowy na vLLM',
+    };
+  }
+
+  // 0a-0. Explicit operator name recall ("jak mam na imię?", "jak się nazywam?", "pamiętasz moje imię?")
+  if (
+    norm.includes('jak mam na imie') ||
+    norm.includes('jak sie nazywam') ||
+    norm.includes('pamietasz moje imie') ||
+    norm.includes('moje imie') ||
+    norm === 'kim jestem' ||
+    norm === 'kim ja jestem'
+  ) {
+    return {
+      intent: 'recall_learned',
+      confidence: 0.96,
+      topic: 'imie_operatora',
     };
   }
 
@@ -698,10 +713,7 @@ function detectIntent(params: {
     norm.includes('za oknem') ||
     norm.includes('widac') ||
     norm.includes('widok') ||
-    norm.includes('kawe') ||
-    norm.includes('kawa') ||
-    norm.includes('kawy') ||
-    norm.includes('kawie') ||
+    /\bkaw(?:a|e|y|ie|ce|ke)\b/.test(norm) ||
     norm.includes('herbat') ||
     norm.includes('jedzen') ||
     norm.includes('obiad') ||
@@ -773,6 +785,9 @@ function detectIntent(params: {
     norm.includes('mozemy pogadac') ||
     norm.includes('mozemy porozmawiac') ||
     norm.includes('chcesz pogadac') ||
+    (norm.includes('swobod') && (norm.includes('rozmow') || norm.includes('czat') || norm.includes('pogad'))) ||
+    norm.includes('o czym mozemy pogadac') ||
+    norm.includes('o czym mozemy porozmawiac') ||
     norm.includes('co robisz') ||
     norm.includes('co porabiasz')
   ) {
@@ -947,6 +962,124 @@ function topVocabularyWords(vocabFreq: Record<string, number>, limit = 6): strin
 
 function getFactValue(facts: LearnedCommunicationFact[], key: string): string | null {
   return facts.find((f) => f.key === key)?.value ?? null;
+}
+
+export function tryEvaluateSafeMath(
+  rawText: string,
+  normText: string
+): { expression: string; value: number; formatted: string } | null {
+  const formatNum = (val: number): string => {
+    if (Number.isInteger(val)) return val.toLocaleString('pl-PL');
+    return Number(val.toFixed(6)).toLocaleString('pl-PL', { maximumFractionDigits: 6 });
+  };
+
+  // Square root phrases: "pierwiastek z 144", "pierwiastek kwadratowy z 2", "sqrt(81)"
+  const sqrtMatch =
+    normText.match(/pierwiastek(?:\s+kwadratowy)?\s+(?:z\s+)?(-?\d+(?:[.,]\d+)?)/i) ??
+    rawText.match(/sqrt\(\s*(-?\d+(?:[.,]\d+)?)\s*\)/i);
+  if (sqrtMatch) {
+    const n = Number(sqrtMatch[1].replace(',', '.'));
+    if (Number.isFinite(n) && n >= 0) {
+      const value = Math.sqrt(n);
+      return {
+        expression: `√${sqrtMatch[1].replace(',', '.')}`,
+        value,
+        formatted: formatNum(value),
+      };
+    }
+    return null;
+  }
+
+  // Strip Polish prefixes like "ile to", "ile wynosi", "policz", "oblicz", "wylicz"
+  const stripped = rawText
+    .replace(/^(?:ile\s+(?:to|jest|wynosi)|policz|oblicz|wylicz)\s+/i, '')
+    .replace(/[?=!]+$/g, '')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/,/g, '.')
+    .trim();
+
+  if (!/^[\d\s.+\-*/^()]+$/.test(stripped) || !/[+\-*/^]/.test(stripped)) {
+    return null;
+  }
+
+  // Tokenize & parse safely with recursive descent (+, -, *, /, ^, unary -, parentheses)
+  const tokens = stripped.match(/\d+(?:\.\d+)?|[+\-*/^()]/g);
+  if (!tokens || tokens.length === 0 || tokens.length > 64) return null;
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  const parseExpr = (): number => {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = consume();
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parsePower();
+    while (peek() === '*' || peek() === '/') {
+      const op = consume();
+      const right = parsePower();
+      if (op === '/') {
+        if (right === 0) return Number.NaN;
+        left /= right;
+      } else {
+        left *= right;
+      }
+    }
+    return left;
+  };
+
+  const parsePower = (): number => {
+    let base = parseUnary();
+    if (peek() === '^') {
+      consume();
+      const exp = parsePower();
+      if (Math.abs(exp) > 100) return Number.NaN;
+      base = Math.pow(base, exp);
+    }
+    return base;
+  };
+
+  const parseUnary = (): number => {
+    if (peek() === '-') {
+      consume();
+      return -parseUnary();
+    }
+    if (peek() === '+') {
+      consume();
+      return parseUnary();
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): number => {
+    const tok = peek();
+    if (!tok) return Number.NaN;
+    if (tok === '(') {
+      consume();
+      const val = parseExpr();
+      if (consume() !== ')') return Number.NaN;
+      return val;
+    }
+    const num = Number(consume());
+    return Number.isFinite(num) ? num : Number.NaN;
+  };
+
+  const value = parseExpr();
+  if (pos !== tokens.length || !Number.isFinite(value)) return null;
+
+  return {
+    expression: stripped,
+    value,
+    formatted: formatNum(value),
+  };
 }
 
 export function evaluateLocalCommunicationTurn(params: {
@@ -1124,11 +1257,13 @@ export function evaluateLocalCommunicationTurn(params: {
       shipReplyText = [
         `Zapamiętałem, ${operatorVocative}:`,
         ...summaryLines,
+        '',
         `Będę z tego korzystać w naszej dalszej rozmowie. W lokalnej pamięci mam teraz **${nextAlgorithmState.learnedFacts.length}** faktów i **${vocabCount}** słów (zero zewnętrznych API).`,
       ].join('\n');
       computerReplyText = [
         `Zindeksowałem nowe dane w lokalnym modelu rozmowy:`,
         ...summaryLines,
+        '',
         `Słownik: ${vocabCount} tokenów · bigramy: ${bigramCount} · tryb bez API.`,
       ].join('\n');
       break;
@@ -1360,6 +1495,18 @@ export function evaluateLocalCommunicationTurn(params: {
     }
 
     case 'recall_learned': {
+      if (classified.topic === 'imie_operatora') {
+        if (operatorName || callsign) {
+          const displayName = operatorName || callsign;
+          shipReplyText = `Oczywiście, że pamiętam — masz na imię **${displayName}**${callsign && operatorName ? ` (znak wywoławczy: **${callsign}**)` : ''}. O czym teraz porozmawiamy, ${operatorVocative}?`;
+          computerReplyText = `Odczyt z pamięci lokalnej: operator = ${displayName}.`;
+        } else {
+          shipReplyText = `Jeszcze nie zdradziłeś mi swojego imienia. Napisz np. „Mów mi Marek”, a zapamiętam je w naszej rozmowie.`;
+          computerReplyText = `Brak zapisanego imienia operatora w pamięci lokalnej.`;
+        }
+        break;
+      }
+
       const factLines = matchedFacts.map((f) => `- **${f.key.replace(/_/g, ' ')}**: ${f.value}`);
       const sampleSnippet =
         matchedSamples.length > 0
@@ -1435,7 +1582,17 @@ export function evaluateLocalCommunicationTurn(params: {
     case 'followup_dialogue': {
       const prevTopic = params.algorithmState.lastTopic || 'bieżącego wątku';
       const missionNote = missionGoal ? ` Pamiętam o celu: **${missionGoal}**.` : '';
-      shipReplyText = `Bastilla Mitek (tryb deterministyczny, bez AI/LLM): kontynuuję wątek (${prevTopic}).${missionNote} Podaj konkretne polecenie (np. \`bastilla mitek\`, \`uda-0\`, \`mitek github\`, \`help\`).`;
+      const shortAffirm = /^(tak|no tak|dokladnie|zgadza sie|dawaj|jasne|ok|okej|spoko|super|brzmi dobrze)\b/.test(norm);
+      const shortDeny = /^(nie|raczej nie|nie teraz|pomin|inny temat)\b/.test(norm);
+      const prevAssistant = lastAssistantMsg?.content || '';
+
+      if (shortAffirm && prevAssistant.includes('?')) {
+        shipReplyText = `Świetnie${addressComma} — idziemy dalej w temacie (**${prevTopic}**).${missionNote} Napisz krótko, od którego szczegółu zaczynamy, albo wpisz konkretne polecenie (np. \`bastilla mitek\`, \`internet <fraza>\`, \`przetestuj ze sobą\`).`;
+      } else if (shortDeny) {
+        shipReplyText = `W porządku${addressComma}, zmieniamy kierunek. O czym chcesz teraz porozmawiać albo co mam sprawdzić na Statku 2809?`;
+      } else {
+        shipReplyText = `Bastilla Mitek (tryb deterministyczny, bez AI/LLM): kontynuuję wątek (${prevTopic}).${missionNote} Możesz dopytać o szczegóły, przejść na dowolny temat albo wydać polecenie (np. \`bastilla mitek\`, \`uda-0\`, \`internet <fraza>\`, \`przetestuj ze sobą\`, \`help\`).`;
+      }
       computerReplyText = `Wątek (**${prevTopic}**) zapisany lokalnie (${msgCount} próbek, słownik ${vocabCount} słów).`;
       break;
     }
@@ -1472,6 +1629,52 @@ export function evaluateLocalCommunicationTurn(params: {
 
     case 'adaptive_dialogue':
     default: {
+      // Real-time clock, world timezones, date & safe local arithmetic
+      if (classified.topic === 'czas i obliczenia lokalne 2809') {
+        const mathResult = tryEvaluateSafeMath(cleanText, norm);
+        if (mathResult) {
+          shipReplyText = `Wynik obliczenia${addressComma}: **${mathResult.expression} = ${mathResult.formatted}**.`;
+          computerReplyText = `Obliczenie lokalne: ${mathResult.expression} = ${mathResult.formatted} (0 zewnętrznych API).`;
+          break;
+        }
+
+        const tzInfo = resolveRequestedTimezone(norm) ?? {
+          zone: 'Europe/Warsaw',
+          labelPl: 'Warszawa (Polska)',
+          locativePl: 'Warszawie (Polska)',
+        };
+        const nowDate = new Date();
+        const timeStr = new Intl.DateTimeFormat('pl-PL', {
+          timeZone: tzInfo.zone,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }).format(nowDate);
+        const dateStr = new Intl.DateTimeFormat('pl-PL', {
+          timeZone: tzInfo.zone,
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        }).format(nowDate);
+        const utcStr = new Intl.DateTimeFormat('pl-PL', {
+          timeZone: 'UTC',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }).format(nowDate);
+
+        const asksOnlyDate =
+          (norm.includes('data') || norm.includes('dzien') || norm.includes('jaki dzis') || norm.includes('jaki dzisiaj')) &&
+          !norm.includes('godzin');
+
+        shipReplyText = asksOnlyDate
+          ? `Dziś w ${tzInfo.locativePl} jest **${dateStr}** (godzina **${timeStr}**, czas UTC: \`${utcStr}\`).`
+          : `W ${tzInfo.locativePl} jest teraz **${timeStr}** (${dateStr} · czas UTC: \`${utcStr}\`). Chcesz sprawdzić inną strefę czasową${addressComma}?`;
+        computerReplyText = `Zegar pokładowy (${tzInfo.zone}): ${timeStr}, ${dateStr} (UTC ${utcStr}).`;
+        break;
+      }
+
       const recentAssistantTexts = params.history
         .filter((m) => m.role === 'ship' || m.role === 'computer')
         .slice(-8)

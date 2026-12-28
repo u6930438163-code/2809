@@ -166,7 +166,9 @@ export class ShipAgentCoordinatorDO {
     return Response.json({ ok: false, error: 'Nieznana ścieżka Durable Object.' }, { status: 404 });
   }
 
-  public async alarm(): Promise<void> { await this.previewRelay.alarm(); }
+  public async alarm(): Promise<void> {
+    await this.previewRelay.alarm();
+  }
 
   public async webSocketMessage(ws: CfWebSocket, message: string | ArrayBuffer): Promise<void> {
     const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);

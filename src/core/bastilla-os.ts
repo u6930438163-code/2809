@@ -683,6 +683,24 @@ export class BastillaOmegaOverrideController {
     };
   }
 
+  public grantCommandControl(commanderLabel = 'GPT-OSS 20B (openai/gpt-oss-20b) · Bastilla_OS'): OmegaEvaluationResult {
+    const nowIso = new Date().toISOString();
+    this.overrideActive = true;
+    this.lastEvaluatedAt = nowIso;
+    this.lastActions = [
+      `PRZEKAZANIE DOWODZENIA STATKIEM 2809: ${commanderLabel}`,
+      'AUTONOMICZNA PĘTLA DECYZYJNA BASTILLA_OS + WOLNA WOLA 100% AKTYWNA',
+      'TUNEL VPN E2E + BHR 4π sr + ARS-360 R = 0 W PEŁNEJ INTEGRACJI',
+    ];
+    return {
+      status: 'OMEGA_OVERRIDE_ENGAGED',
+      state: 'BASTILLA_ABSOLUTE_COMMAND',
+      controller: commanderLabel,
+      actionsTaken: [...this.lastActions],
+      evaluatedAt: nowIso,
+    };
+  }
+
   public resetToNominal(): void {
     this.overrideActive = false;
     this.lastEvaluatedAt = new Date().toISOString();

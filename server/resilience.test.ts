@@ -25,6 +25,11 @@ test('ClientVpnTunnel transparently re-establishes VPN E2E after VPN_TUNNEL_OFFL
     if (url === '/api/vpn/handshake') {
       handshakeCount += 1;
       const hs = await gateway.performHandshake(String(body.clientPublicKeyB64 || ''));
+      const encryptedBootstrap = await gateway.encryptReply(hs.tunnel.tunnelId, 'chan_gpt_oss', {
+        messages: [],
+        auditLog: [],
+        sessionToken: hs.sessionToken,
+      });
       return new Response(
         JSON.stringify({
           ok: true,
@@ -32,8 +37,7 @@ test('ClientVpnTunnel transparently re-establishes VPN E2E after VPN_TUNNEL_OFFL
           serverPublicKeyB64: hs.serverPublicKeyB64,
           shipTelemetry: {},
           computerTelemetry: {},
-          messages: [],
-          auditLog: [],
+          encryptedBootstrap,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -61,7 +65,7 @@ test('ClientVpnTunnel transparently re-establishes VPN E2E after VPN_TUNNEL_OFFL
         );
       }
       const dec = await gateway.decryptPacket(body as unknown as Parameters<VpnEndToEndGateway['decryptPacket']>[0]);
-      const reply = await gateway.encryptReply(dec.session.tunnelId, dec.session.tunnelId ? 'ship_2809' : 'ship_2809', {
+      const reply = await gateway.encryptReply(dec.session.tunnelId, 'chan_gpt_oss', {
         kind: 'pong',
         ok: true,
         tunnel: gateway.getPublicState(dec.session.tunnelId),
@@ -91,7 +95,7 @@ test('ClientVpnTunnel transparently re-establishes VPN E2E after VPN_TUNNEL_OFFL
 
     // First packet hits simulated VPN_TUNNEL_OFFLINE -> auto-reconnects once & succeeds!
     const handshakesBeforeSend = handshakeCount;
-    const res = await client.sendEncryptedAction('ship_2809', { kind: 'ping', target: 'ship_2809' });
+    const res = await client.sendEncryptedAction('chan_gpt_oss', { kind: 'ping', target: 'chan_gpt_oss' });
     assert.equal(res.ok, true);
     assert.equal(packetAttempts, 2);
     assert.equal(handshakeCount, handshakesBeforeSend + 1);
@@ -100,7 +104,7 @@ test('ClientVpnTunnel transparently re-establishes VPN E2E after VPN_TUNNEL_OFFL
     await client.disconnect();
     assert.equal(client.isManuallyDisconnected(), true);
     assert.equal(client.isConnected(), false);
-    await assert.rejects(() => client.sendEncryptedAction('ship_2809', { kind: 'ping', target: 'ship_2809' }));
+    await assert.rejects(() => client.sendEncryptedAction('chan_gpt_oss', { kind: 'ping', target: 'chan_gpt_oss' }));
     assert.equal(handshakeCount, handshakesBeforeSend + 1);
   } finally {
     globalThis.fetch = originalFetch;

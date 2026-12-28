@@ -22,7 +22,7 @@ import { VpnEndToEndGateway } from './vpnTunnel.ts';
 function makeBaseReq(text: string): MitekConversationRequest {
   return {
     text,
-    target: 'ship_2809',
+    target: 'chan_gpt_oss',
     history: [],
     diagnostics: {
       moduleName: 'Bastilla Mitek',
@@ -108,7 +108,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
       history: [
         {
           id: 'u1',
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
           role: 'user',
           senderName: 'Ty',
           content: 'Cześć Bastilla!',
@@ -119,7 +119,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
         },
         {
           id: 'a1',
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
           role: 'ship',
           senderName: 'Bastilla Mitek',
           content: 'Cześć! W czym mogę pomóc?',
@@ -225,16 +225,19 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
     assert.equal(attempts, 2);
     assert.equal(res.reply, 'OK po ponowieniu.');
 
+    let refusedAttempts = 0;
     await assert.rejects(
       () =>
         svc.generateReply({
           ...makeBaseReq('Hello'),
           transport: async () => {
+            refusedAttempts += 1;
             throw new Error('fetch failed ECONNREFUSED');
           },
         }),
       (err: unknown) => err instanceof MitekLlmError && err.statusCode === 503 && err.code === 'VLLM_OFFLINE'
     );
+    assert.equal(refusedAttempts, 1);
     assert.equal(svc.getChatModelTelemetry().status, 'OFFLINE');
 
     await assert.rejects(
@@ -255,11 +258,11 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
 
     const res = await svc.generateReply({
       ...makeBaseReq('Co słychać na statku?'),
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       history: [
         {
           id: 'other-chan-1',
-          target: 'chan_8ball',
+          target: 'ship_2809' as unknown as 'chan_gpt_oss',
           role: 'user',
           senderName: 'Ty',
           content: 'Sekret z kanału 8Ball',
@@ -270,7 +273,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
         },
         {
           id: 'same-chan-1',
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
           role: 'user',
           senderName: 'Ty',
           content: 'Wiadomość z głównego kanału',
@@ -415,7 +418,7 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
         const gateway = new VpnEndToEndGateway();
         const turn = await processEncryptedShipTurn({
           text: 'Cześć Bastilla, jak tam dzisiaj nasz napęd i o czym możemy porozmawiać?',
-          target: 'ship_2809',
+          target: 'chan_gpt_oss',
           vpnSeq: 1,
           tunnel: gateway.getPublicState(),
           store,
@@ -423,8 +426,148 @@ describe('MitekLlmService (openai/gpt-oss-20b via Ship 2809 vLLM)', () => {
         });
         assert.equal(receivedPayloads.length, 1);
         assert.equal(turn.messagesAppended.length, 2);
-        assert.equal(turn.messagesAppended[1].engine, 'Bastilla Mitek · openai/gpt-oss-20b');
+        assert.equal(turn.messagesAppended[1].engine, 'vLLM LIVE · openai/gpt-oss-20b (LOCKED)');
         assert.match(turn.messagesAppended[1].content, /ION_CRUISE/);
+      } finally {
+        await new Promise<void>((resolve) => mockLoopbackServer.close(() => resolve()));
+      }
+    } finally {
+      if (prevBase === undefined) delete process.env.VLLM_BASE_URL;
+      else process.env.VLLM_BASE_URL = prevBase;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('automatically retries without tools when vLLM rejects tool_choice with HTTP 400, recovers reasoning_content, and forwards operator name in multi-turn GPT-OSS 20B freeform chat', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mitek-vllm-freeform-'));
+    const prevBase = process.env.VLLM_BASE_URL;
+    try {
+      const seenRequests: VllmChatRequest[] = [];
+      let callIdx = 0;
+
+      const mockLoopbackServer = http.createServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/v1/models') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'openai/gpt-oss-20b' }] }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+          const chunks: Buffer[] = [];
+          req.on('data', (c) => chunks.push(Buffer.from(c)));
+          req.on('end', () => {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as VllmChatRequest;
+            seenRequests.push(parsed);
+            callIdx += 1;
+
+            // Simulate vLLM launched without --enable-auto-tool-choice rejecting tools on first attempt
+            if (Array.isArray(parsed.tools) && parsed.tools.length > 0 && callIdx === 1) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  error: {
+                    message: '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set',
+                  },
+                })
+              );
+              return;
+            }
+
+            // Simulate Harmony reasoning_content fallback on turn 2
+            const lastUser = [...parsed.messages].reverse().find((m) => m.role === 'user')?.content || '';
+            if (String(lastUser).includes('pogadajmy o gwiazdach')) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  model: 'openai/gpt-oss-20b',
+                  choices: [
+                    {
+                      index: 0,
+                      message: {
+                        role: 'assistant',
+                        content: '',
+                        reasoning_content:
+                          '<|channel|>analysis<|message|>planowanie odpowiedzi<|end|><|start|>assistant<|channel|>final<|message|>Z przyjemnością, Marku! Z naszej orbity najlepiej widać dziś Oriona i Plejady.',
+                      },
+                      finish_reason: 'stop',
+                    },
+                  ],
+                  usage: { prompt_tokens: 180, completion_tokens: 28, total_tokens: 208 },
+                })
+              );
+              return;
+            }
+
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                model: 'openai/gpt-oss-20b',
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: 'assistant',
+                      content: 'Cześć Marku! Kanał GPT-OSS 20B jest otwarty — rozmawiajmy swobodnie.',
+                    },
+                    finish_reason: 'stop',
+                  },
+                ],
+                usage: { prompt_tokens: 140, completion_tokens: 20, total_tokens: 160 },
+              })
+            );
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      });
+
+      await new Promise<void>((resolve) => mockLoopbackServer.listen(0, '127.0.0.1', () => resolve()));
+      const addr = mockLoopbackServer.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected ephemeral TCP port');
+      process.env.VLLM_BASE_URL = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        const store = new ShipStateStore(tmpRoot);
+        const gateway = new VpnEndToEndGateway();
+        const tunnel = gateway.getPublicState();
+
+        // Turn 1: Teach operator name + freeform chat (hits HTTP 400 with tools -> retries cleanly without tools)
+        const t1 = await processEncryptedShipTurn({
+          text: 'Nazywam się Marek, sprawdźmy swobodną rozmowę!',
+          target: 'chan_gpt_oss',
+          vpnSeq: 1,
+          tunnel,
+          store,
+          useLlm: true,
+        });
+        assert.equal(t1.messagesAppended.length, 2);
+        assert.equal(t1.messagesAppended[1].engine, 'vLLM LIVE · openai/gpt-oss-20b (LOCKED)');
+        assert.match(t1.messagesAppended[1].content, /Marku/);
+        // First call had tools (400), automatic retry omitted tools (200)
+        assert.ok(Array.isArray(seenRequests[0].tools) && seenRequests[0].tools.length > 0);
+        assert.equal(seenRequests[1].tools, undefined);
+        // Operator name was properly extracted from learnedFacts ('operator') and passed to system prompt
+        assert.match(String(seenRequests[1].messages[0].content), /Marek/);
+
+        // Turn 2: Multi-turn follow-up verifying history continuity and reasoning_content Harmony extraction
+        const t2 = await processEncryptedShipTurn({
+          text: 'Super, pogadajmy o gwiazdach na naszej orbicie.',
+          target: 'chan_gpt_oss',
+          vpnSeq: 2,
+          tunnel,
+          store,
+          useLlm: true,
+        });
+        assert.equal(t2.messagesAppended.length, 2);
+        assert.equal(t2.messagesAppended[1].engine, 'vLLM LIVE · openai/gpt-oss-20b (LOCKED)');
+        assert.equal(
+          t2.messagesAppended[1].content,
+          'Z przyjemnością, Marku! Z naszej orbity najlepiej widać dziś Oriona i Plejady.'
+        );
+        const lastReq = seenRequests[seenRequests.length - 1];
+        assert.ok(
+          lastReq.messages.some((m) => String(m.content || '').includes('Cześć Marku!')),
+          'Expected previous GPT-OSS 20B assistant turn in multi-turn history'
+        );
       } finally {
         await new Promise<void>((resolve) => mockLoopbackServer.close(() => resolve()));
       }

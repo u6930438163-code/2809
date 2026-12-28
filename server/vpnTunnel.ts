@@ -26,22 +26,41 @@ export class VpnPolicyError extends Error {
 
 const VPN_SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const VPN_SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const VPN_PACKET_MAX_SKEW_MS = 5 * 60 * 1000;
+const MAX_STORED_NONCES_PER_SESSION = 2048;
 const MAX_ACTIVE_TUNNELS = 32;
 const TUNNEL_ID_REGEX = /^vpn2809-[a-f0-9]{12}$/;
+export const ALLOWED_CHANNELS: ReadonlySet<ChatTarget> = new Set(['chan_gpt_oss', 'chan_bastilla_mitek']);
+const SOLE_ALLOWED_CHANNEL: ChatTarget = 'chan_gpt_oss';
 
 interface ActiveTunnelSession {
   tunnelId: string;
   aesKey: webcrypto.CryptoKey;
+  sessionTokenHash: Buffer;
   clientFingerprint: string;
   peerFingerprint: string;
   lastClientSeq: number;
   serverSeq: number;
+  usedPacketNonces: Set<string>;
   txPackets: number;
   rxPackets: number;
   establishedAt: string;
   establishedAtMs: number;
   lastActivityAtMs: number;
   lastPacketAt: string | null;
+}
+
+function hashSessionToken(token: string): Buffer {
+  return crypto.createHash('sha256').update(token, 'utf8').digest();
+}
+
+export function extractBearerToken(headerOrToken: string | undefined | null): string | null {
+  if (!headerOrToken || typeof headerOrToken !== 'string') return null;
+  const trimmed = headerOrToken.trim();
+  if (!trimmed) return null;
+  const bearerMatch = trimmed.match(/^Bearer\s+(.+)$/i);
+  const raw = bearerMatch ? bearerMatch[1].trim() : trimmed;
+  return raw.length >= 16 && raw.length <= 256 ? raw : null;
 }
 
 export function detectHostInterfaces(readInterfaces = os.networkInterfaces): HostNetworkInterfaceInfo[] {
@@ -269,9 +288,36 @@ export class VpnEndToEndGateway {
     return session;
   }
 
+  authenticateSession(tunnelId: string, headerOrToken: string | undefined | null): ActiveTunnelSession | null {
+    const token = extractBearerToken(headerOrToken);
+    if (!token) return null;
+    const session = this.getValidSession(tunnelId);
+    if (!session) return null;
+    const candidateHash = hashSessionToken(token);
+    if (candidateHash.length !== session.sessionTokenHash.length) return null;
+    return crypto.timingSafeEqual(candidateHash, session.sessionTokenHash) ? session : null;
+  }
+
+  authenticateBearerToken(headerOrToken: string | undefined | null): ActiveTunnelSession | null {
+    const token = extractBearerToken(headerOrToken);
+    if (!token) return null;
+    const candidateHash = hashSessionToken(token);
+    this.purgeExpiredTunnels();
+    for (const session of this.tunnels.values()) {
+      if (
+        candidateHash.length === session.sessionTokenHash.length &&
+        crypto.timingSafeEqual(candidateHash, session.sessionTokenHash)
+      ) {
+        return session;
+      }
+    }
+    return null;
+  }
+
   async performHandshake(clientPublicKeyB64: string): Promise<{
     tunnel: VpnTunnelPublicState;
     serverPublicKeyB64: string;
+    sessionToken: string;
   }> {
     this.purgeExpiredTunnels();
     if (!clientPublicKeyB64 || typeof clientPublicKeyB64 !== 'string' || clientPublicKeyB64.length > 256) {
@@ -328,16 +374,20 @@ export class VpnEndToEndGateway {
 
     const clientFingerprint = await sha256Fingerprint(clientRaw);
     const peerFingerprint = await sha256Fingerprint(serverRaw);
+    const sessionToken = crypto.randomBytes(32).toString('base64url');
+    const sessionTokenHash = hashSessionToken(sessionToken);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
     const session: ActiveTunnelSession = {
       tunnelId,
       aesKey,
+      sessionTokenHash,
       clientFingerprint,
       peerFingerprint,
       lastClientSeq: 0,
       serverSeq: 0,
+      usedPacketNonces: new Set(),
       txPackets: 0,
       rxPackets: 0,
       establishedAt: nowIso,
@@ -367,6 +417,7 @@ export class VpnEndToEndGateway {
     return {
       tunnel: this.getPublicState(tunnelId),
       serverPublicKeyB64: toBase64(serverRaw),
+      sessionToken,
     };
   }
 
@@ -411,6 +462,10 @@ export class VpnEndToEndGateway {
       this.recordBlockedAttempt(`Próba użycia niedozwolonego transportu: ${String(packet.transport)}`, packet.target, packet.seq || 0);
       throw new VpnPolicyError('VPN_E2E_REQUIRED', 'Dostęp zablokowany (403): wymagany wyłącznie transport vpn-e2e.', 403);
     }
+    if (!ALLOWED_CHANNELS.has(packet.target)) {
+      this.recordBlockedAttempt(`Odrzucono niedozwolony kanał: ${String(packet.target)} (dozwolone: ${Array.from(ALLOWED_CHANNELS).join(', ')}).`, String(packet.target || 'unknown'), packet.seq || 0);
+      throw new VpnPolicyError('CHANNEL_FORBIDDEN', `Dozwolonymi kanałami czatu są: ${Array.from(ALLOWED_CHANNELS).join(', ')}.`, 403);
+    }
 
     const session = this.getValidSession(packet.tunnelId);
     if (!session) {
@@ -425,6 +480,30 @@ export class VpnEndToEndGateway {
         Number(packet.seq) || 0
       );
       throw new VpnPolicyError('VPN_REPLAY_REJECTED', 'Wykryto powtórzony pakiet VPN (anti-replay 403).', 403);
+    }
+
+    const packetNonce = typeof packet.packetNonce === 'string' ? packet.packetNonce.trim() : '';
+    if (packetNonce.length < 16 || packetNonce.length > 128 || session.usedPacketNonces.has(packetNonce)) {
+      this.recordBlockedAttempt(
+        `Odrzucono brakujący lub powtórzony nonce pakietu VPN (seq=${packet.seq}).`,
+        packet.target,
+        packet.seq
+      );
+      throw new VpnPolicyError('VPN_REPLAY_REJECTED', 'Wykryto powtórzony lub nieprawidłowy nonce pakietu VPN (anti-replay 403).', 403);
+    }
+
+    const nowMs = Date.now();
+    if (
+      typeof packet.sentAtMs !== 'number' ||
+      !Number.isFinite(packet.sentAtMs) ||
+      Math.abs(nowMs - packet.sentAtMs) > VPN_PACKET_MAX_SKEW_MS
+    ) {
+      this.recordBlockedAttempt(
+        `Odrzucono przeterminowany lub sfałszowany znacznik czasu pakietu VPN (seq=${packet.seq}).`,
+        packet.target,
+        packet.seq
+      );
+      throw new VpnPolicyError('VPN_PACKET_EXPIRED', 'Pakiet VPN przekroczył okno czasowe ważności (anti-replay 403).', 403);
     }
 
     if (
@@ -444,7 +523,10 @@ export class VpnEndToEndGateway {
       throw new VpnPolicyError('VPN_CIPHER_INVALID', 'Nieprawidłowa ramka AES-256-GCM (403).', 403);
     }
 
-    const aad = new TextEncoder().encode(`${packet.tunnelId}:c2s:${packet.seq}:${packet.target}`);
+    const aad = new TextEncoder().encode(
+      `${packet.tunnelId}:c2s:${packet.seq}:${packet.target}:${packetNonce}:${packet.sentAtMs}`
+    );
+    let payload: T;
     try {
       const plaintextBuf = await subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
@@ -452,27 +534,7 @@ export class VpnEndToEndGateway {
         ciphertext
       );
       const text = new TextDecoder().decode(plaintextBuf);
-      const payload = JSON.parse(text) as T;
-      const nowMs = Date.now();
-      session.lastClientSeq = packet.seq;
-      session.rxPackets += 1;
-      session.lastActivityAtMs = nowMs;
-      session.lastPacketAt = new Date(nowMs).toISOString();
-      // Refresh LRU entry position
-      this.tunnels.delete(session.tunnelId);
-      this.tunnels.set(session.tunnelId, session);
-
-      this.recordAudit({
-        direction: 'rx',
-        tunnelId: session.tunnelId,
-        seq: packet.seq,
-        target: packet.target,
-        bytes: ciphertext.length,
-        status: 'verified',
-        reason: `Odszyfrowano i uwierzytelniono pakiet VPN E2E (AES-256-GCM · seq=${packet.seq}).`,
-      });
-
-      return { payload, session };
+      payload = JSON.parse(text) as T;
     } catch {
       this.recordBlockedAttempt(
         `Błąd weryfikacji tagu AES-256-GCM dla pakietu seq=${packet.seq}.`,
@@ -481,9 +543,52 @@ export class VpnEndToEndGateway {
       );
       throw new VpnPolicyError('VPN_AUTH_FAILED', 'Weryfikacja szyfrogramu VPN E2E nie powiodła się (403).', 403);
     }
+
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      'target' in (payload as Record<string, unknown>) &&
+      (payload as Record<string, unknown>).target !== undefined &&
+      !ALLOWED_CHANNELS.has((payload as Record<string, unknown>).target as ChatTarget)
+    ) {
+      this.recordBlockedAttempt(
+        `Odrzucono odszyfrowany ładunek wskazujący zabroniony kanał: ${String((payload as Record<string, unknown>).target)}.`,
+        packet.target,
+        packet.seq
+      );
+      throw new VpnPolicyError('CHANNEL_FORBIDDEN', `Dozwolonymi kanałami czatu są: ${Array.from(ALLOWED_CHANNELS).join(', ')}.`, 403);
+    }
+
+    if (session.usedPacketNonces.size >= MAX_STORED_NONCES_PER_SESSION) {
+      const oldestNonce = session.usedPacketNonces.values().next().value;
+      if (oldestNonce) session.usedPacketNonces.delete(oldestNonce);
+    }
+    session.usedPacketNonces.add(packetNonce);
+    session.lastClientSeq = packet.seq;
+    session.rxPackets += 1;
+    session.lastActivityAtMs = nowMs;
+    session.lastPacketAt = new Date(nowMs).toISOString();
+    // Refresh LRU entry position
+    this.tunnels.delete(session.tunnelId);
+    this.tunnels.set(session.tunnelId, session);
+
+    this.recordAudit({
+      direction: 'rx',
+      tunnelId: session.tunnelId,
+      seq: packet.seq,
+      target: packet.target,
+      bytes: ciphertext.length,
+      status: 'verified',
+      reason: `Odszyfrowano i uwierzytelniono pakiet VPN E2E (AES-256-GCM · seq=${packet.seq}).`,
+    });
+
+    return { payload, session };
   }
 
-  async encryptReply<T>(tunnelId: string, target: ChatTarget, payload: T): Promise<VpnEncryptedResponsePacket> {
+  async encryptReply<T>(tunnelId: string, target: ChatTarget = 'chan_gpt_oss', payload: T): Promise<VpnEncryptedResponsePacket> {
+    if (!ALLOWED_CHANNELS.has(target)) {
+      throw new VpnPolicyError('CHANNEL_FORBIDDEN', `Niedozwolony kanał odpowiedzi: ${target}.`, 403);
+    }
     const session = this.tunnels.get(tunnelId);
     if (!session) {
       throw new VpnPolicyError('VPN_TUNNEL_OFFLINE', 'Tunel VPN E2E został rozłączony przed wysłaniem odpowiedzi.', 403);

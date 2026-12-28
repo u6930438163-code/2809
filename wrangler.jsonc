@@ -1,7 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ship-2809-edge",
-  "account_id": "8b4fc8cc0b4ff64c37b130683d86face",
   "main": "worker/index.ts",
   "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -17,10 +16,14 @@
       "invocation_logs": false
     }
   },
-  // API-only edge; keep the GUI at the existing Node/AI Studio host.
-  // Do not publish the build assets (which may include user screenshots) by default.
+  // Full static frontend (dist/) + API edge on existing ship-2809-edge Worker (no billing bindings).
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/ws"]
+  },
   "vars": {
-    "CLOUDFLARE_ACCOUNT_ID": "8b4fc8cc0b4ff64c37b130683d86face",
     "CLOUDFLARE_WORKER_NAME": "ship-2809-edge",
     "GITHUB_REPOSITORY": "u6930438163-code/2809",
     "GITHUB_BRANCH": "main",

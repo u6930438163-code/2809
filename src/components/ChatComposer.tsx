@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Image as ImageIcon, Lock, Paperclip, Send, X } from 'lucide-react';
-import { formatBytes } from '../types';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Cpu,
+  FileText,
+  Image as ImageIcon,
+  Paperclip,
+  Send,
+  X,
+} from 'lucide-react';
+import { formatBytes, type CommandExecutionMode } from '../types';
 
 export interface UploadProgressInfo {
   fileIndex: number;
@@ -10,9 +19,12 @@ export interface UploadProgressInfo {
 }
 
 interface ChatComposerProps {
-  isConnected: boolean;
+  isConnected?: boolean;
+  isVpnConnected?: boolean;
   sending: boolean;
   quickPrompts: string[];
+  commandMode?: CommandExecutionMode;
+  onToggleCommandMode?: (mode: CommandExecutionMode) => void;
   onSend: (
     text: string,
     files?: File[],
@@ -34,7 +46,6 @@ const SAFE_PREVIEW_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
-  'image/gif',
 ]);
 
 function getExtensionLabel(name: string, mimeType: string): string {
@@ -59,7 +70,15 @@ function makeQueueId(): string {
 }
 
 export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
-  ({ isConnected, sending, quickPrompts, onSend }) => {
+  ({
+    isConnected = true,
+    isVpnConnected = false,
+    sending,
+    quickPrompts,
+    commandMode = 'auto',
+    onToggleCommandMode,
+    onSend,
+  }) => {
     const [draft, setDraft] = useState('');
     const [queuedFiles, setQueuedFiles] = useState<QueuedAttachment[]>([]);
     const [sendError, setSendError] = useState('');
@@ -177,6 +196,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
         return prev.filter((item) => item.id !== id);
       });
       setSendError('');
+    }, []);
+
+    const moveQueuedFile = useCallback((index: number, delta: -1 | 1) => {
+      setQueuedFiles((prev) => {
+        const nextIndex = index + delta;
+        if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(index, 1);
+        copy.splice(nextIndex, 0, moved);
+        return copy;
+      });
     }, []);
 
     const clearQueuedFiles = useCallback(() => {
@@ -317,19 +347,45 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
         }`}
       >
         <div className="max-w-5xl mx-auto space-y-2">
-          {/* Quick prompts row */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-            {quickPrompts.map((prompt) => (
+          {/* Quick prompts row + GPT-OSS 20B processor mode toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 min-w-0 flex-1 [scrollbar-width:none]">
+              {quickPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={!isConnected || sending}
+                  onClick={() => void submitText(prompt, false, false)}
+                  className="px-2.5 py-1.5 text-xs font-mono border border-slate-800 bg-[#0d1118] text-slate-300 hover:text-cyan-300 hover:border-cyan-800 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+
+            {onToggleCommandMode && (
               <button
-                key={prompt}
                 type="button"
+                aria-pressed={commandMode === 'gpt_oss_20b'}
                 disabled={!isConnected || sending}
-                onClick={() => void submitText(prompt, false, false)}
-                className="px-2.5 py-1.5 text-xs font-mono border border-slate-800 bg-[#0d1118] text-slate-300 hover:text-cyan-300 hover:border-cyan-800 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() =>
+                  onToggleCommandMode(commandMode === 'gpt_oss_20b' ? 'auto' : 'gpt_oss_20b')
+                }
+                title="Przełącz bezpośrednie przetwarzanie wszystkich poleceń przez model GPT-OSS 20B (39 narzędzi AI Studio + Vision/Media) albo użyj prefiksu /ai"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono border transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0 ${
+                  commandMode === 'gpt_oss_20b'
+                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                    : 'border-slate-800 bg-[#0d1118] text-slate-300 hover:border-cyan-700 hover:text-cyan-200'
+                }`}
               >
-                {prompt}
+                <Cpu className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {commandMode === 'gpt_oss_20b'
+                    ? 'Procesor: GPT-OSS 20B (SI)'
+                    : 'Procesor: Auto + /ai'}
+                </span>
               </button>
-            ))}
+            )}
           </div>
 
           {isDraggingOver && (
@@ -365,11 +421,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {queuedFiles.map((item) => (
+                {queuedFiles.map((item, idx) => (
                   <div
                     key={item.id}
                     className="flex items-center gap-2 border border-slate-700/90 bg-[#0d1118] px-2 py-1.5 max-w-full"
                   >
+                    <span className="text-[10px] font-mono text-cyan-300 tabular-nums shrink-0">
+                      #{idx + 1}
+                    </span>
+
                     {item.previewUrl ? (
                       <img
                         src={item.previewUrl}
@@ -389,7 +449,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
                       </div>
                     )}
 
-                    <div className="min-w-0 max-w-[165px] sm:max-w-[210px]">
+                    <div className="min-w-0 max-w-[155px] sm:max-w-[200px]">
                       <p
                         className="text-xs text-slate-100 truncate font-medium"
                         title={item.file.name}
@@ -400,6 +460,29 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
                         {item.extLabel} · {formatBytes(item.file.size)}
                       </p>
                     </div>
+
+                    {queuedFiles.length > 1 && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={sending || idx === 0}
+                          aria-label={`Przesuń załącznik ${item.file.name} w lewo`}
+                          onClick={() => moveQueuedFile(idx, -1)}
+                          className="p-0.5 text-slate-400 hover:text-cyan-300 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sending || idx === queuedFiles.length - 1}
+                          aria-label={`Przesuń załącznik ${item.file.name} w prawo`}
+                          onClick={() => moveQueuedFile(idx, 1)}
+                          className="p-0.5 text-slate-400 hover:text-cyan-300 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
 
                     <button
                       type="button"
@@ -476,7 +559,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
               <label htmlFor="vpn-chat-input" className="sr-only">
                 Wiadomość VPN End-to-End
               </label>
-              <textarea data-pending-files={queuedFiles.length > 0}
+              <textarea
+                data-pending-files={queuedFiles.length > 0}
                 ref={textareaRef}
                 id="vpn-chat-input"
                 rows={1}
@@ -487,14 +571,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
                 }}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
-                disabled={!isConnected}
+                disabled={false}
                 readOnly={sending}
                 placeholder={
-                  isConnected
-                    ? queuedFiles.length > 0
-                      ? 'Opis do załączników lub wyślij…'
-                      : 'Napisz lub dodaj pliki…'
-                    : 'Tunel VPN rozłączony — kliknij „Połącz VPN E2E”'
+                  queuedFiles.length > 0
+                    ? 'Opis załączników…'
+                    : commandMode === 'gpt_oss_20b'
+                      ? 'Polecenie GPT-OSS 20B…'
+                      : 'Wiadomość lub /ai…'
                 }
                 className="w-full min-h-[44px] max-h-[200px] resize-none bg-[#07090e] border border-slate-700 focus:border-cyan-500 focus:outline-none px-3 sm:px-4 py-2.5 text-sm leading-relaxed text-slate-100 placeholder:text-slate-500 disabled:opacity-50"
               />
@@ -505,7 +589,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
               disabled={!canSubmit}
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 sm:px-5 py-2.5 text-sm font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              {isConnected ? <Send className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              <Send className="w-4 h-4" />
               <span>
                 {sending ? (
                   uploadProgress ? (
@@ -516,7 +600,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = React.memo(
                 ) : (
                   <>
                     <span className="sm:hidden">Wyślij</span>
-                    <span className="hidden sm:inline">Wyślij VPN</span>
+                    <span className="hidden sm:inline">
+                      {isVpnConnected ? 'Wyślij (VPN)' : 'Wyślij'}
+                    </span>
                   </>
                 )}
               </span>

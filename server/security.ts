@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type { NextFunction, Request, Response } from 'express';
 
 export interface RateLimitResult {
@@ -66,11 +67,27 @@ export class SlidingWindowRateLimiter {
   }
 }
 
+export function isPrivateProxyIp(ip: string): boolean {
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(ip) || /^fe80:/i.test(ip)) return true;
+  return false;
+}
+
+export function resolveTrustProxy(raw?: string): string | number | boolean {
+  const val = (raw ?? '').trim();
+  if (!val) return 'loopback, linklocal, uniquelocal';
+  if (val === 'false' || val === '0') return false;
+  if (/^[1-5]$/.test(val)) return Number(val);
+  return val;
+}
+
 export function normalizeClientIp(raw: string | undefined | null): string {
   const cleaned = (raw || '').trim();
   if (!cleaned) return 'unknown';
   const withoutMappedPrefix = cleaned.startsWith('::ffff:') ? cleaned.slice(7) : cleaned;
-  return withoutMappedPrefix.slice(0, 64) || 'unknown';
+  return isIP(withoutMappedPrefix) ? withoutMappedPrefix : 'unknown';
 }
 
 export function getClientIp(req: Request): string {
@@ -82,15 +99,12 @@ export function getUpgradeClientIp(headers: Record<string, string | string[] | u
   const remoteNorm = normalizeClientIp(remoteAddress);
   const rawFwd = headers['x-forwarded-for'];
   const fwdStr = Array.isArray(rawFwd) ? rawFwd[rawFwd.length - 1] : rawFwd;
-  // Only inspect the rightmost proxy-appended hop when the TCP peer is loopback/private reverse proxy
-  if (
-    typeof fwdStr === 'string' &&
-    fwdStr.trim() &&
-    (remoteNorm === '127.0.0.1' || remoteNorm === '::1' || remoteNorm.startsWith('10.') || remoteNorm.startsWith('172.') || remoteNorm.startsWith('192.168.'))
-  ) {
+  // Only inspect the rightmost proxy-appended hop when the TCP peer is loopback or RFC 1918 / ULA reverse proxy
+  if (typeof fwdStr === 'string' && fwdStr.trim() && isPrivateProxyIp(remoteNorm)) {
     const hops = fwdStr.split(',').map((h) => h.trim()).filter(Boolean);
-    if (hops.length > 0) {
-      return normalizeClientIp(hops[hops.length - 1]);
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+      const candidate = normalizeClientIp(hops[i]);
+      if (candidate !== 'unknown') return candidate;
     }
   }
   return remoteNorm;
@@ -104,16 +118,16 @@ export function isStrictJsonContentType(contentTypeHeader: string | undefined): 
 
 export function buildContentSecurityPolicy(isProd: boolean): string {
   const scriptSrc = isProd
-    ? "'self'"
-    : "'self' 'unsafe-inline' 'unsafe-eval'";
+    ? "'self' https://apis.google.com"
+    : "'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com";
   return [
     "default-src 'self'",
     `script-src ${scriptSrc}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob:",
-    "connect-src 'self' ws: wss:",
-    "frame-src 'none'",
+    "img-src 'self' data: blob: https://lh3.googleusercontent.com https://www.google.com",
+    "connect-src 'self' ws: wss: https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com",
+    "frame-src https://gen-lang-client-0695096289.firebaseapp.com https://accounts.google.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -138,7 +152,7 @@ export function createSecurityHeadersMiddleware(isProd: boolean) {
     );
     res.setHeader('Content-Security-Policy', csp);
 
-    if (isProd && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+    if (isProd && req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 
@@ -163,3 +177,16 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
     return false;
   }
 }
+
+export function redactConfiguredSecrets(text: string, env: NodeJS.ProcessEnv = process.env): string {
+  let out = text;
+  for (const [name, value] of Object.entries(env)) {
+    if (/(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|ACCOUNT_ID)/i.test(name) && value && value.length >= 8) {
+      out = out.split(value).join('[REDACTED]');
+    }
+  }
+  return out
+    .replace(/\b(?:ghp_|github_pat_|AIza|sk-)[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{16,}/gi, 'Bearer [REDACTED]');
+}
+

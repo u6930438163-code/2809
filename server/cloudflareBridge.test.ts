@@ -74,7 +74,7 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
   process.env.GITHUB_TOKEN = 'ghp_verifiedMockToken2809';
 
   const workerEnv: ShipWorkerEnv = {
-    CLOUDFLARE_ACCOUNT_ID: DEFAULT_CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_ACCOUNT_ID: '00112233445566778899aabbccddeeff',
     CLOUDFLARE_WORKER_NAME: 'ship-2809-edge',
     BACKEND_AUTH_TOKEN: 'backend-secret-2809-0000000000000000',
     MCP_AUTH_TOKEN: 'mcp-secret-2809-000000000000000000000',
@@ -150,12 +150,13 @@ test('ShipCloudflareBridge performs real end-to-end Worker & MCP Streamable HTTP
 test('ShipCloudflareBridge normalizes KEY=value env values and isolates from unrelated platform workers', () => {
   const prevAcct = process.env.CLOUDFLARE_ACCOUNT_ID;
   const prevWorker = process.env.CLOUDFLARE_WORKER_NAME;
-  process.env.CLOUDFLARE_ACCOUNT_ID = 'CLOUDFLARE_ACCOUNT_ID=8b4fc8cc0b4ff64c37b130683d86face';
+  const syntheticAcct = '00112233445566778899aabbccddeeff';
+  process.env.CLOUDFLARE_ACCOUNT_ID = `CLOUDFLARE_ACCOUNT_ID=${syntheticAcct}`;
   process.env.CLOUDFLARE_WORKER_NAME = 'aistudio-new-backend';
   try {
     const bridge = new ShipCloudflareBridge();
     const summary = bridge.getEnvSummary();
-    assert.equal(summary.accountId, DEFAULT_CLOUDFLARE_ACCOUNT_ID);
+    assert.equal(summary.accountId, syntheticAcct);
     assert.equal(summary.workerName, 'ship-2809-edge');
   } finally {
     if (prevAcct === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;

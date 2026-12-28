@@ -124,7 +124,7 @@ describe('Starship 2809 Spherical Single-Step Calculation & 360° Rendering Engi
       // Deterministic terminal command: sphere fold
       const cmdTurn = await processEncryptedShipTurn({
         text: 'sphere fold 1200 r=500',
-        target: 'onboard_computer',
+        target: 'chan_gpt_oss',
         vpnSeq: 1,
         tunnel: gateway.getPublicState(),
         store,
@@ -135,7 +135,7 @@ describe('Starship 2809 Spherical Single-Step Calculation & 360° Rendering Engi
       // Deterministic command: sphere code
       const codeTurn = await processEncryptedShipTurn({
         text: 'sphere code',
-        target: 'onboard_computer',
+        target: 'chan_gpt_oss',
         vpnSeq: 2,
         tunnel: gateway.getPublicState(),
         store,
@@ -145,14 +145,14 @@ describe('Starship 2809 Spherical Single-Step Calculation & 360° Rendering Engi
       // Full Polish prompt combining spherical segment engine + Subagent 2809 mission
       const chatTurn = await processEncryptedShipTurn({
         text: 'Mam pomysł na silnik: upraszczać obliczenia rendering robiąc z nich odcinki na punkty w sferze w jednym kroku. Użyj statku kosmicznego 2809. Misja dla subagenta 2809.',
-        target: 'ship_2809',
+        target: 'chan_gpt_oss',
         vpnSeq: 3,
         tunnel: gateway.getPublicState(),
         store,
         useLlm: false,
       });
       assert.match(chatTurn.messagesAppended[1].content, /Bastilla Mitek/i);
-      assert.equal(chatTurn.messagesAppended[1].engine, 'Bastilla Mitek · deterministic');
+      assert.equal(chatTurn.messagesAppended[1].engine, 'chan_gpt_oss · STRICT_VLLM_ONLY (FAIL-CLOSED)');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

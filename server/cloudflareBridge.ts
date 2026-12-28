@@ -4,7 +4,7 @@ import path from 'node:path';
 import { verifyGitHubToken } from './github.ts';
 import { getActiveLocalCfHost } from './localCfWorkerHost.ts';
 
-export const DEFAULT_CLOUDFLARE_ACCOUNT_ID = '8b4fc8cc0b4ff64c37b130683d86face';
+export const DEFAULT_CLOUDFLARE_ACCOUNT_ID = '';
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
 export const DEFAULT_CLOUDFLARE_WORKER_NAME = 'ship-2809-edge';
 
@@ -163,7 +163,7 @@ export function validateConfiguredRemoteUrl(
     return { ok: true, url: parsed };
   }
 
-  if (parsed.protocol !== 'https:' || (parsed.port&&parsed.port!=='443')) {
+  if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443')) {
     return { ok: false, reason: 'Wymagany szyfrowany protokół HTTPS.' };
   }
 
@@ -205,14 +205,14 @@ export class ShipCloudflareBridge {
   private readonly ephemeralMcpToken = crypto.randomBytes(32).toString('base64url');
   private lastReport: CloudflareLiveReport | null = null;
 
-  public getRuntimeBackendToken(local=false): { token: string; ephemeral: boolean } {
+  public getRuntimeBackendToken(local = false): { token: string; ephemeral: boolean } {
     const envTok = (!local ? readNormalizedEnv('CF_EDGE_BACKEND_TOKEN') : '') || readNormalizedEnv('BACKEND_AUTH_TOKEN');
     return envTok
       ? { token: envTok, ephemeral: false }
       : { token: this.ephemeralBackendToken, ephemeral: true };
   }
 
-  public getRuntimeMcpToken(local=false): { token: string; ephemeral: boolean } {
+  public getRuntimeMcpToken(local = false): { token: string; ephemeral: boolean } {
     const envTok = (!local ? readNormalizedEnv('CF_EDGE_MCP_TOKEN') : '') || readNormalizedEnv('MCP_AUTH_TOKEN');
     if (envTok) return { token: envTok, ephemeral: false };
     return { token: this.ephemeralMcpToken, ephemeral: true };
@@ -243,8 +243,8 @@ export class ShipCloudflareBridge {
         CLOUDFLARE_TUNNEL_TOKEN: Boolean(readNormalizedEnv('CLOUDFLARE_TUNNEL_TOKEN')),
         CF_ACCESS_CLIENT_ID: Boolean(readNormalizedEnv('CF_ACCESS_CLIENT_ID')),
         CF_ACCESS_CLIENT_SECRET: Boolean(readNormalizedEnv('CF_ACCESS_CLIENT_SECRET')),
-        MCP_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_MCP_TOKEN')||readNormalizedEnv('MCP_AUTH_TOKEN')),
-        BACKEND_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_BACKEND_TOKEN')||readNormalizedEnv('BACKEND_AUTH_TOKEN')),
+        MCP_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_MCP_TOKEN') || readNormalizedEnv('MCP_AUTH_TOKEN')),
+        BACKEND_AUTH_TOKEN: Boolean(readNormalizedEnv('CF_EDGE_BACKEND_TOKEN') || readNormalizedEnv('BACKEND_AUTH_TOKEN')),
         GITHUB_TOKEN: Boolean(readNormalizedEnv('GITHUB_TOKEN')),
       },
       ephemeralAppTokenFingerprints: {
@@ -417,7 +417,7 @@ export class ShipCloudflareBridge {
           status: summary.aiGatewayUrl ? 'CONFIGURED_READY' : 'UNCONFIGURED',
           detail: summary.aiGatewayUrl
             ? `Endpoint diagnostyczny ${summary.aiGatewayUrl} (istniejący silnik SI zachowany).`
-            : 'Nie skonfigurowano (opcjonalne) — silnik Gemini 3.5 Flash Lite + vLLM pozostaje bez zmian.',
+            : 'Nie skonfigurowano (opcjonalne) — jedyny silnik GPT-OSS 20B (vLLM / Workers AI) pozostaje bez zmian.',
           checkedAt,
         },
         {
@@ -502,42 +502,49 @@ export class ShipCloudflareBridge {
           tokenVerified = true;
           tokenDetail = 'Token Cloudflare API zweryfikowany jako aktywny przez /client/v4/user/tokens/verify.';
 
-          // Query account-scoped resources safely (read-only)
+          // Query account-scoped resources safely (read-only) when accountId is configured
+          if (!summary.accountId) {
+            missingPermissionsOrBilling.push('Brak CLOUDFLARE_ACCOUNT_ID — pominięto odczyt zasobów konta Cloudflare');
+          }
           const headers = { Authorization: `Bearer ${apiToken}` };
-          const baseAcct = `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(summary.accountId)}`;
+          const baseAcct = summary.accountId
+            ? `${CLOUDFLARE_API_BASE}/accounts/${encodeURIComponent(summary.accountId)}`
+            : null;
 
-          const [workerRes, kvRes, d1Res, r2Res, queueRes, tunnelRes] = await Promise.all([
-            reqFetch(`${baseAcct}/workers/scripts/${encodeURIComponent(summary.workerName)}`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-            reqFetch(`${baseAcct}/storage/kv/namespaces?per_page=50`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-            reqFetch(`${baseAcct}/d1/database?per_page=50`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-            reqFetch(`${baseAcct}/r2/buckets`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-            reqFetch(`${baseAcct}/queues`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-            reqFetch(`${baseAcct}/cfd_tunnel?is_deleted=false`, {
-              headers,
-              redirect: 'error',
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null),
-          ]);
+          const [workerRes, kvRes, d1Res, r2Res, queueRes, tunnelRes] = baseAcct
+            ? await Promise.all([
+                reqFetch(`${baseAcct}/workers/scripts/${encodeURIComponent(summary.workerName)}`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+                reqFetch(`${baseAcct}/storage/kv/namespaces?per_page=50`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+                reqFetch(`${baseAcct}/d1/database?per_page=50`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+                reqFetch(`${baseAcct}/r2/buckets`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+                reqFetch(`${baseAcct}/queues`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+                reqFetch(`${baseAcct}/cfd_tunnel?is_deleted=false`, {
+                  headers,
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(6000),
+                }).catch(() => null),
+              ])
+            : [null, null, null, null, null, null];
 
           if (workerRes) workerDeployedOnCf = workerRes.ok;
           if (kvRes?.ok) {
@@ -840,7 +847,7 @@ export class ShipCloudflareBridge {
         status: summary.aiGatewayUrl ? 'CONFIGURED_READY' : 'UNCONFIGURED',
         detail: summary.aiGatewayUrl
           ? `Skonfigurowano opcjonalny endpoint diagnostyczny ${summary.aiGatewayUrl} (istniejący silnik SI zachowany bez zmian).`
-          : 'Nie skonfigurowano (opcjonalne) — jedyny silnik czatu GPT-OSS 20B (Ollama lokalnie) pozostaje bez zmian.',
+          : 'Nie skonfigurowano (opcjonalne) — jedyny silnik czatu GPT-OSS 20B (vLLM / Cloudflare Workers AI) pozostaje bez zmian.',
         checkedAt,
       },
       {
@@ -989,7 +996,9 @@ export class ShipCloudflareBridge {
     const summary = this.getEnvSummary();
     const localMcpEndpoint = getActiveLocalCfHost()?.getMetrics().mcpEndpoint ?? null;
     const usingLocalVmFallback = Boolean(!options?.mcpUrlOverride && !summary.mcpServerUrl && options?.allowLocalVmFallback !== false && localMcpEndpoint);
-    if(options?.mcpUrlOverride&&options.mcpUrlOverride!==summary.mcpServerUrl&&options.mcpUrlOverride!==localMcpEndpoint)return {ok:false,status:403,data:null,error:'MCP URL override must match a verified configured endpoint'};
+    if (options?.mcpUrlOverride && options.mcpUrlOverride !== summary.mcpServerUrl && options.mcpUrlOverride !== localMcpEndpoint) {
+      return { ok: false, status: 403, data: null, error: 'MCP URL override must match a verified configured endpoint' };
+    }
     const targetRaw = options?.mcpUrlOverride || summary.mcpServerUrl || (usingLocalVmFallback ? localMcpEndpoint : '') || '';
     const valid = validateConfiguredRemoteUrl(targetRaw, {
       allowLocalDevLoopback: Boolean(options?.allowLocalDevLoopback || usingLocalVmFallback),
@@ -999,7 +1008,7 @@ export class ShipCloudflareBridge {
     }
 
     const reqFetch = options?.fetchImpl ?? fetch;
-    const mcpTok = this.getRuntimeMcpToken(usingLocalVmFallback||['127.0.0.1','localhost'].includes(valid.url.hostname));
+    const mcpTok = this.getRuntimeMcpToken(usingLocalVmFallback || ['127.0.0.1', 'localhost'].includes(valid.url.hostname));
     try {
       const res = await reqFetch(valid.url.toString(), {
         method: 'POST',

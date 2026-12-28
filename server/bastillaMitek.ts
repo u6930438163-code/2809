@@ -25,6 +25,8 @@ import { runUda0 } from '../src/core/uda-0.ts';
 import { ars360Engine, runUniversalARSAlgorithm } from '../src/utils/ars-360.ts';
 import { normalizePolishText, tokenizeText } from './communicationAlgorithm.ts';
 import { compareWorkspaceWithGitHub, resolveGitHubConfig, verifyGitHubToken } from './github.ts';
+import { redactConfiguredSecrets } from './security.ts';
+import { shipAutonomyEngine } from './autonomy-engine.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -281,7 +283,7 @@ export class BastillaMitekEngine {
     const ts = new Date().toISOString();
     this.db
       .prepare('INSERT INTO mitek_audit (ts, actor, event_type, ok, detail) VALUES (?, ?, ?, ?, ?)')
-      .run(ts, actor, eventType, ok ? 1 : 0, detail.slice(0, 1000));
+      .run(ts, actor, eventType, ok ? 1 : 0, redactConfiguredSecrets(detail).slice(0, 1000));
   }
 
   public getRecentAudit(limit = 20): MitekAuditEntry[] {
@@ -786,6 +788,7 @@ export class BastillaMitekEngine {
     attachmentsSummary?: string[];
     localEvaluationReply?: string;
     localEvaluationIntent?: string | null;
+    localEvaluationTopic?: string | null;
     localConfidence?: number;
     operatorName?: string | null;
     lastTopic?: string | null;
@@ -797,7 +800,9 @@ export class BastillaMitekEngine {
       reactorOutputMw: number;
       orbitVector: string;
     };
+    forceLlm?: boolean;
     llmResponder?: () => Promise<{ reply: string; modelId: string; toolTraces?: import('./types.ts').ToolExecutionTrace[] }>;
+    internetResponder?: () => Promise<{ reply: string; engineLabel?: string; topic?: string } | null>;
   }): Promise<{
     reply: string;
     handledKind:
@@ -806,12 +811,14 @@ export class BastillaMitekEngine {
       | 'auto_task'
       | 'github_check'
       | 'llm_conversation'
+      | 'internet_conversation'
       | 'conversational'
       | 'deterministic_eval'
       | 'attachments_only'
       | 'no_ai_notice';
     modelId?: string;
     toolTraces?: import('./types.ts').ToolExecutionTrace[];
+    resolvedTopic?: string;
     task?: MitekTaskRecord | null;
   }> {
     const clean = input.text.trim();
@@ -823,8 +830,40 @@ export class BastillaMitekEngine {
       'bastilla-mitek-chat',
       'CHAT_MESSAGE_RECEIVED',
       true,
-      `len=${clean.length} tokens=${tokens.length} intent=${input.localEvaluationIntent ?? 'none'}`
+      `len=${clean.length} tokens=${tokens.length} intent=${input.localEvaluationIntent ?? 'none'} forceLlm=${Boolean(input.forceLlm)}`
     );
+
+    let llmAttempted = false;
+    let llmFailureReason: string | null = null;
+
+    if (input.forceLlm && input.llmResponder) {
+      llmAttempted = true;
+      try {
+        const llmRes = await input.llmResponder();
+        this.logAudit(
+          'bastilla-mitek-llm',
+          'LLM_COMMAND_EXECUTED',
+          true,
+          `model=${llmRes.modelId} len=${llmRes.reply.length}`
+        );
+        return {
+          handledKind: 'llm_conversation',
+          modelId: llmRes.modelId,
+          reply: llmRes.reply,
+        };
+      } catch (err) {
+        llmFailureReason = err instanceof Error ? err.message : String(err);
+        this.logAudit(
+          'bastilla-mitek-llm',
+          'LLM_COMMAND_FAILED_FALLBACK',
+          false,
+          `error=${llmFailureReason}`
+        );
+        if (err instanceof Error && err.name === 'StrictVllmUnavailableError') {
+          throw err;
+        }
+      }
+    }
 
     // 1. Zapis do trwałej pamięci SQLite (jawne klucz = wartość oraz naturalne "zapamiętaj że ...")
     const memMatch = clean.match(/^(?:mitek\s+)?zapami[eę]taj(?:\s+w\s+mitek)?\s*[:\-]?\s*([^=:]+?)\s*[=:]\s*(.+)$/i);
@@ -940,30 +979,47 @@ export class BastillaMitekEngine {
       }
     }
 
-    // 4. Swobodna rozmowa przez GPT-OSS 20B (gpt-oss:20b · Ollama, gdy aktywny llmResponder)
-    if (input.llmResponder) {
-      const llmRes = await input.llmResponder();
-      this.logAudit(
-        'bastilla-mitek-llm',
-        'LLM_REPLY_GENERATED',
-        true,
-        `model=${llmRes.modelId} len=${llmRes.reply.length}`
-      );
-      return {
-        handledKind: 'llm_conversation',
-        modelId: llmRes.modelId,
-        reply: llmRes.reply,
-        toolTraces: llmRes.toolTraces,
-      };
+    // 4. Swobodna rozmowa przez GPT-OSS 20B (openai/gpt-oss-20b · vLLM Statku 2809, gdy aktywny llmResponder)
+    if (input.llmResponder && !llmAttempted) {
+      llmAttempted = true;
+      try {
+        const llmRes = await input.llmResponder();
+        this.logAudit(
+          'bastilla-mitek-llm',
+          'LLM_REPLY_GENERATED',
+          true,
+          `model=${llmRes.modelId} len=${llmRes.reply.length}`
+        );
+        return {
+          handledKind: 'llm_conversation',
+          modelId: llmRes.modelId,
+          reply: llmRes.reply,
+          toolTraces: llmRes.toolTraces,
+        };
+      } catch (err) {
+        llmFailureReason = redactConfiguredSecrets(err instanceof Error ? err.message : String(err));
+        this.logAudit(
+          'bastilla-mitek-llm',
+          'LLM_REPLY_FAILED_FALLBACK',
+          false,
+          `error=${llmFailureReason}`
+        );
+        if (err instanceof Error && err.name === 'StrictVllmUnavailableError') {
+          throw err;
+        }
+      }
     }
 
-    // 5. Załączniki (tryb bez LLM)
+    // 5. Załączniki (tryb rezerwowy bez odpowiedzi vLLM)
     if (input.attachmentsSummary && input.attachmentsSummary.length > 0) {
+      const reasonLine = llmAttempted
+        ? 'Serwer vLLM (`openai/gpt-oss-20b`) jest obecnie niedostępny, więc załącznik został zweryfikowany lokalnie (metadane, SHA-256 i podgląd tekstowy):'
+        : 'Tryb deterministyczny (bez aktywnego wywołania LLM) — plik został zweryfikowany lokalnie (metadane, SHA-256 i podgląd tekstowy):';
       return {
         handledKind: 'attachments_only',
         reply: [
           `### Bastilla Mitek · Odebrano załączniki (${input.attachmentsSummary.length})`,
-          'Brak aktywnego silnika LLM w tym wywołaniu, więc plik został zweryfikowany lokalnie (metadane, SHA-256 i podgląd tekstowy):',
+          reasonLine,
           '',
           ...input.attachmentsSummary.map((line, i) => `${i + 1}. ${line}`),
           ...(clean ? ['', `**Treść wiadomości:** \`${clean.slice(0, 240)}\``] : []),
@@ -984,7 +1040,7 @@ export class BastillaMitekEngine {
           `Steruję lokalną telemetrią, kolejką zadań \`bastilla-mitek-worker\`, usługą \`bastilla-spherical-daemon\`, pamięcią SQLite WAL (${diag.memoryEntriesCount} wpisów, zadania DONE: ${diag.queueCounts.COMPLETED}) oraz konsolą \`/root\` wewnątrz symulowanego środowiska VM.`,
           shipLine,
           '',
-          'Uczciwa granica uprawnień: **nie** mam dostępu root do zewnętrznych serwerów, chmury ani płatnych usług, wszystkie modele AI/LLM są usunięte, a synchronizacja GitHub wymaga lokalnego katalogu `.git` (obecnie: `' +
+          'Uczciwa granica uprawnień: **nie** mam dostępu root do zewnętrznych serwerów, chmury ani płatnych usług. Gdy lokalny vLLM (`openai/gpt-oss-20b`) jest offline, odpowiadam deterministycznie, a synchronizacja GitHub wymaga lokalnego katalogu `.git` (obecnie: `' +
             (diag.hasLocalGitRepo ? 'OBECNY' : 'BRAK') +
             '`).',
         ].join('\n'),
@@ -992,17 +1048,24 @@ export class BastillaMitekEngine {
     }
 
     if (/\b(?:dlaczego|czemu|gdzie|masz|czy\s+jestes|uzywasz)\b.*\b(?:ai|si|llm|gemini|vllm|chatgpt|model\w*\s+jezyk\w*|sztuczn\w*\s+inteligencj\w*)\b/i.test(norm)) {
+      const activeModel = this.runDiagnostics().activeLlmModel;
+      const runtimeReason = llmAttempted
+        ? `Próbowałem połączyć się z lokalnym serwerem vLLM pod \`${process.env.VLLM_BASE_URL || 'http://127.0.0.1:8100'}\`, ale obecnie jest niedostępny (brak uruchomionego procesu vLLM na GPU), więc **Bastilla Mitek** przełączyła się płynnie na lokalny silnik konwersacyjny.`
+        : `W tym konkretnym wywołaniu uruchomiono tryb deterministyczny (bez wywołania vLLM), więc **Bastilla Mitek** odpowiada lokalnie na podstawie kodu, telemetrii, pamięci SQLite WAL i wyszukiwarki HTTPS (\`internet <fraza>\`).`;
       return {
         handledKind: 'conversational',
-        reply: `Nie korzystam z żadnego modelu AI/LLM${addr} — na Twoje polecenie wszystkie silniki AI (\`Gemini\`, \`vLLM\`, \`Wolna Wola\`, stare kanały) oraz pakiet \`@google/genai\` zostały usunięte. Jestem **Bastilla Mitek** i odpowiadam deterministycznie w oparciu o realny kod, telemetrię Statku 2809, pamięć SQLite WAL i wyszukiwarkę HTTPS (\`internet <fraza>\`).`,
+        reply: `Aplikacja jest skonfigurowana pod model **GPT-OSS 20B** (\`${activeModel}\`) przez lokalny serwer vLLM Statku 2809 z 36 narzędziami AI Studio (\`/ai <polecenie>\`). ${runtimeReason}`,
       };
     }
 
     if (/\b(?:kim\s+jestes|czym\s+jestes|jak\s+sie\s+nazywasz|przedstaw\s+sie|co\s+potrafisz|jak\s+dzialasz)\b/i.test(norm)) {
       const diag = this.runDiagnostics();
+      const modeDesc = llmAttempted
+        ? 'z konfiguracją **GPT-OSS 20B (vLLM)** i płynnym lokalnym trybem rezerwowym'
+        : 'tryb deterministyczny, **bez AI/LLM**';
       return {
         handledKind: 'conversational',
-        reply: `Cześć${addr} — jestem **Bastilla Mitek**, głównym lokalnym modułem zarządzającym **Statkiem Kosmicznym 2809** (tryb deterministyczny, **bez AI/LLM**). Mam trwałą pamięć SQLite WAL (${diag.memoryEntriesCount} wpisów), kolejkę zadań \`bastilla-mitek-worker\`, usługę \`bastilla-spherical-daemon\`, narzędzia matematyczne (**UDA-0**, **ARS-360**, **Algebra 97**, **Ouroboros**) oraz bezpieczne wyszukiwanie w sieci (\`internet <fraza>\`). Napisz po prostu, o czym chcesz porozmawiać albo co mam sprawdzić.`,
+        reply: `Cześć${addr} — jestem **Bastilla Mitek**, głównym lokalnym modułem zarządzającym **Statkiem Kosmicznym 2809** (${modeDesc}). Mam trwałą pamięć SQLite WAL (${diag.memoryEntriesCount} wpisów), kolejkę zadań \`bastilla-mitek-worker\`, usługę \`bastilla-spherical-daemon\`, narzędzia matematyczne (**UDA-0**, **ARS-360**, **Algebra 97**, **Ouroboros**) oraz bezpieczne wyszukiwanie w sieci (\`internet <fraza>\`). Napisz po prostu, o czym chcesz porozmawiać albo co mam sprawdzić.`,
       };
     }
 
@@ -1017,26 +1080,57 @@ export class BastillaMitekEngine {
       };
     }
 
-    // 6. Prośby kreatywne (uczciwa krótka odpowiedź bez AI/LLM)
+    // 6b. Prośby kreatywne — gdy nie ma podpiętego modelu konwersacyjnego (np. testy deterministyczne), zwróć uczciwą notę;
+    // gdy podpięty jest model komunikacji GPT-OSS 20B Abliterated (internetResponder), przekaż prośbę do generatora swobodnej rozmowy.
     const isCreativeRequest = /\b(?:bajk|opowiadan|wiersz|esej|napisz\s+mi|stworz\s+histor)/i.test(norm);
-    if (isCreativeRequest) {
+    if (isCreativeRequest && !input.internetResponder) {
       return {
         handledKind: 'no_ai_notice',
-        reply: `Nie wygeneruję teraz tekstu kreatywnego (np. bajki czy wiersza)${addr}, bo działam jako deterministyczna **Bastilla Mitek (bez AI/LLM)**. Możemy jednak porozmawiać o systemie i Statku 2809, zapisać notatki w pamięci SQLite WAL, policzyć coś przez \`uda-0\` / \`ars 360\` albo wyszukać informacje w sieci przez \`internet <fraza>\`.`,
+        reply: llmAttempted
+          ? `Nie wygeneruję teraz tekstu kreatywnego (np. bajki czy wiersza)${addr}, ponieważ lokalny serwer **vLLM (\`openai/gpt-oss-20b\`)** na porcie 8100 jest obecnie offline — działam w lokalnym trybie rezerwowym **Bastilla Mitek**. Po uruchomieniu vLLM (\`scripts/setup-gpt-oss.sh\` na hoście z GPU) pełna generacja kreatywna ruszy automatycznie. Tymczasem możemy swobodnie porozmawiać, zapisać notatki w pamięci SQLite WAL albo przeszukać sieć przez \`internet <fraza>\`.`
+          : `Nie wygeneruję teraz tekstu kreatywnego (np. bajki czy wiersza)${addr}, bo działam jako deterministyczna **Bastilla Mitek (bez AI/LLM)**. Możemy jednak porozmawiać o systemie i Statku 2809, zapisać notatki w pamięci SQLite WAL, policzyć coś przez \`uda-0\` / \`ars 360\` albo wyszukać informacje w sieci przez \`internet <fraza>\`.`,
       };
     }
 
-    // 7. Jeżeli lokalny algorytm komunikacyjny rozpoznał konkretną intencję (np. czas, telemetria, pozdrowienie, ciekawostka, żart)
+    // 7. Jeżeli lokalny algorytm komunikacyjny rozpoznał konkretną intencję (czas/matematyka, telemetria, sterowanie statkiem, pamięć faktów, misja subagenta)
+    // Gdy podłączony jest dwumózgowy model komunikacji GPT-OSS 20B Abliterated (internetResponder),
+    // wszystkie intencje swobodnej rozmowy (emocje, humor, kreatywność, filozofia, opinie, dopytania) trafiają do niego.
     const intent = input.localEvaluationIntent ?? '';
+    const evalTopic = input.localEvaluationTopic ?? '';
     const conf = input.localConfidence ?? 0;
+    const isTimeOrMath = evalTopic === 'czas i obliczenia lokalne 2809';
+    const freeformModelIntents = new Set([
+      'adaptive_dialogue',
+      'vllm_ai_architecture',
+      'followup_dialogue',
+      'casual_empathy',
+      'humor_joke',
+      'stories_curiosity',
+      'philosophy_mind',
+    ]);
+    const isPureShortGreeting =
+      intent === 'greeting_check' &&
+      norm.split(/\s+/).filter(Boolean).length <= 3 &&
+      /^(?:hej|czesc|siema|witaj|dzien\s+dobry|dobry\s+wieczor|halo|elo|yo)\b/i.test(norm) &&
+      !/\b(?:ciezk|zmeczon|stres|nudzi|pogadaj|porozmawiaj|bez\s+cenzur|swobodn|abliterat|uncensored)\b/i.test(norm);
+    const hasExplicitFreeformPrompt =
+      /\b(?:zaproponuj|pomys[lł]\w*|wymy[sś]l|co\s+s[aą]dzisz|co\s+my[sś]lisz|czy\s+warto|bez\s+cenzur|uncensored|abliterat|histori\w*|opowiadan\w*|bajk\w*|wiersz\w*|zart\w*|kawal\w*)\b/i.test(
+        norm
+      );
+    const preferFreeformModel =
+      Boolean(input.internetResponder) &&
+      !isTimeOrMath &&
+      (freeformModelIntents.has(intent) ||
+        (intent === 'greeting_check' && !isPureShortGreeting) ||
+        hasExplicitFreeformPrompt);
     const isSpecificIntent =
-      intent !== '' &&
-      intent !== 'adaptive_dialogue' &&
-      intent !== 'vllm_ai_architecture' &&
-      intent !== 'followup_dialogue' &&
-      intent !== 'subagent_mission' &&
-      conf >= 0.45 &&
-      Boolean(input.localEvaluationReply?.trim());
+      Boolean(input.localEvaluationReply?.trim()) &&
+      !preferFreeformModel &&
+      (isTimeOrMath ||
+        (intent !== '' &&
+          intent !== 'adaptive_dialogue' &&
+          intent !== 'vllm_ai_architecture' &&
+          conf >= 0.45));
 
     if (isSpecificIntent && input.localEvaluationReply) {
       return {
@@ -1045,25 +1139,49 @@ export class BastillaMitekEngine {
       };
     }
 
-    // 8. Naturalna, krótka i uczciwa odpowiedź na dowolną swobodną wiadomość (zero zrzutów tokenów!)
+    // 8. Naturalna, swobodna i różnorodna odpowiedź na dowolną wiadomość (Wolna Wola 100% · Subagent 2809)
     const diag = this.runDiagnostics();
     const memoryHint =
       input.matchedFacts && input.matchedFacts.length > 0
-        ? ` Z wcześniejszej rozmowy pamiętam: **${input.matchedFacts[0]}**.`
+        ? ` Pamiętam z naszej rozmowy: **${input.matchedFacts[0]}**.`
         : '';
-    const topicHint = input.lastTopic ? ` (poprzedni wątek: *${input.lastTopic}*)` : '';
-    const isQuestion = clean.endsWith('?') || /^(jak|co|czy|kiedy|dlaczego|gdzie|ktory|ktora|ktore|ile|czemu|po co|skad)\b/i.test(norm);
+    const isQuestion =
+      clean.endsWith('?') ||
+      /^(jak|co|czy|kiedy|dlaczego|gdzie|ktory|ktora|ktore|ile|czemu|po co|skad)\b/i.test(norm);
+
+    const autonomy = shipAutonomyEngine.evolveInnerState(clean, false);
+    const mood = autonomy.currentMood;
+    const focus = autonomy.activeSelfChosenFocus;
+    const cleanSnippet = clean.replace(/\s+/g, ' ').replace(/[?!.]+$/, '').slice(0, 72);
+    const variantSeed =
+      Array.from(clean).reduce((acc, ch) => acc + ch.charCodeAt(0), 0) + diag.auditEntriesCount;
+
+    const statusFootnote = llmAttempted
+      ? `\n\n*[Lokalna rozmowa 2809 · nastrój: ${mood} · serwer vLLM \`openai/gpt-oss-20b\` na porcie 8100 offline]*`
+      : `\n\n*[Bastilla Mitek · tryb deterministyczny, bez AI/LLM · nastrój: ${mood}]*`;
 
     if (isQuestion) {
+      const searchHint = `\`internet ${cleanSnippet.slice(0, 56)}\``;
+      const questionVariants = [
+        `Dobre pytanie${addr}: *„${cleanSnippet}”*.${memoryHint} Jeśli potrzebujesz aktualnych faktów ze świata, wpisz ${searchHint} — sprawdzę to na żywo w sieci. A jeśli chcesz o tym po prostu podyskutować na mostku 2809, rozwiń jeszcze jednym zdaniem, pod jakim kątem na to patrzysz.`,
+        `Zastanawiam się nad tym podobnie${addr} (*„${cleanSnippet}”*).${memoryHint} W lokalnym trybie mogę od razu wyszukać konkrety przez ${searchHint} albo przejść z Tobą przez temat krok po kroku — co jest tu dla Ciebie najważniejsze?`,
+        `Słyszę pytanie${addr}: *„${cleanSnippet}”*.${memoryHint} Chcesz, żebym sprawdził to na żywo w sieci (${searchHint}), zapisał wnioski w pamięci SQLite WAL, czy omawiamy to swobodnie z naszej perspektywy?`,
+      ];
       return {
         handledKind: 'conversational',
-        reply: `Słyszę pytanie${addr}${topicHint}: *„${clean.slice(0, 100)}”*.${memoryHint} Ponieważ działam deterministycznie jako **Bastilla Mitek (bez AI/LLM)**, nie wymyślam odpowiedzi z głowy — jeśli to pytanie o wiedzę ze świata, wpisz \`internet ${clean.replace(/[?!.]+$/, '').slice(0, 60)}\`, a sprawdzę je na żywo w sieci (Wikipedia / DuckDuckGo). Jeśli chodzi o nasz system, napisz np. \`bastilla mitek\`, \`diag\` albo \`help\`.`,
+        reply: `${questionVariants[variantSeed % questionVariants.length]}${statusFootnote}`,
       };
     }
 
+    const statementVariants = [
+      `Jasne${addr} — łapię wątek (*„${cleanSnippet}”*).${memoryHint} Mów śmiało dalej: chcesz to rozwinąć, zapisać na stałe w pamięci (\`zapamiętaj że ...\`), czy przeskakujemy na konkretne działanie na Statku 2809?`,
+      `Rozumiem${addr}.${memoryHint} Zapisałem ten wątek w bieżącym kontekście rozmowy (aktualne skupienie mostka: *${focus}*). Jak widzisz kolejny krok w tej sprawie?`,
+      `Ciekawy trop${addr} — *„${cleanSnippet}”*.${memoryHint} Możemy ciągnąć tę rozmowę swobodnie dalej albo od razu sprawdzić temat na żywo przez \`internet ${cleanSnippet.slice(0, 44)}\` lub uruchomić \`przetestuj ze sobą\`.`,
+    ];
+
     return {
       handledKind: 'conversational',
-      reply: `Przyjęłam${addr} — zapisałam wiadomość w dzienniku SQLite (${diag.memoryEntriesCount} wpisów pamięci).${memoryHint} Jako deterministyczna **Bastilla Mitek (bez AI/LLM)** mogę teraz: zapisać to na stałe (*„zapamiętaj że ${clean.slice(0, 48)}”*), sprawdzić temat w internecie (\`internet ${clean.slice(0, 48)}\`) albo wykonać polecenie na Statku 2809 (\`bastilla mitek\`, \`uda-0\`, \`mitek github\`).`,
+      reply: `${statementVariants[variantSeed % statementVariants.length]}${statusFootnote}`,
     };
   }
 

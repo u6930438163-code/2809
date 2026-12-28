@@ -140,7 +140,7 @@ test('ShipStateStore seals persisted VM state on disk with 0600 permissions and 
     const secretMarker = 'TOP_SECRET_VM_MEMORY_MARKER_2809_XYZ';
     store.appendMessage({
       id: 'msg-crypto-test-1',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       role: 'user',
       senderName: 'Ty',
       content: secretMarker,
@@ -161,7 +161,7 @@ test('ShipStateStore seals persisted VM state on disk with 0600 permissions and 
 
     // Reload via a second store instance using the active encryption engine
     const reloaded = new ShipStateStore(dir);
-    const msgs = reloaded.getMessages('ship_2809');
+    const msgs = reloaded.getMessages('chan_gpt_oss');
     assert.ok(msgs.some((m) => m.content === secretMarker));
 
     // Rotate master key and reseal vault on disk
@@ -176,7 +176,7 @@ test('ShipStateStore seals persisted VM state on disk with 0600 permissions and 
     assert.equal(resealedEnv.keyEpoch, epochBefore + 1);
 
     const reloadedAfterRotation = new ShipStateStore(dir);
-    assert.ok(reloadedAfterRotation.getMessages('ship_2809').some((m) => m.content === secretMarker));
+    assert.ok(reloadedAfterRotation.getMessages('chan_gpt_oss').some((m) => m.content === secretMarker));
   } finally {
     cleanup();
   }
@@ -187,7 +187,7 @@ test('Deterministic chat commands szyfrowanie vm and rotacja kluczy emit 2809-ui
   try {
     const res = await processEncryptedShipTurn({
       text: 'szyfrowanie vm',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 40,
       tunnel: makeFakeTunnel(),
       store,
@@ -203,7 +203,7 @@ test('Deterministic chat commands szyfrowanie vm and rotacja kluczy emit 2809-ui
     const epochBefore = res.computerTelemetry.vmHypervisor?.encryption.keyEpoch ?? 1;
     const rotRes = await processEncryptedShipTurn({
       text: 'rotacja kluczy',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 41,
       tunnel: makeFakeTunnel(),
       store,
@@ -234,15 +234,15 @@ test('Persistent vault key survives restart and key rotation with keyPersister, 
 
     const store1 = new ShipStateStore(dir);
     store1.appendMessage({
-      id: 'msg-8ball-persist-1',
-      target: 'chan_8ball',
+      id: 'msg-gptoss-persist-1',
+      target: 'chan_gpt_oss',
       role: 'ship',
-      senderName: '8Ball · Null-Node',
-      content: 'TRWAŁA_PAMIĘĆ_8BALL_OK',
+      senderName: 'GPT-OSS 20B (vLLM ONLY)',
+      content: 'TRWAŁA_PAMIĘĆ_GPT_OSS_OK',
       ts: new Date().toISOString(),
       vpnSeq: 1,
       tunnelId: 'vpn-test',
-      engine: '8Ball · Null-Node · deterministic',
+      engine: 'vLLM LIVE · openai/gpt-oss-20b (LOCKED)',
     });
 
     // Simulate key rotation + server restart with persisted env values
@@ -253,8 +253,8 @@ test('Persistent vault key survives restart and key rotation with keyPersister, 
     // Re-init from persisted env (exact boot path)
     shipVmEncryption.reinitializeFromEnv(persistedKey, persistedEpoch);
     const store2 = new ShipStateStore(dir);
-    const restored = store2.getMessages('chan_8ball');
-    assert.ok(restored.some((m) => m.content === 'TRWAŁA_PAMIĘĆ_8BALL_OK' && m.senderName === '8Ball · Null-Node'));
+    const restored = store2.getMessages('chan_gpt_oss');
+    assert.ok(restored.some((m) => m.content === 'TRWAŁA_PAMIĘĆ_GPT_OSS_OK' && m.senderName === 'GPT-OSS 20B (vLLM ONLY)'));
 
     // Simulate unreadable file -> verify non-destructive backup is created instead of silent wipe
     fs.writeFileSync(filePath, '{"format":"ship-2809-aead-cascade-v1","profile":"QUANTUM_CASCADE_MAX","keyEpoch":99,"aadContext":"broken","saltB64":"AAAA","outerIvB64":"AAAA","outerTagB64":"AAAA","ciphertextB64":"AAAA"}', 'utf8');

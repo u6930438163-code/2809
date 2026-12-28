@@ -41,16 +41,28 @@ export function createInitialTelemetry(nowIso = new Date().toISOString()): ShipT
 export function createInitialMessages(nowIso = new Date().toISOString()): ShipMessage[] {
   return [
     {
-      id: `init-bastilla-${crypto.randomBytes(4).toString('hex')}`,
-      target: 'ship_2809',
+      id: `init-gptoss-${crypto.randomBytes(4).toString('hex')}`,
+      target: 'chan_gpt_oss',
       role: 'ship',
-      senderName: 'Bastilla Mitek',
+      senderName: 'GPT-OSS 20B (vLLM ONLY)',
       content:
-        'Cześć! Jestem **Bastilla Mitek** — główny moduł zarządzający **Statkiem Kosmicznym 2809**. Swobodną rozmowę prowadzi wyłącznie model **`openai/gpt-oss-20b` (GPT-OSS 20B przez vLLM Statku 2809 · `127.0.0.1:8100`)**, a polecenia systemowe, pamięć trwałą SQLite WAL, kolejkę `bastilla-mitek-worker` oraz `bastilla-spherical-daemon` wykonuję lokalnie. Możesz pisać naturalnie albo wpisać `bastilla mitek`, `vllm status`, `mitek kolejka`, `uda-0`, `mitek github` czy `help`.',
+        '**Kanał Zabezpieczony GPT-OSS 20B (`chan_gpt_oss` · `STRICT_VLLM_ONLY`):** Wyłączny kanał swobodnej rozmowy i poleceń Statku 2809 podłączony wyłącznie pod silnik **GPT-OSS 20B (`openai/gpt-oss-20b` / `@cf/openai/gpt-oss-20b`)**. Dostęp możliwy tylko przez szyfrowany tunel VPN E2E — Gemini oraz wszystkie inne kanały i fallbacki zostały trwale wyłączone.',
       ts: nowIso,
       vpnSeq: 0,
       tunnelId: 'system-init',
-      engine: 'Bastilla Mitek · openai/gpt-oss-20b (vLLM)',
+      engine: 'vLLM · openai/gpt-oss-20b (LOCKED)',
+    },
+    {
+      id: `init-bastilla-${crypto.randomBytes(4).toString('hex')}`,
+      target: 'chan_bastilla_mitek',
+      role: 'ship',
+      senderName: 'Bastilla Mitek (Subagent ARS-360)',
+      content:
+        '**Kanał Bastilla Mitek (`chan_bastilla_mitek` · SUBAGENT ARS-360):** Dedykowany kanał subagenta Bastilla Mitek do samooptymalizacji dowolnych systemów według algorytmu ARS-360, ekspansji i suwerennej analizy wieloaspektowej w pełnym szyfrowaniu VPN E2E. Silnik rzeczywisty: **`openai/gpt-oss-20b`** (Cloudflare Workers AI `@cf/openai/gpt-oss-20b` przez lokalny most vLLM na `http://127.0.0.1:8100/v1`).',
+      ts: nowIso,
+      vpnSeq: 0,
+      tunnelId: 'system-init',
+      engine: 'Bastilla Mitek · openai/gpt-oss-20b (Cloudflare Workers AI)',
     },
   ];
 }
@@ -113,28 +125,28 @@ export class ShipStateStore {
       const base = createEmptyShipState();
       const rawMessages =
         Array.isArray(raw.messages) && raw.messages.length > 0 ? raw.messages.slice(-MAX_MESSAGES) : base.messages;
-      const deletedChannels = new Set(['chan_aethelgard', 'chan_kaelen', 'chan_lyra', 'chan_global_omega']);
       const normalizedMessages = rawMessages
-        .filter(
-          (m) =>
-            !m.id.startsWith('init-comp-') &&
-            !m.id.startsWith('init-ship-') &&
-            !deletedChannels.has(m.target)
-        )
-        .map((m) => ({
-          ...m,
-          senderName:
-            m.role === 'user'
-              ? 'Ty'
-              : m.target === 'chan_8ball'
-                ? '8Ball · Null-Node'
-                : 'Bastilla Mitek',
-        }));
+        .filter((m) => m && typeof m === 'object' && (m.target === 'chan_gpt_oss' || m.target === 'chan_bastilla_mitek'))
+        .map((m) => {
+          const target: ChatTarget = m.target === 'chan_bastilla_mitek' ? 'chan_bastilla_mitek' : 'chan_gpt_oss';
+          const defaultSender = target === 'chan_bastilla_mitek' ? 'Bastilla Mitek (Orbital Frontier Apex)' : 'GPT-OSS 20B (vLLM ONLY)';
+          return {
+            ...m,
+            target,
+            senderName: m.role === 'user' ? (m.senderName || 'Ty') : (m.senderName || defaultSender),
+          };
+        });
+
+      // Ensure at least one welcome message for chan_bastilla_mitek if none loaded
+      const hasBastillaMsg = normalizedMessages.some((m) => m.target === 'chan_bastilla_mitek');
+      const messagesWithBastilla = hasBastillaMsg
+        ? normalizedMessages
+        : [...normalizedMessages, ...base.messages.filter((m) => m.target === 'chan_bastilla_mitek')];
 
       const loaded: ShipPersistedState = {
         version: 1,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
-        messages: normalizedMessages.length > 0 ? normalizedMessages : base.messages,
+        messages: messagesWithBastilla.length > 0 ? messagesWithBastilla : base.messages,
         shipTelemetry: raw.shipTelemetry ? { ...base.shipTelemetry, ...raw.shipTelemetry } : base.shipTelemetry,
         algorithmState: raw.algorithmState ? { ...base.algorithmState, ...raw.algorithmState } : base.algorithmState,
         vpnAuditLog: Array.isArray(raw.vpnAuditLog) ? raw.vpnAuditLog.slice(0, MAX_AUDIT_LOG) : [],
@@ -208,11 +220,7 @@ export class ShipStateStore {
   }
 
   clearMessages(target: ChatTarget): ShipMessage[] {
-    if (target === 'bridge') {
-      this.state.messages = this.state.messages.filter((m) => m.target !== 'bridge');
-    } else {
-      this.state.messages = this.state.messages.filter((m) => m.target !== target);
-    }
+    this.state.messages = this.state.messages.filter((m) => m.target !== target);
     this.save();
     return this.state.messages;
   }
@@ -253,4 +261,12 @@ export class ShipStateStore {
     this.state.vpnAuditLog = [entry, ...this.state.vpnAuditLog].slice(0, MAX_AUDIT_LOG);
     this.save();
   }
+
+  public resetToFactory(): ShipPersistedState {
+    const fresh = createEmptyShipState();
+    this.state = fresh;
+    this.save();
+    return fresh;
+  }
 }
+

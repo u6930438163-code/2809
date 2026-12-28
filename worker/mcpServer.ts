@@ -235,7 +235,7 @@ export async function executeMcpTool(
     return {
       data: {
         workerName: env.CLOUDFLARE_WORKER_NAME || 'ship-2809-edge',
-        accountId: env.CLOUDFLARE_ACCOUNT_ID || '8b4fc8cc0b4ff64c37b130683d86face',
+        accountId: env.CLOUDFLARE_ACCOUNT_ID || '',
         bindings: {
           kv: Boolean(env.SHIP_KV),
           d1: Boolean(env.SHIP_DB),

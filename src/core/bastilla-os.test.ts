@@ -216,7 +216,7 @@ test('Live Bastilla_OS integration: telemetry, BHR defense hook, and chat comman
   try {
     const bastillaRes = await processEncryptedShipTurn({
       text: 'bastilla os',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 90,
       tunnel: makeFakeTunnel(),
       store,
@@ -228,7 +228,7 @@ test('Live Bastilla_OS integration: telemetry, BHR defense hook, and chat comman
 
     const omegaRes = await processEncryptedShipTurn({
       text: 'omega test',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 91,
       tunnel: makeFakeTunnel(),
       store,
@@ -240,7 +240,7 @@ test('Live Bastilla_OS integration: telemetry, BHR defense hook, and chat comman
 
     const syncRes = await processEncryptedShipTurn({
       text: 'synchronizuj system',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 92,
       tunnel: makeFakeTunnel(),
       store,

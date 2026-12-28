@@ -3,14 +3,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim() || '8b4fc8cc0b4ff64c37b130683d86face';
+const ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
 const API_BASE = 'https://api.cloudflare.com/client/v4';
 const TOKEN = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
 const APPROVE_PAID = process.argv.includes('--approve-paid');
 
-if (!TOKEN) {
-  console.error('[2809 CF Provision] BŁĄD: Brak CLOUDFLARE_API_TOKEN w zmiennych środowiskowych.');
-  console.error('Ustaw CLOUDFLARE_API_TOKEN z uprawnieniami Workers Scripts:Edit, Workers KV:Edit, D1:Edit.');
+if (!ACCOUNT_ID || !TOKEN) {
+  console.error('[2809 CF Provision] BŁĄD: Brak CLOUDFLARE_ACCOUNT_ID lub CLOUDFLARE_API_TOKEN w zmiennych środowiskowych.');
+  console.error('Ustaw CLOUDFLARE_ACCOUNT_ID oraz CLOUDFLARE_API_TOKEN z uprawnieniami Workers Scripts:Edit, Workers KV:Edit, D1:Edit.');
   process.exit(1);
 }
 

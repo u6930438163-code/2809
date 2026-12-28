@@ -504,7 +504,7 @@ export const VpnTunnelView: React.FC<VpnTunnelViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-400 break-words">
-              Konto: <span className="font-mono text-cyan-300 break-all">{cloudflareState?.accountId || '8b4fc8cc0b4ff64c37b130683d86face'}</span> · Worker: <span className="font-mono text-slate-200 break-all">{cloudflareState?.workerName || 'ship-2809-edge'}</span> · Każdy status pochodzi z rzeczywistego sprawdzenia API, wiązań i endpointu MCP.
+              Konto: <span className="font-mono text-cyan-300 break-all">{cloudflareState?.accountId || 'NIE_UJAWNIONO / ENV'}</span> · Worker: <span className="font-mono text-slate-200 break-all">{cloudflareState?.workerName || 'ship-2809-edge'}</span> · Każdy status pochodzi z rzeczywistego sprawdzenia API, wiązań i endpointu MCP.
             </p>
           </div>
 

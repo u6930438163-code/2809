@@ -2,7 +2,7 @@
 
 ## Stan potwierdzony 27.12.2026
 
-- Konto Cloudflare `8b4fc8cc0b4ff64c37b130683d86face`, subdomena `bastilla-u6930438163`, dedykowany Worker `ship-2809-edge` (wdrożenie `20e3146faf054011ad7d27a96835f1fc`).
+- Konto Cloudflare `<CLOUDFLARE_ACCOUNT_ID>`, subdomena `bastilla-u6930438163`, dedykowany Worker `ship-2809-edge` (wdrożenie `20e3146faf054011ad7d27a96835f1fc`).
 - [Rzeczywisty health](https://ship-2809-edge.bastilla-u6930438163.workers.dev/api/cf/health) odpowiedział HTTP 200: `kv=true`, `d1=true`, `durableObject=true`, `r2=false`, `queue=false`, `aiGatewayConfigured=false`. Zdalne Preview URLs wyłączone; redakcja query-string w telemetrii Cloudflare rzeczywiście włączona.
 - D1 `ship-2809-db` = `8137cb2d-8e5e-4aff-a784-b7d60a9b59ff`: zastosowano istniejącą migrację `0001_init.sql` i potwierdzono 5 tabel (`ship_memory`, `ship_messages`, `system_events`, `mcp_audit_log`, `async_jobs`). KV `ship-2809-kv` = `f7b1d6a01c22419bacfc8e9839beb705`; Durable Object namespace `fc7ca6e0d4a04874864bdaee9bea4907`. Nie skopiowano prywatnych danych ani starych baz.
 - Protected `/api/cf/diagnostics`, `/mcp`, `/ws`, `/api/mcp/tools` i `/api/mcp/status` w realnym HTTP odmówiły dostępu (503, brak odpowiednich sekretów). To zamierzone, bezpieczne zachowanie, nie oznaka działającej inferencji. Worker jest bramą API, nie maszyną Linux/vLLM.
@@ -13,7 +13,7 @@
 Wartości niebędące sekretami:
 
 ```dotenv
-CLOUDFLARE_ACCOUNT_ID=8b4fc8cc0b4ff64c37b130683d86face
+CLOUDFLARE_ACCOUNT_ID=<CLOUDFLARE_ACCOUNT_ID>
 CLOUDFLARE_WORKER_NAME=ship-2809-edge
 CLOUDFLARE_WORKER_URL=https://ship-2809-edge.bastilla-u6930438163.workers.dev
 CLOUDFLARE_KV_NAMESPACE_ID=f7b1d6a01c22419bacfc8e9839beb705
@@ -22,9 +22,9 @@ MCP_SERVER_URL=https://ship-2809-edge.bastilla-u6930438163.workers.dev/mcp
 MCP_ENABLED=true
 MCP_CLIENT_MODE=local-api
 MCP_SI_ASK_ENABLED=true
-PRIMARY_PROVIDER=gemini
-FALLBACK_PROVIDER=vllm
-AUTO_FALLBACK=true
+PRIMARY_PROVIDER=vllm
+FALLBACK_PROVIDER=none
+AUTO_FALLBACK=false
 OPENAI_ENABLED=false
 OPENAI_REQUIRED=false
 VLLM_ENABLED=true

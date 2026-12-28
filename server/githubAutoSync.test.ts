@@ -264,7 +264,7 @@ describe('GitHub safe sync, auto-sync daemon & Bastilla Mitek function calling',
 
     const reply = await mitekLlmService.generateReply({
       text: 'Pokaż ostatni commit',
-      target: 'onboard_computer',
+      target: 'chan_gpt_oss',
       history: [],
       diagnostics: engine.runDiagnostics(),
       memoryEntries: [],

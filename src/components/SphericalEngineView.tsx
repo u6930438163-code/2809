@@ -11,6 +11,7 @@ import type {
   SphericalNullNodeBenchmarkReport,
 } from '../core/spherical-null-node';
 import { NullNodePanel, type NullNodeEvalParams } from './NullNodePanel';
+import { Ars360LabView } from './Ars360LabView';
 
 interface SphericalEngineViewProps {
   snapshot: Subagent2809MissionSnapshot | undefined;
@@ -33,6 +34,7 @@ interface SphericalEngineViewProps {
 
 type CanvasViewMode = 'sphere3d' | 'omni360';
 type TerminalTabMode = 'code' | 'console';
+type SphericalWorkspaceMode = 'ars360_lab' | 'rotor_3d';
 
 interface TerminalLogLine {
   id: string;
@@ -64,6 +66,7 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
   onEvaluateNullNode,
   onExecuteTerminalCommand,
 }) => {
+  const [workspaceMode, setWorkspaceMode] = useState<SphericalWorkspaceMode>('ars360_lab');
   const [segmentsCount, setSegmentsCount] = useState<number>(snapshot?.segmentsContracted ?? 5000);
   const [stepsPerSegment, setStepsPerSegment] = useState<number>(snapshot?.lastBenchmark.stepsPerSegment ?? 8);
   const [radius, setRadius] = useState<number>(snapshot?.radiusR ?? 100);
@@ -400,6 +403,7 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
   );
 
   useEffect(() => {
+    if (workspaceMode !== 'rotor_3d') return;
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -435,10 +439,45 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
       if (timerId !== null) clearTimeout(timerId);
       cancelAnimationFrame(raf);
     };
-  }, [canvasMode, drawCanvasFrame]);
+  }, [canvasMode, drawCanvasFrame, workspaceMode]);
 
   return (
     <div className="space-y-6">
+      {/* Workspace Mode Switcher: ARS-360 Research Lab vs 3D Rotor Sphere */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-800 bg-[#0d1118] px-4 py-2.5">
+        <div className="text-[11px] font-mono uppercase tracking-[0.14em] text-slate-400">
+          MODUŁ SFERYCZNY 2809 · WYBÓR PRZESTRZENI ROBOCZEJ
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('ars360_lab')}
+            className={`px-3 py-1.5 text-xs font-mono border cursor-pointer transition-colors ${
+              workspaceMode === 'ars360_lab'
+                ? 'border-cyan-500 bg-cyan-500/15 text-cyan-200 font-semibold'
+                : 'border-slate-800 bg-[#07090e] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+            }`}
+          >
+            Laboratorium ARS-360 (Monografia 2809)
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('rotor_3d')}
+            className={`px-3 py-1.5 text-xs font-mono border cursor-pointer transition-colors ${
+              workspaceMode === 'rotor_3d'
+                ? 'border-cyan-500 bg-cyan-500/15 text-cyan-200 font-semibold'
+                : 'border-slate-800 bg-[#07090e] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+            }`}
+          >
+            Silnik Sferyczny 3D &amp; Null-Node
+          </button>
+        </div>
+      </div>
+
+      {workspaceMode === 'ars360_lab' ? (
+        <Ars360LabView />
+      ) : (
+        <>
       {/* Top Workspace: Live 360° Sphere Canvas + 1-Step Contraction Simulator */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left: Interactive 360° Sphere Viewport */}
@@ -824,6 +863,8 @@ export const SphericalEngineView: React.FC<SphericalEngineViewProps> = ({
         busy={busy}
         onEvaluateNullNode={onEvaluateNullNode}
       />
+        </>
+      )}
     </div>
   );
 };

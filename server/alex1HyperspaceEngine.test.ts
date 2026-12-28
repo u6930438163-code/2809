@@ -174,7 +174,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
   try {
     const statusRes = await processEncryptedShipTurn({
       text: 'alex1 status',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 101,
       tunnel: makeFakeTunnel(),
       store,
@@ -186,7 +186,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
 
     const jumpRes = await processEncryptedShipTurn({
       text: 'alex1 jump BIN-42-HAMMING',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 102,
       tunnel: makeFakeTunnel(),
       store,
@@ -196,7 +196,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
 
     const vllmRes = await processEncryptedShipTurn({
       text: 'alex1 vllm hybrid',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 103,
       tunnel: makeFakeTunnel(),
       store,
@@ -206,7 +206,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
 
     const cmdRes = await processEncryptedShipTurn({
       text: 'alex1 dowodzenie',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 104,
       tunnel: makeFakeTunnel(),
       store,
@@ -216,7 +216,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
 
     const modRes = await processEncryptedShipTurn({
       text: 'alex1 moduly',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 105,
       tunnel: makeFakeTunnel(),
       store,
@@ -226,7 +226,7 @@ test('VPN E2E chat commands alex1, alex1 jump, alex1 vllm, alex1 dowodzenie, ale
 
     const debClientRes = await processEncryptedShipTurn({
       text: 'klient debian',
-      target: 'ship_2809',
+      target: 'chan_gpt_oss',
       vpnSeq: 106,
       tunnel: makeFakeTunnel(),
       store,

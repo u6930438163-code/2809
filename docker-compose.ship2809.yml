@@ -1,0 +1,96 @@
+# System 2809 / Statek 2809 — Self-hosting Docker Compose (>4 GB RAM)
+# Zero secrets stored here: configure .env (chmod 0600) on the target host.
+#
+# Usage:
+#   docker compose -f docker-compose.ship2809.yml up -d --build
+#   docker compose -f docker-compose.ship2809.yml --profile tunnel up -d --build
+#   docker compose -f docker-compose.ship2809.yml --profile tunnel --profile gpu up -d --build
+
+services:
+  system-2809:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: "system-${SHIP_ID:-2809}-app"
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      NODE_OPTIONS: "--max-old-space-size=${NODE_HEAP_MB:-8192}"
+      # With --profile gpu, set VLLM_BASE_URL=http://vllm:8100 in .env (not 127.0.0.1).
+    ports:
+      - "127.0.0.1:${SHIP_2809_BIND_PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
+    # Dynamic scaling range: soft floor reservation up to upper host cap
+    mem_reservation: "${SHIP_MEM_RESERVATION:-2g}"
+    mem_limit: "${SHIP_2809_MEM_LIMIT:-32g}"
+    cpus: "${SHIP_2809_CPUS:-4}"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: system-2809-cloudflared
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      system-2809:
+        condition: service_healthy
+    network_mode: "service:system-2809"
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+    security_opt:
+      - no-new-privileges:true
+
+  vllm:
+    image: vllm/vllm-openai:latest
+    container_name: system-2809-vllm
+    profiles: ["gpu"]
+    restart: unless-stopped
+    ipc: host
+    environment:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    ports:
+      - "127.0.0.1:8100:8100"
+    volumes:
+      - ./data/hf-cache:/root/.cache/huggingface
+    command:
+      - "--model"
+      - "${VLLM_HF_WEIGHTS:-huihui-ai/Huihui-gpt-oss-20b-abliterated}"
+      - "--served-model-name"
+      - "${VLLM_MODEL:-openai/gpt-oss-20b}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8100"
+      - "--max-model-len"
+      - "${VLLM_MAX_MODEL_LEN:-32768}"
+      - "--gpu-memory-utilization"
+      - "${VLLM_GPU_MEMORY_UTILIZATION:-0.92}"
+      - "--enable-auto-tool-choice"
+      - "--tool-call-parser"
+      - "harmony"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

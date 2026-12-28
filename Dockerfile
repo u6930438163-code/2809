@@ -22,6 +22,8 @@ COPY server.ts ./server.ts
 COPY server ./server
 COPY src ./src
 COPY worker ./worker
+COPY migrations ./migrations
+COPY scripts ./scripts
 COPY metadata.json ./metadata.json
 COPY tsconfig.json ./tsconfig.json
 COPY vite.config.ts ./vite.config.ts
@@ -30,4 +32,4 @@ RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 
 EXPOSE 8080
-CMD ["node", "--import", "tsx", "server.ts"]
+CMD ["npx", "tsx", "server.ts"]

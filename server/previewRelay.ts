@@ -102,7 +102,7 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
       timer.unref?.();
     }
   };
-  return {
+  const instance = {
     configured:Boolean(creds),
     tick,
     getStatus():PreviewRelayStatus{
@@ -112,4 +112,11 @@ export function createPreviewRelayAgent(ask:(question:string,context:string)=>Pr
     start(){if(!creds||stopped||timer)return;running=true;timer=setTimeout(run,0);timer.unref?.();},
     stop(){stopped=true;running=false;if(timer){clearTimeout(timer);timer=undefined;}},
   };
+  activePreviewRelayAgent = instance;
+  return instance;
+}
+
+let activePreviewRelayAgent: ReturnType<typeof createPreviewRelayAgent> | null = null;
+export function getActivePreviewRelayStatus(): PreviewRelayStatus | null {
+  return activePreviewRelayAgent ? activePreviewRelayAgent.getStatus() : null;
 }

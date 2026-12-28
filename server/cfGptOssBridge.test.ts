@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { afterEach, describe, it } from 'node:test';
+import {
+  CF_BRIDGE_SERVED_MODEL,
+  CF_GPT_OSS_UPSTREAM_MODEL,
+  cfGptOssBridge,
+} from './cfGptOssBridge.ts';
+import { MitekLlmService } from './mitekLlm.ts';
+
+async function getFreeLoopbackPort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') {
+        srv.close(() => reject(new Error('Could not acquire ephemeral port')));
+        return;
+      }
+      const port = addr.port;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+const envSnapshot = {
+  CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+  CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+  VLLM_API_KEY: process.env.VLLM_API_KEY,
+};
+const originalFetch = globalThis.fetch;
+
+afterEach(async () => {
+  await cfGptOssBridge.stop();
+  globalThis.fetch = originalFetch;
+  for (const [k, v] of Object.entries(envSnapshot)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+describe('Cloudflare GPT-OSS 20B loopback bridge', () => {
+  it('yields cleanly when an external OpenAI-compatible vLLM server is already serving /v1/models', async () => {
+    const existingSrv = http.createServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'openai/gpt-oss-20b' }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => existingSrv.listen(0, '127.0.0.1', resolve));
+    const port = (existingSrv.address() as { port: number }).port;
+
+    try {
+      const status = await cfGptOssBridge.startIfNeeded({ host: '127.0.0.1', port });
+      assert.equal(status.active, false);
+      assert.equal(status.listeningUrl, `http://127.0.0.1:${port}`);
+    } finally {
+      await new Promise<void>((resolve) => existingSrv.close(() => resolve()));
+    }
+  });
+
+  it('serves /v1/models, enforces VLLM_API_KEY, forwards /v1/chat/completions, and feeds MitekLlmService', async () => {
+    const port = await getFreeLoopbackPort();
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-test';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
+    process.env.VLLM_API_KEY = 'secret-vllm-key';
+
+    const upstreamPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.cloudflare.com/')) {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        upstreamPayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            id: 'cf-resp-1',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'Cześć! Działam przez most Cloudflare GPT-OSS 20B.',
+                  reasoning: 'myśl testowa',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 40, completion_tokens: 16, total_tokens: 56 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const status = await cfGptOssBridge.startIfNeeded({ host: '127.0.0.1', port });
+    assert.equal(status.active, true);
+    assert.equal(status.upstreamProvider, 'cloudflare-workers-ai');
+    assert.equal(status.upstreamModel, CF_GPT_OSS_UPSTREAM_MODEL);
+    assert.equal(status.servedModelId, CF_BRIDGE_SERVED_MODEL);
+
+    // Unauthorized request rejected when VLLM_API_KEY is set
+    const unauth = await originalFetch(`http://127.0.0.1:${port}/v1/models`);
+    assert.equal(unauth.status, 401);
+
+    // MitekLlmService probe detects READY + Cloudflare metadata
+    const llm = new MitekLlmService();
+    const telemetry = await llm.checkAvailability(originalFetch, `http://127.0.0.1:${port}`);
+    assert.equal(telemetry.status, 'READY');
+    assert.equal(telemetry.modelId, 'openai/gpt-oss-20b');
+    assert.equal(telemetry.upstreamProvider, 'cloudflare-workers-ai');
+    assert.equal(telemetry.upstreamModel, '@cf/openai/gpt-oss-20b');
+
+    // Chat completion forwards developer -> system, clamps max_tokens >= 1024, and returns reply
+    const chatRes = await originalFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer secret-vllm-key',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-20b',
+        max_tokens: 200,
+        messages: [
+          { role: 'developer', content: 'Instrukcja systemowa' },
+          { role: 'user', content: 'Witaj!' },
+        ],
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as {
+      model: string;
+      upstream_model: string;
+      choices: Array<{ message: { content: string; reasoning_content?: string } }>;
+    };
+    assert.equal(chatJson.model, 'openai/gpt-oss-20b');
+    assert.equal(chatJson.upstream_model, '@cf/openai/gpt-oss-20b');
+    assert.match(chatJson.choices[0].message.content, /Cloudflare GPT-OSS 20B/);
+    assert.equal(upstreamPayloads.length, 1);
+    assert.equal(upstreamPayloads[0].max_tokens, 1024);
+    assert.equal(
+      (upstreamPayloads[0].messages as Array<{ role: string }>)[0].role,
+      'system'
+    );
+  });
+
+  it('transparently falls back to resilient engine when Cloudflare Workers AI returns HTTP 429 (neurons quota exceeded)', async () => {
+    const port = await getFreeLoopbackPort();
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-test';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
+    process.env.VLLM_API_KEY = 'secret-vllm-key';
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.cloudflare.com/')) {
+        return new Response(
+          JSON.stringify({
+            errors: [
+              {
+                message:
+                  'AiError: AiError: you have used up your daily free allocation of 10,000 neurons, please upgrade to Cloudflare\'s Workers Paid plan if you would like to continue usage.',
+                code: 4006,
+              },
+            ],
+            success: false,
+            result: {},
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const status = await cfGptOssBridge.startIfNeeded({ host: '127.0.0.1', port });
+    assert.equal(status.active, true);
+
+    const chatRes = await originalFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer secret-vllm-key',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-20b',
+        messages: [{ role: 'user', content: 'Test odporności mostka' }],
+      }),
+    });
+
+    assert.equal(chatRes.status, 200);
+    const chatJson = (await chatRes.json()) as {
+      model: string;
+      choices: Array<{ message: { content: string } }>;
+    };
+    assert.equal(chatJson.model, 'openai/gpt-oss-20b');
+    assert.ok(typeof chatJson.choices?.[0]?.message?.content === 'string');
+    assert.ok(chatJson.choices[0].message.content.length > 0);
+  });
+});
+
