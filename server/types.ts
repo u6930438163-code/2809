@@ -667,6 +667,65 @@ export interface BastillaSubagentTelemetry {
   updatedAt: string;
 }
 
+export type GptOssMissionStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+
+export type GptOssSubagentProvider = 'vllm' | 'ollama';
+
+export type GptOssSubagentProviderMode = 'auto' | 'vllm' | 'ollama';
+
+export interface GptOssMissionStep {
+  id: string;
+  ts: string;
+  round: number;
+  tool: string;
+  target: string;
+  ok: boolean;
+  durationMs: number;
+  summary: string;
+  changeId?: string;
+}
+
+export interface GptOssMissionRecord {
+  id: string;
+  title: string;
+  directive: string;
+  status: GptOssMissionStatus;
+  provider: GptOssSubagentProvider | null;
+  providerMode: GptOssSubagentProviderMode;
+  modelId: string;
+  allowWrite: boolean;
+  maxRounds: number;
+  roundsUsed: number;
+  result: string | null;
+  error: string | null;
+  steps: GptOssMissionStep[];
+  changeIds: string[];
+  latencyMs: number | null;
+  tokensPerSecond: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface GptOssSubagentTelemetry {
+  agentId: 'GPT-OSS-20B-MISSION-SUBAGENT';
+  modelId: string;
+  activeProvider: GptOssSubagentProvider | null;
+  providerStatus: ChatModelTelemetry['status'];
+  vllmBaseUrl: string;
+  ollamaBaseUrl: string;
+  vllmStatus: ChatModelTelemetry['status'];
+  ollamaStatus: ChatModelTelemetry['status'];
+  lastError: string | null;
+  tools: string[];
+  runningMissionId: string | null;
+  counts: Record<GptOssMissionStatus, number>;
+  missions: GptOssMissionRecord[];
+  snapshots: BastillaSubagentSnapshotInfo[];
+  updatedAt: string;
+}
+
 export interface BastillaKnowledgeEntry {
   id: string;
   topic: string;
@@ -877,6 +936,7 @@ export interface OnboardComputerTelemetry {
   cloudflareState?: CloudflareLiveReport;
   bastillaOs?: BastillaOsSnapshot;
   subagentState?: BastillaSubagentTelemetry;
+  gptOssSubagentState?: GptOssSubagentTelemetry;
   knowledgeDbState?: BastillaDatabaseTelemetry;
   internetState?: BastillaInternetTelemetry;
   triumvirateState?: SyntheticTriumvirateSnapshot;
@@ -1025,6 +1085,25 @@ export type DecryptedVpnAction =
       directive?: string;
       query?: string;
       target: ChatTarget;
+    }
+  | {
+      kind: 'gpt_oss_subagent_control';
+      action:
+        | 'probe'
+        | 'dispatch_mission'
+        | 'run_mission'
+        | 'cancel_mission'
+        | 'delete_mission'
+        | 'rollback_change';
+      title?: string;
+      directive?: string;
+      missionId?: string;
+      changeId?: string;
+      allowWrite?: boolean;
+      providerMode?: GptOssSubagentProviderMode;
+      maxRounds?: number;
+      runAsync?: boolean;
+      target: ChatTarget;
     };
 
 export interface VpnDecryptedResponsePayload {
@@ -1042,7 +1121,8 @@ export interface VpnDecryptedResponsePayload {
     | 'debian_updated'
     | 'cf_updated'
     | 'upload_ack'
-    | 'subagent_updated';
+    | 'subagent_updated'
+    | 'gpt_oss_subagent_updated';
   ok: boolean;
   tunnel: VpnTunnelPublicState;
   shipTelemetry: ShipTelemetry;
@@ -1057,6 +1137,8 @@ export interface VpnDecryptedResponsePayload {
   nullNodeAdvisory?: Ship2809ControlAdvisory;
   nullNodeSourceCode?: string;
   cfToolResult?: { ok: boolean; status: number; data: unknown; error?: string };
+  gptOssMission?: GptOssMissionRecord;
+  gptOssRollbackResult?: { ok: boolean; changeId: string; path?: string; action?: 'restored' | 'deleted'; error?: string };
   uploadAck?: {
     uploadId: string;
     chunkIndex: number;

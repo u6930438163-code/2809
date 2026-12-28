@@ -25,6 +25,7 @@ import { bastillaMitekWorker } from './bastilla-mitek-worker.ts';
 import { bastillaSphericalDaemon } from './bastilla-spherical-daemon.ts';
 import { shipBastillaOs } from './bastillaOsEngine.ts';
 import { shipBastillaSubagent } from './bastillaSubagent.ts';
+import { shipGptOssSubagent } from './gptOssSubagent.ts';
 import { shipBastillaWebEngine } from './bastillaWebEngine.ts';
 import { shipCloudflareBridge } from './cloudflareBridge.ts';
 import { evaluateLocalCommunicationTurn, normalizePolishText } from './communicationAlgorithm.ts';
@@ -161,6 +162,7 @@ export function collectOnboardComputerTelemetry(store?: ShipStateStore): Onboard
         : undefined
     ),
     subagentState: shipBastillaSubagent.getTelemetry(),
+    gptOssSubagentState: shipGptOssSubagent.getTelemetry(),
     knowledgeDbState: shipBastillaKnowledgeDb.getUnifiedTelemetry(store),
     internetState: shipBastillaWebEngine.getTelemetry(),
     sampledAt: new Date().toISOString(),
@@ -490,6 +492,7 @@ function tryHandleDeterministicCommand(params: {
         '- `internet <zapytanie>` / `web <zapytanie>` / `url <https://...>` — wyszukiwanie na żywo w internecie (Wikipedia PL/EN + DuckDuckGo + SSRF Guard) z zapisem do SQLite',
         '- `bastilla os` / `bastilla` / `omega test` — pełny status **Bastilla_OS Orbital Core** (SSP nad VPN E2E, BHR 4π sr, Mesh MOS, Protokół Omega OVR-2809)',
         '- `subagent status` / `subagent typecheck` / `subagent test` / `subagent build` / `subagent szukaj <fraza>` / `subagent pliki [katalog]` / `subagent czytaj <plik>` / `subagent rollback <id>` — narzędzia diagnostyczne projektu',
+        '- `gpt-oss subagent` / `gpt-oss misja: <treść>` / `gpt-oss misje` / `gpt-oss wynik <id>` / `gpt-oss uruchom <id>` / `gpt-oss anuluj <id>` / `gpt-oss rollback <changeId>` — **Subagent Misji GPT-OSS 20B** (vLLM/Ollama + pełne narzędzia projektu R/W z rollbackiem + SQLite WAL)',
         '- `vllm` / `vllm status` / `engine status` / `model status` — live status jedynego modelu rozmowy **GPT-OSS 20B (`openai/gpt-oss-20b`)** przez **vLLM Statku 2809** (`127.0.0.1:8100`)',
         '- `sphere` / `sphere bench [N]` / `sphere fold <N>` — test Sferycznego Silnika 1-Krokowego (O(N) -> O(1))',
         '- `sphere render` — skan 360° omnidirectional („sfera widzi każdą stronę naraz”)',
@@ -2227,6 +2230,347 @@ async function tryHandleCloudflareCommand(cleanText: string): Promise<{
   return { handled: false, content: '' };
 }
 
+async function tryHandleGptOssSubagentCommand(
+  cleanText: string,
+  store: ShipStateStore
+): Promise<{ handled: boolean; content: string }> {
+  const trimmed = cleanText.trim();
+  const lower = trimmed.toLowerCase();
+
+  // 1. Subagent overview & provider status
+  if (
+    lower === 'gpt-oss subagent' ||
+    lower === 'subagent gpt-oss' ||
+    lower === 'subagent gpt-oss status' ||
+    lower === 'gpt-oss subagent status' ||
+    lower === 'gpt-oss 20b' ||
+    lower === 'gpt-oss 20b status' ||
+    lower === 'gpt oss subagent'
+  ) {
+    let tel = shipGptOssSubagent.getTelemetry();
+    if (tel.providerStatus === 'UNVERIFIED') {
+      tel = await shipGptOssSubagent.checkAvailability();
+    }
+
+    const metricsCard = JSON.stringify({
+      type: 'metrics',
+      title: 'Subagent Misji · GPT-OSS 20B (vLLM / Ollama · SQLite WAL)',
+      items: [
+        {
+          label: 'Status silnika',
+          value: tel.providerStatus,
+          delta: tel.activeProvider
+            ? `${tel.activeProvider.toUpperCase()} · ${tel.modelId}`
+            : `vLLM:${tel.vllmStatus} · Ollama:${tel.ollamaStatus}`,
+          tone: tel.providerStatus === 'READY' || tel.providerStatus === 'GENERATING' ? 'emerald' : 'amber',
+          progressPct: tel.providerStatus === 'READY' || tel.providerStatus === 'GENERATING' ? 100 : 25,
+        },
+        {
+          label: 'Narzędzia projektu',
+          value: String(tel.tools.length),
+          unit: 'narzędzi',
+          delta: 'Odczyt, wyszukiwanie, bezpieczny zapis/patch + rollback, typecheck/test/build',
+          tone: 'cyan',
+          progressPct: 100,
+        },
+        {
+          label: 'Misje ukończone',
+          value: String(tel.counts.COMPLETED),
+          delta: `RUNNING:${tel.counts.RUNNING} · QUEUED:${tel.counts.QUEUED} · FAILED:${tel.counts.FAILED}`,
+          tone: tel.counts.FAILED > 0 ? 'amber' : 'emerald',
+          progressPct: 100,
+        },
+      ],
+    });
+
+    const actionsCard = JSON.stringify({
+      type: 'actions',
+      title: 'Szybkie akcje Subagenta GPT-OSS 20B',
+      items: [
+        { label: 'Lista misji GPT-OSS', prompt: 'gpt-oss misje', tone: 'primary' },
+        {
+          label: 'Misja: audyt TypeScript i testów',
+          prompt: 'gpt-oss misja: Przejrzyj strukturę projektu, uruchom typecheck oraz testy i przygotuj zwięzły raport stanu.',
+          tone: 'secondary',
+        },
+        { label: 'Odśwież status', prompt: 'gpt-oss subagent', tone: 'secondary' },
+      ],
+    });
+
+    const rows = tel.missions.slice(0, 8).map((m) => ({
+      id: m.id,
+      status: m.status,
+      tytul: m.title,
+      kroki: String(m.steps.length),
+      zmiany: m.changeIds.length > 0 ? m.changeIds.join(', ') : '—',
+    }));
+
+    const parts = [
+      `### Subagent Misji · GPT-OSS 20B (\`${tel.agentId}\`)`,
+      `- Model: \`${tel.modelId}\` · Aktywny dostawca: \`${tel.activeProvider ?? 'OFFLINE'}\` (\`vLLM @ ${tel.vllmBaseUrl}\` / \`Ollama @ ${tel.ollamaBaseUrl}\`)`,
+      `- Zlecanie misji: wpisz \`gpt-oss misja: <treść zadania>\` (dodaj \`[ro]\` na początku dla trybu tylko do odczytu) lub użyj panelu **Komputer Pokładowy → Subagent Misji GPT-OSS 20B**.`,
+      ...(tel.lastError ? [`- Diagnostyka dostawcy: ${tel.lastError}`] : []),
+      '',
+      '```2809-ui',
+      metricsCard,
+      '```',
+    ];
+
+    if (rows.length > 0) {
+      const tableCard = JSON.stringify({
+        type: 'table',
+        title: `Ostatnie misje GPT-OSS 20B (${tel.missions.length})`,
+        columns: [
+          { key: 'id', label: 'ID' },
+          { key: 'status', label: 'Status' },
+          { key: 'tytul', label: 'Misja' },
+          { key: 'kroki', label: 'Kroki' },
+          { key: 'zmiany', label: 'Snapshoty' },
+        ],
+        rows,
+      });
+      parts.push('', '```2809-ui', tableCard, '```');
+    }
+
+    parts.push('', '```2809-ui', actionsCard, '```');
+    return { handled: true, content: parts.join('\n') };
+  }
+
+  // 2. List missions
+  if (
+    lower === 'gpt-oss misje' ||
+    lower === 'gpt-oss lista' ||
+    lower === 'subagent gpt-oss misje' ||
+    lower === 'gpt-oss 20b misje'
+  ) {
+    const missions = shipGptOssSubagent.listMissions(20);
+    if (missions.length === 0) {
+      return {
+        handled: true,
+        content:
+          '**Subagent GPT-OSS 20B:** brak zapisanych misji w SQLite WAL. Zleć pierwszą misję komendą `gpt-oss misja: <treść zadania>` albo z zakładki **Komputer Pokładowy**.',
+      };
+    }
+
+    const tableCard = JSON.stringify({
+      type: 'table',
+      title: `Kolejka i historia misji GPT-OSS 20B (${missions.length})`,
+      columns: [
+        { key: 'id', label: 'ID' },
+        { key: 'status', label: 'Status' },
+        { key: 'tryb', label: 'Tryb' },
+        { key: 'misja', label: 'Misja' },
+        { key: 'kroki', label: 'Kroki' },
+      ],
+      rows: missions.map((m) => ({
+        id: m.id,
+        status: m.status,
+        tryb: m.allowWrite ? 'R/W + rollback' : 'Tylko odczyt',
+        misja: m.title,
+        kroki: `${m.steps.length} (${m.roundsUsed}/${m.maxRounds} rund)`,
+      })),
+    });
+
+    const latest = missions[0];
+    const actionsCard = JSON.stringify({
+      type: 'actions',
+      title: 'Podgląd ostatniej misji',
+      items: [
+        { label: `Raport ${latest.id}`, prompt: `gpt-oss wynik ${latest.id}`, tone: 'primary' },
+        ...(latest.status === 'FAILED' || latest.status === 'CANCELLED'
+          ? [{ label: `Ponów ${latest.id}`, prompt: `gpt-oss uruchom ${latest.id}`, tone: 'secondary' as const }]
+          : []),
+        ...(latest.status === 'RUNNING' || latest.status === 'QUEUED'
+          ? [{ label: `Anuluj ${latest.id}`, prompt: `gpt-oss anuluj ${latest.id}`, tone: 'secondary' as const }]
+          : []),
+      ],
+    });
+
+    return {
+      handled: true,
+      content: [
+        `**Subagent GPT-OSS 20B** — zapisane misje w SQLite WAL (szczegóły przez \`gpt-oss wynik <id>\`):`,
+        '',
+        '```2809-ui',
+        tableCard,
+        '```',
+        '',
+        '```2809-ui',
+        actionsCard,
+        '```',
+      ].join('\n'),
+    };
+  }
+
+  // 3. Inspect specific mission result/report
+  const inspectMatch = trimmed.match(
+    /^(?:gpt-oss(?:\s+20b)?|subagent\s+gpt-oss)\s+(?:wynik|raport|status|misja)\s+(goss-[a-f0-9]+)$/i
+  );
+  if (inspectMatch) {
+    const id = inspectMatch[1].toLowerCase();
+    const mission = shipGptOssSubagent.getMission(id);
+    if (!mission) {
+      return { handled: true, content: `**Subagent GPT-OSS 20B:** nie znaleziono misji \`${id}\`.` };
+    }
+
+    const parts = [
+      `### Misja GPT-OSS 20B \`${mission.id}\` — **${mission.status}**`,
+      `- Tytuł: **${mission.title}**`,
+      `- Model / dostawca: \`${mission.modelId}\` (${mission.provider ?? mission.providerMode}) · Uprawnienia: \`${mission.allowWrite ? 'R/W + rollback + checki' : 'tylko odczyt'}\``,
+      `- Rundy: \`${mission.roundsUsed}/${mission.maxRounds}\` · Narzędzia: \`${mission.steps.length}\`${mission.latencyMs !== null ? ` · Czas: \`${mission.latencyMs} ms\`` : ''}${mission.tokensPerSecond !== null ? ` · Tempo: \`${mission.tokensPerSecond} tok/s\`` : ''}`,
+      ...(mission.changeIds.length > 0 ? [`- Snapshoty zmian (rollback): ${mission.changeIds.map((c) => `\`${c}\``).join(', ')}`] : []),
+    ];
+
+    if (mission.error) {
+      parts.push('', `> **Błąd / status:** ${mission.error}`);
+    }
+    if (mission.result) {
+      parts.push('', '#### Raport końcowy GPT-OSS 20B', mission.result);
+    }
+    if (mission.steps.length > 0) {
+      const stepsTable = JSON.stringify({
+        type: 'table',
+        title: `Dziennik narzędzi misji ${mission.id} (${mission.steps.length})`,
+        columns: [
+          { key: 'runda', label: 'Runda' },
+          { key: 'narzedzie', label: 'Narzędzie' },
+          { key: 'cel', label: 'Cel' },
+          { key: 'wynik', label: 'Wynik' },
+        ],
+        rows: mission.steps.slice(0, 25).map((s) => ({
+          runda: String(s.round),
+          narzedzie: s.tool,
+          cel: s.target,
+          wynik: `${s.ok ? 'OK' : 'BŁĄD'} (${s.durationMs} ms) — ${s.summary}`,
+        })),
+      });
+      parts.push('', '```2809-ui', stepsTable, '```');
+    }
+
+    const quickItems: Array<{ label: string; prompt: string; tone: 'primary' | 'secondary' }> = [
+      { label: 'Odśwież wynik', prompt: `gpt-oss wynik ${mission.id}`, tone: 'primary' },
+      ...mission.changeIds.slice(0, 3).map((chg) => ({
+        label: `Cofnij ${chg}`,
+        prompt: `gpt-oss rollback ${chg}`,
+        tone: 'secondary' as const,
+      })),
+    ];
+    if (mission.status === 'FAILED' || mission.status === 'CANCELLED') {
+      quickItems.push({ label: 'Ponów misję', prompt: `gpt-oss uruchom ${mission.id}`, tone: 'secondary' });
+    }
+    parts.push(
+      '',
+      '```2809-ui',
+      JSON.stringify({ type: 'actions', title: `Akcje dla misji ${mission.id}`, items: quickItems }),
+      '```'
+    );
+
+    return { handled: true, content: parts.join('\n') };
+  }
+
+  // 4. Retry / run existing mission
+  const runMatch = trimmed.match(
+    /^(?:gpt-oss(?:\s+20b)?|subagent\s+gpt-oss)\s+(?:uruchom|ponow|ponów|run|retry)\s+(goss-[a-f0-9]+)$/i
+  );
+  if (runMatch) {
+    const id = runMatch[1].toLowerCase();
+    try {
+      const mission = shipGptOssSubagent.startMissionAsync(id);
+      return {
+        handled: true,
+        content: `**Subagent GPT-OSS 20B** ponownie zakolejkował i uruchomił misję \`${mission.id}\` (*„${mission.title}”*). Sprawdź postęp komendą \`gpt-oss wynik ${mission.id}\` lub w zakładce **Komputer Pokładowy**.`,
+      };
+    } catch (err) {
+      return {
+        handled: true,
+        content: `**Subagent GPT-OSS 20B:** ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  // 5. Cancel mission
+  const cancelMatch = trimmed.match(
+    /^(?:gpt-oss(?:\s+20b)?|subagent\s+gpt-oss)\s+(?:anuluj|cancel|stop)\s+(goss-[a-f0-9]+)$/i
+  );
+  if (cancelMatch) {
+    const id = cancelMatch[1].toLowerCase();
+    const res = shipGptOssSubagent.cancelMission(id);
+    return {
+      handled: true,
+      content: res.ok
+        ? `**Subagent GPT-OSS 20B** anulował misję \`${id}\`.`
+        : `**Subagent GPT-OSS 20B:** ${res.error || 'Nie udało się anulować misji.'}`,
+    };
+  }
+
+  // 6. Rollback change created by GPT-OSS subagent
+  const rollbackMatch = trimmed.match(
+    /^(?:gpt-oss(?:\s+20b)?|subagent\s+gpt-oss)\s+rollback\s+([a-zA-Z0-9_-]+)$/i
+  );
+  if (rollbackMatch) {
+    const changeId = rollbackMatch[1].trim();
+    const res = shipGptOssSubagent.rollbackChange(changeId);
+    return {
+      handled: true,
+      content: res.ok
+        ? `**Subagent GPT-OSS 20B** cofnął zmianę \`${res.changeId}\` (plik \`${res.path}\`, operacja: **${res.action}**).`
+        : `**Subagent GPT-OSS 20B:** nie udało się cofnąć \`${changeId}\` — ${res.error}.`,
+    };
+  }
+
+  // 7. Dispatch new mission to GPT-OSS 20B subagent
+  const dispatchMatch = trimmed.match(
+    /^(?:(?:gpt-oss(?:\s+20b)?|gpt\s+oss(?:\s+20b)?|subagent\s+gpt-oss(?:\s+20b)?)\s+(?:misj[aeę]|zadanie)\s*[:=\-–—]?\s*|misj[aeę]\s+(?:dla\s+)?(?:subagenta\s+)?gpt[- ]?oss(?:\s+20b)?\s*[:=\-–—]\s*)(.+)$/i
+  );
+  if (dispatchMatch) {
+    let rawDirective = dispatchMatch[1].trim();
+    let allowWrite = true;
+    const roPrefix = rawDirective.match(/^\[(?:ro|readonly|read-only)\]\s*/i);
+    if (roPrefix) {
+      allowWrite = false;
+      rawDirective = rawDirective.slice(roPrefix[0].length).trim();
+    }
+    if (!rawDirective) {
+      return {
+        handled: true,
+        content: '**Subagent GPT-OSS 20B:** podaj treść misji, np. `gpt-oss misja: sprawdź błędy TypeScript w server/ i uruchom testy`.',
+      };
+    }
+
+    const mission = shipGptOssSubagent.dispatchMissionAsync({
+      directive: rawDirective,
+      allowWrite,
+    });
+    store.addDirective(`Subagent GPT-OSS 20B [${mission.id}]: ${mission.title}`);
+
+    const actionsCard = JSON.stringify({
+      type: 'actions',
+      title: `Śledzenie misji ${mission.id}`,
+      items: [
+        { label: `Sprawdź wynik ${mission.id}`, prompt: `gpt-oss wynik ${mission.id}`, tone: 'primary' },
+        { label: 'Lista wszystkich misji', prompt: 'gpt-oss misje', tone: 'secondary' },
+        { label: `Anuluj ${mission.id}`, prompt: `gpt-oss anuluj ${mission.id}`, tone: 'secondary' },
+      ],
+    });
+
+    return {
+      handled: true,
+      content: [
+        `**Subagent GPT-OSS 20B** przyjął i uruchomił misję **\`${mission.id}\`**!`,
+        `- Dyrektywa: *„${mission.directive}”*`,
+        `- Tryb uprawnień: \`${mission.allowWrite ? 'Pełny R/W + rollback + typecheck/test/build' : 'Tylko odczyt i diagnostyka'}\` · Model docelowy: \`${mission.modelId}\``,
+        `- Postęp na żywo jest widoczny w zakładce **Komputer Pokładowy → Subagent Misji GPT-OSS 20B** oraz przez \`gpt-oss wynik ${mission.id}\`.`,
+        '',
+        '```2809-ui',
+        actionsCard,
+        '```',
+      ].join('\n'),
+    };
+  }
+
+  return { handled: false, content: '' };
+}
+
 async function tryHandleSubagentCommand(
   cleanText: string,
   store: ShipStateStore
@@ -3141,12 +3485,16 @@ export async function processEncryptedShipTurn(params: {
   }
   const bastillaMaxCmd =
     attachments.length === 0 ? await tryHandleBastillaMaxCommand(cleanText, params.store) : { handled: false, content: '' };
-  const subagentCmd =
+  const gptOssSubagentCmd =
     attachments.length === 0 && !bastillaMaxCmd.handled
+      ? await tryHandleGptOssSubagentCommand(cleanText, params.store)
+      : { handled: false, content: '' };
+  const subagentCmd =
+    attachments.length === 0 && !bastillaMaxCmd.handled && !gptOssSubagentCmd.handled
       ? await tryHandleSubagentCommand(cleanText, params.store)
       : { handled: false, content: '' };
   const cfCmd =
-    attachments.length === 0 && !bastillaMaxCmd.handled && !subagentCmd.handled
+    attachments.length === 0 && !bastillaMaxCmd.handled && !gptOssSubagentCmd.handled && !subagentCmd.handled
       ? await tryHandleCloudflareCommand(cleanText)
       : { handled: false, content: '' };
   const deterministic =
@@ -3159,14 +3507,21 @@ export async function processEncryptedShipTurn(params: {
             content: bastillaMaxCmd.content,
             shipTelemetry: params.store.getState().shipTelemetry,
           }
-        : subagentCmd.handled
+        : gptOssSubagentCmd.handled
           ? {
               handled: true,
               replyTarget: 'ship' as const,
-              content: subagentCmd.content,
+              content: gptOssSubagentCmd.content,
               shipTelemetry: params.store.getState().shipTelemetry,
             }
-          : cfCmd.handled
+          : subagentCmd.handled
+            ? {
+                handled: true,
+                replyTarget: 'ship' as const,
+                content: subagentCmd.content,
+                shipTelemetry: params.store.getState().shipTelemetry,
+              }
+            : cfCmd.handled
             ? {
                 handled: true,
                 replyTarget: 'computer' as const,

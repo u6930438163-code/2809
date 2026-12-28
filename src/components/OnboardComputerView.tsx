@@ -9,6 +9,10 @@ import {
   type VpnTunnelPublicState,
 } from '../types';
 import { DebianOsPanel, type DebianControlPayload } from './DebianOsPanel';
+import {
+  GptOssSubagentPanel,
+  type GptOssSubagentControlPayload,
+} from './GptOssSubagentPanel';
 
 interface OnboardComputerViewProps {
   computerTelemetry: OnboardComputerTelemetry | null;
@@ -16,6 +20,10 @@ interface OnboardComputerViewProps {
   busy: boolean;
   onRunComputerCommand: (command: string) => Promise<void>;
   onDebianControl: (payload: DebianControlPayload) => Promise<void>;
+  onGptOssSubagentControl: (payload: GptOssSubagentControlPayload) => Promise<{
+    gptOssMission?: import('../types').GptOssMissionRecord;
+    gptOssRollbackResult?: { ok: boolean; changeId: string; path?: string; action?: 'restored' | 'deleted'; error?: string };
+  } | void>;
 }
 
 const CHAT_STATUS_META: Record<
@@ -60,6 +68,7 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
   busy,
   onRunComputerCommand,
   onDebianControl,
+  onGptOssSubagentControl,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const [actionStatus, setActionStatus] = useState('');
@@ -322,6 +331,14 @@ export const OnboardComputerView: React.FC<OnboardComputerViewProps> = ({
           <span className="text-cyan-300">Tylko localhost ({chatModel?.baseUrl || 'http://127.0.0.1:8100'}/v1) · Tunel VPN E2E</span>
         </div>
       </div>
+
+      {/* GPT-OSS 20B Autonomous Mission Subagent */}
+      <GptOssSubagentPanel
+        subagent={computerTelemetry?.gptOssSubagentState}
+        isConnected={isConnected}
+        busy={busy}
+        onControl={onGptOssSubagentControl}
+      />
 
       {/* Debian 12 Orbital LTS & Bastilla_OS Root Console */}
       <DebianOsPanel

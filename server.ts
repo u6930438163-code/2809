@@ -22,6 +22,7 @@ import { startGlobalLocalCfHost } from './server/localCfWorkerHost.ts';
 import { shipDebianOs } from './server/debianOsEngine.ts';
 import { shipVmHypervisor } from './server/vmMigrationEngine.ts';
 import { shipBastillaSubagent } from './server/bastillaSubagent.ts';
+import { shipGptOssSubagent } from './server/gptOssSubagent.ts';
 import { shipBastillaKnowledgeDb } from './server/bastillaKnowledgeDb.ts';
 import { shipBastillaWebEngine } from './server/bastillaWebEngine.ts';
 import { probeGemini } from './server/providerRouter.ts';
@@ -91,7 +92,10 @@ async function startServer() {
   for (const [k,v] of Object.entries({MCP_ENABLED:'true',MCP_TRANSPORT:'streamable-http',MCP_CLIENT_MODE:'local-api',MCP_SI_ASK_ENABLED:'true',AUTO_FALLBACK:'true',PRIMARY_PROVIDER:'gemini',FALLBACK_PROVIDER:'vllm',VLLM_MODEL:'openai/gpt-oss-20b',OPENAI_REQUIRED:'false',OPENAI_ENABLED:'false',VLLM_ENABLED:'true',MCP_ENABLE_SANDBOX:'true'})) if(!process.env[k]?.trim())process.env[k]=v;
 
   // Probe asynchronously: availability is published only after the actual provider responds.
-  if (process.env.VLLM_ENABLED !== 'false') void mitekLlmService.checkAvailability().catch(() => undefined);
+  if (process.env.VLLM_ENABLED !== 'false') {
+    void mitekLlmService.checkAvailability().catch(() => undefined);
+    void shipGptOssSubagent.checkAvailability().catch(() => undefined);
+  }
   void probeGemini().catch(() => undefined);
 
   const app = express();
@@ -176,6 +180,10 @@ async function startServer() {
   bastillaMitekWorker.start(5_000);
   bastillaSphericalDaemon.start(30_000);
   shipDebianOs.startBackgroundAutopilot(() => broadcastTelemetry());
+  shipGptOssSubagent.setOnChange(() => {
+    revision = crypto.randomUUID();
+    broadcastTelemetry();
+  });
   await startGlobalLocalCfHost(WORKSPACE_ROOT).catch(() => null);
   void shipCloudflareBridge.probeEcosystem().catch(() => undefined);
 
@@ -704,6 +712,68 @@ async function startServer() {
           computerTelemetry: collectOnboardComputerTelemetry(store),
           messagesAppended: [],
         };
+      } else if (payload.kind === 'gpt_oss_subagent_control') {
+        let gptOssMission: import('./server/types.ts').GptOssMissionRecord | undefined;
+        let gptOssRollbackResult:
+          | { ok: boolean; changeId: string; path?: string; action?: 'restored' | 'deleted'; error?: string }
+          | undefined;
+
+        if (payload.action === 'probe') {
+          await shipGptOssSubagent.checkAvailability();
+        } else if (payload.action === 'dispatch_mission') {
+          const directive = typeof payload.directive === 'string' ? payload.directive.trim() : '';
+          if (!directive) {
+            throw new Error('Podaj treść misji dla subagenta GPT-OSS 20B.');
+          }
+          if (payload.runAsync === false) {
+            const created = shipGptOssSubagent.createMission({
+              title: payload.title,
+              directive,
+              allowWrite: payload.allowWrite !== false,
+              providerMode: payload.providerMode,
+              maxRounds: payload.maxRounds,
+            });
+            gptOssMission = await shipGptOssSubagent.executeMission(created.id);
+          } else {
+            gptOssMission = shipGptOssSubagent.dispatchMissionAsync({
+              title: payload.title,
+              directive,
+              allowWrite: payload.allowWrite !== false,
+              providerMode: payload.providerMode,
+              maxRounds: payload.maxRounds,
+            });
+          }
+          store.addDirective(`Subagent GPT-OSS 20B [${gptOssMission.id}]: ${gptOssMission.title}`);
+        } else if (payload.action === 'run_mission' && payload.missionId) {
+          gptOssMission =
+            payload.runAsync === false
+              ? await shipGptOssSubagent.executeMission(payload.missionId)
+              : shipGptOssSubagent.startMissionAsync(payload.missionId);
+        } else if (payload.action === 'cancel_mission' && payload.missionId) {
+          const cancelRes = shipGptOssSubagent.cancelMission(payload.missionId);
+          if (!cancelRes.ok) {
+            throw new Error(cancelRes.error || 'Nie udało się anulować misji.');
+          }
+          gptOssMission = cancelRes.mission;
+        } else if (payload.action === 'delete_mission' && payload.missionId) {
+          const delRes = shipGptOssSubagent.deleteMission(payload.missionId);
+          if (!delRes.ok) {
+            throw new Error(delRes.error || 'Nie udało się usunąć misji.');
+          }
+        } else if (payload.action === 'rollback_change' && payload.changeId) {
+          gptOssRollbackResult = shipGptOssSubagent.rollbackChange(payload.changeId);
+        }
+
+        responsePayload = {
+          kind: 'gpt_oss_subagent_updated',
+          ok: true,
+          tunnel: vpn.getPublicState(session.tunnelId),
+          shipTelemetry: store.getState().shipTelemetry,
+          computerTelemetry: collectOnboardComputerTelemetry(store),
+          messagesAppended: [],
+          ...(gptOssMission ? { gptOssMission } : {}),
+          ...(gptOssRollbackResult ? { gptOssRollbackResult } : {}),
+        };
       } else if (payload.kind === 'autonomy_control') {
         // zachowane dla zgodności protokołu; tryb GPT-OSS 20B działa bez fałszywej autonomii
         responsePayload = {
@@ -858,6 +928,7 @@ async function startServer() {
     bastillaSphericalDaemon.stop();
     bastillaGitHubAutoSync.stop();
     shipDebianOs.stopBackgroundAutopilot();
+    shipGptOssSubagent.setOnChange(null);
   });
 
   const startupId = crypto.randomBytes(3).toString('hex');

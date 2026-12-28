@@ -8,6 +8,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ChatView } from './components/ChatView';
 import type { UploadProgressInfo } from './components/ChatComposer';
 import type { DebianControlPayload } from './components/DebianOsPanel';
+import type { GptOssSubagentControlPayload } from './components/GptOssSubagentPanel';
 import type { NullNodeEvalParams } from './components/NullNodePanel';
 import type {
   ChatTarget,
@@ -378,6 +379,26 @@ function InnerApp() {
     }
   }, []);
 
+  const handleGptOssSubagentControl = useCallback(async (payload: GptOssSubagentControlPayload) => {
+    setBusy(true);
+    try {
+      const res = await vpnRef.current.sendEncryptedAction('onboard_computer', {
+        kind: 'gpt_oss_subagent_control',
+        ...payload,
+        target: 'onboard_computer',
+      });
+      setTunnel(res.tunnel);
+      setShipTelemetry(res.shipTelemetry);
+      setComputerTelemetry(res.computerTelemetry);
+      return {
+        gptOssMission: res.gptOssMission,
+        gptOssRollbackResult: res.gptOssRollbackResult,
+      };
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
   const handleCloudflareControl = useCallback(
     async (payload: {
       action: 'probe' | 'mcp_call';
@@ -642,6 +663,7 @@ function InnerApp() {
               busy={busy}
               onRunComputerCommand={(cmd) => handleRunCommandOnTarget('onboard_computer', cmd)}
               onDebianControl={handleDebianControl}
+              onGptOssSubagentControl={handleGptOssSubagentControl}
             />
           ) : (
             <VpnTunnelView

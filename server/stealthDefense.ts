@@ -234,6 +234,15 @@ export function maskPublicComputerTelemetry(
           },
         }
       : {}),
+    ...(comp.gptOssSubagentState
+      ? {
+          gptOssSubagentState: {
+            ...comp.gptOssSubagentState,
+            missions: [],
+            snapshots: [],
+          },
+        }
+      : {}),
   };
 }
 

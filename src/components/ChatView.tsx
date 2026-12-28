@@ -51,6 +51,7 @@ const QUICK_PROMPTS_BY_CHANNEL: Record<ChatTarget, string[]> = {
     'uda-0',
     'github status',
     'vllm status',
+    'gpt-oss subagent',
     'ui demo',
     'Przeanalizuj aktualną telemetrię Statku 2809',
   ],
