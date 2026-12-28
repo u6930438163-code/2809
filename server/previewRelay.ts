@@ -1,10 +1,23 @@
 export const PREVIEW_EDGE='https://ship-2809-edge.bastilla-u6930438163.workers.dev';
-export function previewRelayCredentials(env:NodeJS.ProcessEnv=process.env){
+export function previewRelayConfiguration(env:NodeJS.ProcessEnv=process.env){
   const host=env.MCP_AUTH_TOKEN?.trim()||'',client=env.CF_EDGE_MCP_TOKEN?.trim()||host,backend=env.CF_EDGE_BACKEND_TOKEN?.trim()||env.BACKEND_AUTH_TOKEN?.trim()||'';
-  // Separate agent secret; a client holding the MCP token must not derive it.
   const agent=env.RELAY_AGENT_TOKEN?.trim()||'';
-  if(client.length<32||agent.length<32||agent===client||agent===host||agent===backend||agent===env.MCP_WRITE_TOKEN)return null;
-  return {agent,client,backend};
+  const reserved=[client,host,backend,env.BACKEND_AUTH_TOKEN?.trim(),env.MCP_WRITE_TOKEN?.trim(),env.RELAY_CHATGPT_TOKEN?.trim()];
+  const error=!agent?'RELAY_AGENT_TOKEN_MISSING':agent.length<32?'RELAY_AGENT_TOKEN_TOO_SHORT':client.length<32?'RELAY_CLIENT_TOKEN_MISSING':reserved.includes(agent)?'RELAY_TOKEN_SCOPE_COLLISION':null;
+  return {credentials:error?null:{agent,client,backend},error};
+}
+export function previewRelayCredentials(env:NodeJS.ProcessEnv=process.env){return previewRelayConfiguration(env).credentials;}
+
+// Invalid JSON-RPC-independent poll payload is authenticated by the Worker,
+// then rejected before it updates heartbeat or claims a user's queued job.
+export async function probePreviewRelayAgent(agent:string,transport:typeof fetch=fetch){
+  try {
+    const response=await transport(`${PREVIEW_EDGE}/api/relay/agent/poll`,{method:'POST',headers:{Authorization:`Bearer ${agent}`,'Content-Type':'application/json',Accept:'application/json'},body:'null',redirect:'error',signal:AbortSignal.timeout(10_000)});
+    const body=await response.json();
+    if(response.status===400&&body?.code==='INVALID_REQUEST')return 'AUTHENTICATED';
+    if(response.status===401&&body?.code==='AGENT_AUTH_REQUIRED')return 'TOKEN_MISMATCH';
+    return `RELAY_HTTP_${response.status}`;
+  } catch {return 'RELAY_PROBE_FAILED';}
 }
 const rec=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(v);
@@ -29,9 +42,9 @@ function backoffDelay(failures:number){
   return Math.min(MAX_BACKOFF_MS,exp+jitter);
 }
 export function createPreviewRelayAgent(ask:(question:string,context:string)=>Promise<unknown>,transport:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env){
-  const creds=previewRelayCredentials(env);
+  const {credentials:creds,error:configurationError}=previewRelayConfiguration(env);
   let stopped=false,running=false,busy=false,timer:ReturnType<typeof setTimeout>|undefined;
-  let lastSuccessAt:string|null=null,lastErrorAt:string|null=null,lastErrorCode:string|null=null;
+  let lastSuccessAt:string|null=null,lastErrorAt:string|null=null,lastErrorCode:string|null=configurationError;
   let consecutiveFailures=0,nextIntervalMs=HEALTHY_POLL_MS,jobsCompleted=0,jobsFailed=0;
   function recordSuccess(){lastSuccessAt=new Date().toISOString();consecutiveFailures=0;lastErrorCode=null;}
   function recordError(code:string){lastErrorAt=new Date().toISOString();lastErrorCode=scrub(code).slice(0,64);consecutiveFailures++;}

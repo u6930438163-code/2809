@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {forwardPreviewRelay,PreviewRelayCoordinator} from './previewRelay';
 import {handleMcpStreamableHttpRequest} from './mcpServer';
-import {createPreviewRelayAgent,PREVIEW_EDGE,previewRelayCredentials} from '../server/previewRelay';
+import {createPreviewRelayAgent,PREVIEW_EDGE,previewRelayCredentials,probePreviewRelayAgent} from '../server/previewRelay';
 import type {CfDurableObjectStorage,ShipWorkerEnv} from './types';
 const client='c'.repeat(48),agent='a'.repeat(48),backend='b'.repeat(48),id='request_0123456789';
 function fixture(){let now=Date.now();const m=new Map<string,unknown>();const storage:CfDurableObjectStorage={async get<T>(k:string){return structuredClone(m.get(k)) as T},async put(k,v){m.set(k,structuredClone(v));},async delete(k){return m.delete(k)},async list(){return new Map()},async setAlarm(){}};let d=new PreviewRelayCoordinator(storage,()=>now);const env:ShipWorkerEnv={MCP_AUTH_TOKEN:client,RELAY_AGENT_TOKEN:agent,BACKEND_AUTH_TOKEN:backend,SHIP_AGENT_DO:{idFromName:n=>({toString:()=>n}),get:()=>({fetch:(input,init)=>d.fetch(new Request(input,init))})}};function send(path:string,token:string,body?:unknown){return forwardPreviewRelay(new Request(PREVIEW_EDGE+path,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),env);}return {send,env,advance:(ms:number)=>now+=ms,restart:()=>d=new PreviewRelayCoordinator(storage,()=>now),snapshot:()=>JSON.stringify([...m])};}
@@ -78,4 +78,21 @@ test('private ChatGPT token authorizes only the text relay and never broader MCP
   f.env.RELAY_CHATGPT_TOKEN = site;
   f.env.CF_ACCESS_CLIENT_ID = 'required-id';
   assert.equal((await f.send('/api/relay/status', site)).status, 503);
+});
+
+
+test('authentication probe on actual Worker handler never advances heartbeat or claims pending jobs',async()=>{
+  const f=fixture();
+  const transport:typeof fetch=async(input,init)=>forwardPreviewRelay(new Request(input,init),f.env);
+  assert.equal(await probePreviewRelayAgent(agent,transport),'AUTHENTICATED');
+  assert.equal((await (await f.send('/api/relay/status',client)).json()).agentOnline,false);
+  assert.equal(await probePreviewRelayAgent('wrong'.repeat(10),transport),'TOKEN_MISMATCH');
+  await f.send('/api/relay/agent/poll',agent,{});
+  assert.equal((await f.send('/api/relay/ask',client,{requestId:id,question:'hello'})).status,202);
+  f.advance(1000);
+  const before=f.snapshot();
+  assert.equal(await probePreviewRelayAgent(agent,transport),'AUTHENTICATED');
+  assert.equal(f.snapshot(),before);
+  const poll=await (await f.send('/api/relay/agent/poll',agent,{})).json();
+  assert.equal(poll.job.requestId,id);
 });

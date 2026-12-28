@@ -139,13 +139,10 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     preservedKeys.push('MCP_AUTH_TOKEN');
   }
 
-  let relayToken = pick('RELAY_AGENT_TOKEN');
-  if (pick('RELAY_ENABLED') === 'true' && !relayToken) {
-    relayToken = crypto.randomBytes(32).toString('base64url');
-    generatedKeys.push('RELAY_AGENT_TOKEN');
-  } else if (relayToken) {
-    preservedKeys.push('RELAY_AGENT_TOKEN');
-  }
+  // A relay credential is shared with the remote Worker. Never silently replace
+  // it on a fresh container: the generated token would not match the Worker.
+  const relayToken = pick('RELAY_AGENT_TOKEN');
+  if (relayToken) preservedKeys.push('RELAY_AGENT_TOKEN');
 
   let vllmApiKey = pick('VLLM_API_KEY');
   if (!vllmApiKey || vllmApiKey.length < 16) {
@@ -201,7 +198,7 @@ export function ensureLocalVmEnvFiles(workspaceRoot = process.cwd()): {
     ['MCP_SI_ASK_ENABLED', pick('MCP_SI_ASK_ENABLED', 'true')],
     ['MCP_AUTH_TOKEN', mcpToken],
     ['BACKEND_AUTH_TOKEN', backendToken],
-    ['RELAY_ENABLED', pick('RELAY_ENABLED', 'false')],
+    ['RELAY_ENABLED', pick('RELAY_ENABLED', relayToken ? 'true' : 'false')],
     ['RELAY_AGENT_TOKEN', relayToken],
     ['SHIP_2809_VAULT_KEY', vaultKey],
     ['SHIP_2809_VAULT_EPOCH', vaultEpoch],
