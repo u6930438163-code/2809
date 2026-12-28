@@ -127,6 +127,38 @@ async function bootstrap() {
     }
   });
 
+  // Temporary localhost-only GitHub Actions log reader for CI diagnostics (removed together with push helper)
+  app.get('/api/internal/gh-job-log/:jobId', async (req, res) => {
+    const remoteAddr = req.socket.remoteAddress || '';
+    if (remoteAddr !== '127.0.0.1' && remoteAddr !== '::1' && remoteAddr !== '::ffff:127.0.0.1') {
+      res.status(403).send('localhost only');
+      return;
+    }
+    const jobId = String(req.params.jobId || '').replace(/[^0-9]/g, '');
+    if (!jobId) {
+      res.status(400).send('invalid jobId');
+      return;
+    }
+    const cfg = loadServerConfig();
+    if (!cfg.githubToken) {
+      res.status(503).send('GITHUB_TOKEN missing');
+      return;
+    }
+    const resp = await fetch(
+      `https://api.github.com/repos/u6930438163-code/2809/actions/jobs/${jobId}/logs`,
+      {
+        headers: {
+          Authorization: `Bearer ${cfg.githubToken}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'bastilla-2809-ci-inspector',
+        },
+        redirect: 'follow',
+      }
+    );
+    const text = await resp.text();
+    res.status(resp.status).type('text/plain').send(text);
+  });
+
   const previewRelay = createPreviewRelayAgent(async (question, context) => {
     const prompt = context
       ? `Kontekst przekazany przez prywatny konektor 2809:\n${context}\n\nPytanie z ChatGPT:\n${question}`
