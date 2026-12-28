@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -15,6 +16,34 @@ const DEFAULT_INTERVAL_MS = 60_000;
 const MIN_INTERVAL_MS = 15_000;
 const MAX_INTERVAL_MS = 3_600_000;
 const MAX_SYNC_FILE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_BASE_BACKOFF_MS = 5_000;
+const DEFAULT_MAX_BACKOFF_MS = 300_000;
+const WORKSPACE_WATCH_DEBOUNCE_MS = 3_000;
+
+export function computeExponentialBackoffMs(
+  consecutiveFailures: number,
+  baseMs = DEFAULT_BASE_BACKOFF_MS,
+  maxMs = DEFAULT_MAX_BACKOFF_MS
+): number {
+  if (consecutiveFailures <= 0) return 0;
+  const exp = Math.min(consecutiveFailures - 1, 10);
+  return Math.min(maxMs, Math.round(baseMs * Math.pow(2, exp)));
+}
+
+export function verifyGitHubWebhookSignature(
+  rawBody: Buffer | string,
+  signatureHeader: string | undefined,
+  secret: string
+): boolean {
+  if (!secret || !signatureHeader || !signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+  const expected = `sha256=${crypto.createHmac('sha256', secret).update(rawBody).digest('hex')}`;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signatureHeader, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 export interface GitHubAutoSyncStatus {
   running: boolean;
@@ -42,6 +71,8 @@ export interface GitHubAutoSyncStatus {
   remoteSha: string | null;
   lastPulledCommits: number;
   lastPushedCommits: number;
+  consecutiveFailures: number;
+  nextRetryAt: string | null;
   recentLog: string[];
 }
 
@@ -53,6 +84,9 @@ export interface GitHubAutoSyncOptions {
   branchOverride?: string;
   tokenOverride?: string;
   persistPreferences?: boolean;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+  watchWorkspace?: boolean;
 }
 
 const PROTECTED_PATH_REGEX =
@@ -138,8 +172,14 @@ export class BastillaGitHubAutoSync {
   private readonly branchOverride?: string;
   private readonly tokenOverride?: string;
   private readonly shouldPersistPreferences: boolean;
+  private readonly baseBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly shouldWatchWorkspace: boolean;
 
   private timer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private fsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private fsWatcher: fs.FSWatcher | null = null;
   private inFlight: Promise<GitHubAutoSyncStatus> | null = null;
   private enabled: boolean;
   private intervalMs: number;
@@ -152,6 +192,8 @@ export class BastillaGitHubAutoSync {
   private remoteSha: string | null = null;
   private lastPulledCommits = 0;
   private lastPushedCommits = 0;
+  private consecutiveFailures = 0;
+  private nextRetryAt: string | null = null;
   private recentLog: string[] = [];
 
   constructor(options?: GitHubAutoSyncOptions) {
@@ -161,6 +203,9 @@ export class BastillaGitHubAutoSync {
     this.branchOverride = options?.branchOverride;
     this.tokenOverride = options?.tokenOverride;
     this.shouldPersistPreferences = options?.persistPreferences ?? true;
+    this.baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+    this.maxBackoffMs = options?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+    this.shouldWatchWorkspace = options?.watchWorkspace ?? true;
 
     this.intervalMs = this.clampInterval(
       options?.intervalMs ?? this.loadPersistedInterval() ?? loadServerConfig().githubAutoSyncIntervalMs
@@ -516,6 +561,85 @@ export class BastillaGitHubAutoSync {
     void run().catch(() => {});
   };
 
+  private scheduleBackoffRetry(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    const delayMs = computeExponentialBackoffMs(this.consecutiveFailures, this.baseBackoffMs, this.maxBackoffMs);
+    this.nextRetryAt = delayMs > 0 ? new Date(Date.now() + delayMs).toISOString() : null;
+    if (!this.timer || !this.enabled || delayMs <= 0) return;
+
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.nextRetryAt = null;
+      if (this.enabled && this.timer) {
+        void this.runNow();
+      }
+    }, delayMs);
+    if (typeof this.retryTimer.unref === 'function') {
+      this.retryTimer.unref();
+    }
+  }
+
+  private resetBackoff(): void {
+    this.consecutiveFailures = 0;
+    this.nextRetryAt = null;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private startWorkspaceWatcher(): void {
+    if (!this.shouldWatchWorkspace || !this.hasLocalGitRepo() || this.fsWatcher) return;
+    try {
+      this.fsWatcher = fs.watch(this.cwd, { recursive: false }, (_evt, filename) => {
+        if (!filename || !this.enabled || !this.timer) return;
+        const rel = String(filename).replace(/\\/g, '/');
+        if (!isSafeSyncPath(rel)) return;
+        if (this.fsDebounceTimer) clearTimeout(this.fsDebounceTimer);
+        this.fsDebounceTimer = setTimeout(() => {
+          this.fsDebounceTimer = null;
+          if (this.enabled && this.timer && !this.inFlight) {
+            void this.runNow();
+          }
+        }, WORKSPACE_WATCH_DEBOUNCE_MS);
+        if (typeof this.fsDebounceTimer.unref === 'function') {
+          this.fsDebounceTimer.unref();
+        }
+      });
+      this.fsWatcher.on('error', () => {});
+    } catch {
+      this.fsWatcher = null;
+    }
+  }
+
+  public async handleWebhookPush(eventName: string | undefined, ref: string | undefined): Promise<{
+    accepted: boolean;
+    triggered: boolean;
+    reason: string;
+    status?: GitHubAutoSyncStatus;
+  }> {
+    const { branch } = this.resolveTarget();
+    if (eventName === 'ping') {
+      return { accepted: true, triggered: false, reason: 'GitHub webhook ping acknowledged.' };
+    }
+    if (eventName !== 'push') {
+      return { accepted: true, triggered: false, reason: `Ignored GitHub event: ${eventName || 'unknown'}.` };
+    }
+    if (ref && ref !== `refs/heads/${branch}`) {
+      return { accepted: true, triggered: false, reason: `Ignored push to ref ${ref} (target: refs/heads/${branch}).` };
+    }
+    const status = await this.runNow();
+    return {
+      accepted: true,
+      triggered: true,
+      reason: `Triggered bidirectional sync on ${branch} from GitHub push webhook.`,
+      status,
+    };
+  }
+
   public start(intervalMs?: number): void {
     if (typeof intervalMs === 'number') {
       this.intervalMs = this.clampInterval(intervalMs);
@@ -530,6 +654,7 @@ export class BastillaGitHubAutoSync {
     const { branch } = this.resolveTarget();
     if (this.hasLocalGitRepo()) {
       fs.watchFile(this.branchRefPath(branch), { persistent: false, interval: 1000 }, this.refChanged);
+      this.startWorkspaceWatcher();
     }
 
     this.timer = setInterval(() => {
@@ -551,6 +676,22 @@ export class BastillaGitHubAutoSync {
     } catch {
       // Ignore cleanup errors
     }
+    if (this.fsDebounceTimer) {
+      clearTimeout(this.fsDebounceTimer);
+      this.fsDebounceTimer = null;
+    }
+    if (this.fsWatcher) {
+      try {
+        this.fsWatcher.close();
+      } catch {
+        // ignore
+      }
+      this.fsWatcher = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     clearInterval(this.timer);
     this.timer = null;
   }
@@ -567,6 +708,7 @@ export class BastillaGitHubAutoSync {
     if (this.enabled) {
       this.start(this.intervalMs);
     } else {
+      this.resetBackoff();
       this.lastStatus = 'SKIPPED_DISABLED';
       this.lastDetail = 'Automatyczna synchronizacja GitHub zatrzymana przez operatora.';
       this.pushLog(this.lastDetail);
@@ -611,15 +753,19 @@ export class BastillaGitHubAutoSync {
     try {
       const hadRepo = this.hasLocalGitRepo();
       await this.executeBidirectionalGitSync(committedOnly);
+      this.resetBackoff();
       if (!hadRepo && this.timer && this.hasLocalGitRepo()) {
         fs.watchFile(this.branchRefPath(target.branch), { persistent: false, interval: 1000 }, this.refChanged);
+        this.startWorkspaceWatcher();
       }
       return this.getStatus();
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = sanitizeOutput(rawMsg, cfg);
+      this.consecutiveFailures += 1;
       this.lastStatus = /konflikt|conflict/i.test(safeMsg) ? 'CONFLICT_DIVERGED' : 'ERROR';
       this.lastDetail = `Błąd synchronizacji GitHub (${target.repository}:${target.branch}): ${safeMsg}`;
+      this.scheduleBackoffRetry();
       this.pushLog(this.lastDetail);
       if (this.shouldPersistPreferences) {
         upsertAgentMemory(MEMORY_KEY_LAST_STATUS, `${this.lastStatus} · ${safeMsg.slice(0, 140)}`);
@@ -665,6 +811,8 @@ export class BastillaGitHubAutoSync {
       remoteSha: this.remoteSha,
       lastPulledCommits: this.lastPulledCommits,
       lastPushedCommits: this.lastPushedCommits,
+      consecutiveFailures: this.consecutiveFailures,
+      nextRetryAt: this.nextRetryAt,
       recentLog: this.recentLog,
     };
   }
