@@ -90,6 +90,8 @@ export interface VllmChatRequest {
 }
 
 export interface VllmChatResponse {
+  upstream_model?: string;
+  upstream_provider?: string;
   id?: string;
   model?: string;
   choices?: Array<{
@@ -1039,6 +1041,8 @@ export class MitekLlmService {
       const latencyMs = Math.max(1, Math.round(performance.now() - t0));
       const tps = measuredTokensPerSecond(lastRes.usage?.completion_tokens, latencyMs);
       this.activeServedModelId = reportedModel;
+      if (typeof lastRes.upstream_provider === 'string') this.upstreamProvider = lastRes.upstream_provider;
+      if (typeof lastRes.upstream_model === 'string') this.upstreamModel = lastRes.upstream_model;
       this.totalCalls += 1;
       this.lastLatencyMs = latencyMs;
       this.lastTokensPerSecond = tps;

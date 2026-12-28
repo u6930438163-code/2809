@@ -29,6 +29,10 @@ const envSnapshot = {
   CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
   CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
   VLLM_API_KEY: process.env.VLLM_API_KEY,
+  VLLM_FALLBACK_ENABLED: process.env.VLLM_FALLBACK_ENABLED,
+  VLLM_FALLBACK_BASE_URL: process.env.VLLM_FALLBACK_BASE_URL,
+  VLLM_FALLBACK_MODEL: process.env.VLLM_FALLBACK_MODEL,
+  VLLM_FALLBACK_API_KEY: process.env.VLLM_FALLBACK_API_KEY,
 };
 const originalFetch = globalThis.fetch;
 
@@ -149,15 +153,28 @@ describe('Cloudflare GPT-OSS 20B loopback bridge', () => {
     );
   });
 
-  it('transparently falls back to resilient engine when Cloudflare Workers AI returns HTTP 429 (neurons quota exceeded)', async () => {
+  it('uses an explicitly configured independent GPT-OSS backend when Cloudflare Workers AI returns HTTP 429 (neurons quota exceeded)', async () => {
     const port = await getFreeLoopbackPort();
     process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-test';
     process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
     process.env.VLLM_API_KEY = 'secret-vllm-key';
 
+    process.env.VLLM_FALLBACK_ENABLED = 'true';
+    process.env.VLLM_FALLBACK_BASE_URL = 'https://api.groq.com/openai/v1';
+    process.env.VLLM_FALLBACK_MODEL = 'openai/gpt-oss-20b';
+    process.env.VLLM_FALLBACK_API_KEY = 'test-only-fallback-token';
+    let cfCalls = 0;
+    let independentCalls = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.groq.com/')) {
+        independentCalls++;
+        assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-only-fallback-token');
+        assert.equal(init?.redirect, 'error');
+        return new Response(JSON.stringify({model: 'openai/gpt-oss-20b', choices: [{message: {role: 'assistant', content: 'Test independent'}, finish_reason: 'stop'}]}), {status:200});
+      }
       if (url.startsWith('https://api.cloudflare.com/')) {
+        cfCalls++;
         return new Response(
           JSON.stringify({
             errors: [
@@ -194,11 +211,37 @@ describe('Cloudflare GPT-OSS 20B loopback bridge', () => {
     assert.equal(chatRes.status, 200);
     const chatJson = (await chatRes.json()) as {
       model: string;
+      upstream_provider: string;
       choices: Array<{ message: { content: string } }>;
     };
     assert.equal(chatJson.model, 'openai/gpt-oss-20b');
     assert.ok(typeof chatJson.choices?.[0]?.message?.content === 'string');
-    assert.ok(chatJson.choices[0].message.content.length > 0);
+    assert.equal(chatJson.upstream_provider, 'groq');
+    assert.equal(cfCalls, 1);
+    assert.equal(independentCalls, 1);
+    const second = await originalFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {method: 'POST', headers: {Authorization:'Bearer secret-vllm-key','Content-Type':'application/json'}, body: JSON.stringify({model:'openai/gpt-oss-20b',messages:[{role:'user',content:'Second'}]})});
+    assert.equal(second.status, 200);
+    assert.equal(cfCalls, 1, 'daily quota must not be retried before reset');
+    assert.equal(independentCalls, 2);
   });
+  it('does not silently substitute Gemini when independent fallback is disabled', async () => {
+    const port = await getFreeLoopbackPort();
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-test';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf-token-test';
+    process.env.VLLM_API_KEY = 'secret-vllm-key';
+    process.env.VLLM_FALLBACK_ENABLED = 'false';
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('https://api.cloudflare.com/')) return new Response('daily free allocation of 10,000 neurons', {status:429});
+      assert.ok(url.startsWith('http://127.0.0.1:'), 'no other provider may be contacted');
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    await cfGptOssBridge.startIfNeeded({host:'127.0.0.1',port});
+    const res = await originalFetch(`http://127.0.0.1:${port}/v1/chat/completions`, {method:'POST', headers:{Authorization:'Bearer secret-vllm-key','Content-Type':'application/json'},body:JSON.stringify({model:'openai/gpt-oss-20b',messages:[{role:'user',content:'test'}]})});
+    assert.equal(res.status,429);
+    const models = await originalFetch(`http://127.0.0.1:${port}/v1/models`, {headers:{Authorization:'Bearer secret-vllm-key'}});
+    assert.equal(models.status,429);
+  });
+
 });
 

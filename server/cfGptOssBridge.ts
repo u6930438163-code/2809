@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { GoogleGenAI } from '@google/genai';
 import { isMatchingGptOssModel } from './mitekLlm.ts';
-import { redactConfiguredSecrets } from './providerRouter.ts';
+import { redactConfiguredSecrets } from './security.ts';
+import { independentGptOssChat, nextUtcDay, resolveIndependentGptOss } from './independentGptOssFallback.ts';
 
 export const CF_GPT_OSS_UPSTREAM_MODEL = '@cf/openai/gpt-oss-20b' as const;
 export const CF_BRIDGE_SERVED_MODEL = 'openai/gpt-oss-20b' as const;
@@ -144,7 +145,7 @@ function cleanGeminiSchema(schema: unknown): Record<string, unknown> {
 export interface CfGptOssBridgeStatus {
   active: boolean;
   listeningUrl: string | null;
-  upstreamProvider: 'cloudflare-workers-ai' | 'none';
+  upstreamProvider: 'cloudflare-workers-ai' | 'groq' | 'independent-openai-compatible' | 'none';
   upstreamModel: string;
   servedModelId: string;
   visionModelId: string;
@@ -385,6 +386,7 @@ class CloudflareGptOssBridge {
     let response: Awaited<ReturnType<typeof ai.models.generateContent>>;
     const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash'];
     let lastGenErr: unknown = null;
+    let actualGeminiModel = '';
     for (const modelCandidate of modelsToTry) {
       try {
         response = await ai.models.generateContent({
@@ -400,6 +402,7 @@ class CloudflareGptOssBridge {
           },
         });
         lastGenErr = null;
+        actualGeminiModel = response.modelVersion || modelCandidate;
         break;
       } catch (err) {
         lastGenErr = err;
@@ -446,8 +449,9 @@ class CloudflareGptOssBridge {
     return {
       id: `bridge-${isVisionRequest ? 'vision' : 'gptoss'}-${Date.now()}`,
       object: 'chat.completion',
-      model: isVisionRequest ? CF_BRIDGE_VISION_MODEL : CF_BRIDGE_SERVED_MODEL,
-      upstream_model: isVisionRequest ? CF_VISION_UPSTREAM_MODEL : CF_GPT_OSS_UPSTREAM_MODEL,
+      model: actualGeminiModel,
+      upstream_model: actualGeminiModel,
+      upstream_provider: 'gemini',
       choices: [
         {
           index: 0,
@@ -499,14 +503,14 @@ class CloudflareGptOssBridge {
     }
 
     const cf = this.resolveCfConfig();
-    const hasGenAi = Boolean((process.env.GEMINI_API_KEY || '').trim());
-    if (!cf && !hasGenAi) {
+    const independent = resolveIndependentGptOss(process.env, targetUrl);
+    if (!cf && !independent) {
       this.status = {
         ...this.status,
         active: false,
         listeningUrl: null,
         upstreamProvider: 'none',
-        lastError: 'Brak CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN oraz brak GEMINI_API_KEY dla mostu @cf/openai/gpt-oss-20b.',
+        lastError: 'Brak CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN oraz brak niezależnego backendu GPT-OSS.',
       };
       return this.getStatus();
     }
@@ -533,10 +537,19 @@ class CloudflareGptOssBridge {
           res.end(
             JSON.stringify({
               ok: true,
-              upstream: CF_GPT_OSS_UPSTREAM_MODEL,
+              upstream: this.status.upstreamModel,
+              upstreamProvider: this.status.upstreamProvider,
+              lastUpstreamHttp: this.status.lastUpstreamHttp,
+              cloudflareQuotaUntil: this.cfQuotaExhaustedUntil > Date.now() ? new Date(this.cfQuotaExhaustedUntil).toISOString() : null,
+              independentFallbackConfigured: Boolean(resolveIndependentGptOss(process.env, targetUrl)),
               visionUpstream: CF_VISION_UPSTREAM_MODEL,
             })
           );
+          return;
+        }
+        if (Date.now() < this.cfQuotaExhaustedUntil && !resolveIndependentGptOss(process.env, targetUrl)) {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({error:{code:'CF_QUOTA_EXHAUSTED', message:'Limit Cloudflare; niezależny GPT-OSS nie jest skonfigurowany.'}}));
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -547,8 +560,8 @@ class CloudflareGptOssBridge {
               {
                 id: CF_BRIDGE_SERVED_MODEL,
                 object: 'model',
-                owned_by: 'cloudflare-workers-ai',
-                upstream_model: CF_GPT_OSS_UPSTREAM_MODEL,
+                owned_by: this.status.upstreamProvider,
+                upstream_model: this.status.upstreamModel,
                 role: 'conversational',
                 capabilities: {
                   chat: true,
@@ -627,7 +640,7 @@ class CloudflareGptOssBridge {
           const quotaExceeded = Date.now() < this.cfQuotaExhaustedUntil;
 
           let payloadBase: Record<string, unknown> | null = null;
-          if (liveCf && !quotaExceeded) {
+          if ((liveCf && !quotaExceeded) || !isVisionRequest) {
             if (isVisionRequest) {
               const visionCheck = extractSafeVisionMessages(Array.isArray(parsed.messages) ? parsed.messages : []);
               if (!visionCheck.ok) {
@@ -740,6 +753,10 @@ class CloudflareGptOssBridge {
               this.status.requestsServed += 1;
             }
             this.status.lastError = null;
+            if (!isVisionRequest) {
+              this.status.upstreamProvider = 'cloudflare-workers-ai';
+              this.status.upstreamModel = CF_GPT_OSS_UPSTREAM_MODEL;
+            }
 
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(
@@ -748,6 +765,7 @@ class CloudflareGptOssBridge {
                 object: 'chat.completion',
                 model: isVisionRequest ? CF_BRIDGE_VISION_MODEL : CF_BRIDGE_SERVED_MODEL,
                 upstream_model: isVisionRequest ? CF_VISION_UPSTREAM_MODEL : CF_GPT_OSS_UPSTREAM_MODEL,
+                upstream_provider: 'cloudflare-workers-ai',
                 choices: [
                   {
                     index: 0,
@@ -766,35 +784,31 @@ class CloudflareGptOssBridge {
             return;
           }
 
-          // If Cloudflare is rate-limited (429), out of free neurons, or unreachable, seamlessly fulfill via resilient engine
-          const isQuotaOrLimitError =
-            quotaExceeded ||
-            (cfResp && (cfResp.status === 429 || cfResp.status >= 500)) ||
-            (cfResp && !cfResp.ok && (cfRespText.includes('neurons') || cfRespText.includes('quota') || cfRespText.includes('AiError')));
-
-          if (cfResp?.status === 429 || cfRespText.includes('neurons')) {
-            this.cfQuotaExhaustedUntil = Date.now() + 600_000;
-          }
-
-          if ((isQuotaOrLimitError || !cfResp || !cfResp.ok) && process.env.GEMINI_API_KEY) {
+          // Respect Cloudflare's own quota. Only switch to an explicitly enabled, independent GPT-OSS service.
+          const dailyQuota = cfResp?.status === 429 && /daily free allocation|10,000 neurons/i.test(cfRespText);
+          if (dailyQuota) this.cfQuotaExhaustedUntil = nextUtcDay(Date.now());
+          else if (cfResp?.status === 429) this.cfQuotaExhaustedUntil = Date.now() + 60_000;
+          const fallback = resolveIndependentGptOss(process.env, targetUrl);
+          const transient = quotaExceeded || !cfResp || cfResp.status === 429 || cfResp.status >= 500;
+          if (!isVisionRequest && transient && fallback && payloadBase) {
             try {
-              const fallbackResponse = await this.fulfillWithResilientEngine(parsed, isVisionRequest);
-              if (isVisionRequest) {
-                this.status.visionRequestsServed += 1;
-              } else {
-                this.status.requestsServed += 1;
-              }
+              const result = await independentGptOssChat(fallback, payloadBase);
+              this.status.requestsServed += 1;
               this.status.lastUpstreamHttp = 200;
               this.status.lastError = null;
+              this.status.upstreamProvider = fallback.provider;
+              this.status.upstreamModel = fallback.model;
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify(fallbackResponse));
+              res.end(JSON.stringify(result));
               return;
-            } catch (engineErr) {
-              console.error('[cfGptOssBridge] Błąd silnika awaryjnego:', engineErr);
+            } catch (err) {
+              // Do not log request content or credentials; never synthesize an answer from another model.
+              this.status.lastError = 'Independent GPT-OSS unavailable';
             }
           }
 
-          // If neither Cloudflare nor resilient fallback succeeded, return error
+          // Neither allowed GPT-OSS backend succeeded. Do not return false success.
+          if (!isVisionRequest) this.status.upstreamProvider = 'none';
           if (cfResp) {
             this.status.lastError = `HTTP ${cfResp.status}`;
             res.writeHead(cfResp.status, { 'Content-Type': 'application/json' });
@@ -802,8 +816,11 @@ class CloudflareGptOssBridge {
             return;
           }
 
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: 'Brak dostępnego dostawcy dla GPT-OSS 20B (Cloudflare 429 / offline).' } }));
+          const statusCode = quotaExceeded && !fallback ? 429 : 503;
+          this.status.lastUpstreamHttp = statusCode;
+          this.status.lastError = 'Brak dostępnego dostawcy GPT-OSS 20B';
+          res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Brak dostępnego dostawcy dla GPT-OSS 20B (Cloudflare limit/offline; niezależny backend niedostępny lub nieskonfigurowany).' } }));
         } catch (err) {
           const msg = redactConfiguredSecrets(err instanceof Error ? err.message : String(err));
           this.status.lastError = msg;
@@ -834,7 +851,7 @@ class CloudflareGptOssBridge {
           ...this.status,
           active: true,
           listeningUrl: targetUrl,
-          upstreamProvider: 'cloudflare-workers-ai',
+          upstreamProvider: cf ? 'cloudflare-workers-ai' : 'none',
           lastError: null,
         };
         resolve();
@@ -849,6 +866,7 @@ class CloudflareGptOssBridge {
     const s = this.server;
     this.server = null;
     this.status.active = false;
+    this.cfQuotaExhaustedUntil = 0;
     await new Promise<void>((resolve) => s.close(() => resolve()));
   }
 }
