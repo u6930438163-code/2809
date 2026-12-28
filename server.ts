@@ -9,7 +9,7 @@ import { runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/bastillaMitek';
 import { loadServerConfig } from './server/config';
-import { bastillaGitHubAutoSync } from './server/githubAutoSync';
+import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync';
 import {
   collectInfrastructureProfile,
   listProcesses,
@@ -387,6 +387,28 @@ async function bootstrap() {
     }
     const autoSync = bastillaGitHubAutoSync.setEnabled(enabled, intervalSec);
     res.json({ ok: true, autoSync });
+  });
+
+  app.post('/api/github/webhook', async (req, res) => {
+    const webhookSecret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
+    if (!webhookSecret) {
+      res.status(503).json({
+        ok: false,
+        code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+        error: 'GITHUB_WEBHOOK_SECRET nie jest skonfigurowany na serwerze.',
+      });
+      return;
+    }
+    const rawBody = Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+    const sig = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined;
+    if (!verifyGitHubWebhookSignature(rawBody, sig, webhookSecret)) {
+      res.status(401).json({ ok: false, code: 'INVALID_WEBHOOK_SIGNATURE', error: 'Nieprawidłowy podpis HMAC-SHA256.' });
+      return;
+    }
+    const eventName = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
+    const payload = (req.body || {}) as { ref?: string };
+    const result = await bastillaGitHubAutoSync.handleWebhookPush(eventName, payload.ref);
+    res.json({ ok: true, ...result });
   });
 
   const handleVesselMigration = async (_req: express.Request, res: express.Response) => {
