@@ -10,7 +10,13 @@ import {
   isSafeSyncPath,
   writeGitHubFile,
 } from './github.ts';
-import { BastillaGitHubAutoSync } from './githubAutoSync.ts';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import {
+  BastillaGitHubAutoSync,
+  computeExponentialBackoffMs,
+  verifyGitHubWebhookSignature,
+} from './githubAutoSync.ts';
 import { executeMitekGitHubTool, MITEK_GITHUB_TOOLS } from './mitekGitHubTools.ts';
 import { MITEK_LLM_MODEL, mitekLlmService } from './mitekLlm.ts';
 
@@ -282,5 +288,119 @@ describe('GitHub safe sync, auto-sync daemon & Bastilla Mitek function calling',
     assert.deepEqual(reply.toolsInvoked, ['github_list_commits']);
     assert.match(reply.reply, /c92b6e14/);
     engine.close();
+  });
+
+  it('executes real bidirectional Git sync (push, pull, non-conflicting merge, conflict preservation) and exponential backoff recovery', async () => {
+    const git = (cwd: string, args: string[]) =>
+      execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' }).trim();
+
+    const root = path.join(tmpDir, 'git-bidir');
+    const bare = path.join(root, 'remote.git');
+    const ws = path.join(root, 'workspace');
+    const peer = path.join(root, 'peer');
+    fs.mkdirSync(bare, { recursive: true });
+    fs.mkdirSync(ws, { recursive: true });
+    git(bare, ['init', '--bare', '-b', 'main']);
+
+    git(ws, ['init', '-b', 'main']);
+    git(ws, ['config', 'user.name', 'Test']);
+    git(ws, ['config', 'user.email', 'test@localhost']);
+    fs.writeFileSync(path.join(ws, 'app.ts'), 'export const v = 1;\n');
+    git(ws, ['add', 'app.ts']);
+    git(ws, ['commit', '-m', 'init']);
+    git(ws, ['remote', 'add', 'origin', bare]);
+    git(ws, ['push', '-u', 'origin', 'main']);
+
+    git(root, ['clone', '-b', 'main', bare, peer]);
+    git(peer, ['config', 'user.name', 'Peer']);
+    git(peer, ['config', 'user.email', 'peer@localhost']);
+
+    const dbDir = path.join(root, 'db');
+    fs.mkdirSync(dbDir, { recursive: true });
+    const engine = new BastillaMitekEngine(dbDir, 'bidir-sync.sqlite');
+    const prevToken = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'ghp_' + 'a'.repeat(24);
+
+    try {
+      const svc = new BastillaGitHubAutoSync({
+        engine,
+        cwd: ws,
+        remoteUrlOverride: bare,
+        intervalMs: 60_000,
+        baseBackoffMs: 250,
+        maxBackoffMs: 2000,
+        watchWorkspace: false,
+      });
+
+      // 1. Local modification (tests leading-space porcelain -z handling) -> AI Studio to GitHub push
+      fs.writeFileSync(path.join(ws, 'app.ts'), 'export const v = 2;\n');
+      const pushRes = await svc.runNow();
+      assert.equal(pushRes.lastStatus, 'SYNCED');
+      assert.equal(pushRes.consecutiveFailures, 0);
+      git(peer, ['pull', 'origin', 'main']);
+      assert.equal(fs.readFileSync(path.join(peer, 'app.ts'), 'utf8'), 'export const v = 2;\n');
+
+      // 2. Remote commit -> GitHub to AI Studio pull
+      fs.writeFileSync(path.join(peer, 'remote-change.ts'), 'export const remote = true;\n');
+      git(peer, ['add', 'remote-change.ts']);
+      git(peer, ['commit', '-m', 'remote add']);
+      git(peer, ['push', 'origin', 'main']);
+
+      const pullRes = await svc.runNow();
+      assert.equal(pullRes.lastStatus, 'SYNCED');
+      assert.equal(fs.readFileSync(path.join(ws, 'remote-change.ts'), 'utf8'), 'export const remote = true;\n');
+
+      // 3. Conflict divergence preserves local changes cleanly without leaving MERGE_HEAD
+      fs.writeFileSync(path.join(peer, 'app.ts'), 'export const v = 99;\n');
+      git(peer, ['add', 'app.ts']);
+      git(peer, ['commit', '-m', 'remote conflict']);
+      git(peer, ['push', 'origin', 'main']);
+
+      fs.writeFileSync(path.join(ws, 'app.ts'), 'export const v = 42;\n');
+      const conflictRes = await svc.runNow();
+      assert.equal(conflictRes.lastStatus, 'CONFLICT_DIVERGED');
+      assert.equal(conflictRes.consecutiveFailures, 1);
+      assert.ok(conflictRes.nextRetryAt);
+      assert.equal(fs.existsSync(path.join(ws, '.git', 'MERGE_HEAD')), false);
+      assert.equal(fs.readFileSync(path.join(ws, 'app.ts'), 'utf8'), 'export const v = 42;\n');
+
+      // 4. Connection loss & exponential backoff + automatic recovery
+      assert.equal(computeExponentialBackoffMs(1, 5000, 300000), 5000);
+      assert.equal(computeExponentialBackoffMs(2, 5000, 300000), 10000);
+      assert.equal(computeExponentialBackoffMs(3, 5000, 300000), 20000);
+
+      const brokenSvc = new BastillaGitHubAutoSync({
+        engine,
+        cwd: ws,
+        remoteUrlOverride: path.join(root, 'missing-remote.git'),
+        intervalMs: 60_000,
+        baseBackoffMs: 500,
+        maxBackoffMs: 4000,
+        watchWorkspace: false,
+      });
+      const err1 = await brokenSvc.runNow();
+      assert.equal(err1.lastStatus, 'ERROR');
+      assert.equal(err1.consecutiveFailures, 1);
+      const err2 = await brokenSvc.runNow();
+      assert.equal(err2.consecutiveFailures, 2);
+      assert.ok(err2.nextRetryAt);
+
+      // Verify HMAC-SHA256 webhook signature validation & ping handling
+      const body = JSON.stringify({ ref: 'refs/heads/main' });
+      const secret = 'test-webhook-secret-2809';
+      const validSig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+      assert.equal(verifyGitHubWebhookSignature(body, validSig, secret), true);
+      assert.equal(verifyGitHubWebhookSignature(body, 'sha256=deadbeef', secret), false);
+      const pingRes = await svc.handleWebhookPush('ping', undefined);
+      assert.equal(pingRes.accepted, true);
+      assert.equal(pingRes.triggered, false);
+
+      svc.stop();
+      brokenSvc.stop();
+      engine.close();
+    } finally {
+      if (prevToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevToken;
+    }
   });
 });

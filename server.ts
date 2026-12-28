@@ -19,7 +19,7 @@ import { bastillaMitekEngine } from './server/bastillaMitek.ts';
 import { bastillaMitekWorker } from './server/bastilla-mitek-worker.ts';
 import { bastillaSphericalDaemon } from './server/bastilla-spherical-daemon.ts';
 import { ars360SelfOptService } from './server/ars360SelfOptimizationService.ts';
-import { bastillaGitHubAutoSync } from './server/githubAutoSync.ts';
+import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync.ts';
 import { shipAutonomyEngine } from './server/autonomy-engine.ts';
 import { gptOssMissionControl } from './server/gptOssMissionControl.ts';
 import {
@@ -151,7 +151,12 @@ async function startServer() {
   const packetJsonParser = express.json({ limit: '25mb' });
   const mcpJsonParser = express.json({ limit: '64kb' });
   const standardJsonParser = express.json({ limit: '256kb' });
+  const webhookRawParser = express.raw({ type: 'application/json', limit: '256kb' });
   app.use((req, res, next) => {
+    if (req.path === '/webhooks/github') {
+      webhookRawParser(req, res, next);
+      return;
+    }
     if (req.path === '/api/vpn/packet') {
       packetJsonParser(req, res, next);
       return;
@@ -398,6 +403,35 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send('User-agent: *\nDisallow: /\n');
+  });
+
+  // Verified GitHub Push Webhook receiver (fail-closed HMAC-SHA256)
+  app.post('/webhooks/github', async (req, res) => {
+    const webhookSecret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
+    if (!webhookSecret) {
+      res.status(503).json({
+        ok: false,
+        code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+        error: 'GITHUB_WEBHOOK_SECRET nie jest skonfigurowany na serwerze.',
+      });
+      return;
+    }
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+    const sig = typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined;
+    if (!verifyGitHubWebhookSignature(rawBody, sig, webhookSecret)) {
+      res.status(401).json({ ok: false, code: 'INVALID_WEBHOOK_SIGNATURE', error: 'Nieprawidłowy podpis HMAC-SHA256.' });
+      return;
+    }
+    const eventName = typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined;
+    let payload: { ref?: string } = {};
+    try {
+      payload = JSON.parse(rawBody.toString('utf8')) as { ref?: string };
+    } catch {
+      res.status(400).json({ ok: false, error: 'Nieprawidłowy JSON webhooka GitHub.' });
+      return;
+    }
+    const result = await bastillaGitHubAutoSync.handleWebhookPush(eventName, payload.ref);
+    res.status(200).json({ ok: true, ...result });
   });
 
   // Real HTTP Honeypot Trap Network — catches scanners probing sensitive paths & auto-quarantines external intruders

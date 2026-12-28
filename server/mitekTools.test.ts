@@ -40,7 +40,10 @@ describe('mitekTools & anti-hallucination guard', () => {
     assert.equal(SHIP_AI_TOOLS.length, 19);
     const names = MITEK_ALL_TOOLS.map((t) => t.name);
     assert.equal(new Set(names).size, names.length);
-    assert.equal(MITEK_ALL_TOOLS.length, 36);
+    assert.equal(MITEK_ALL_TOOLS.length, 39);
+    assert.ok(names.includes('vision_analyze'));
+    assert.ok(names.includes('render_image'));
+    assert.ok(names.includes('send_image'));
     assert.ok(names.includes('workspace_write_file'));
     assert.ok(names.includes('project_run_check'));
     assert.ok(names.includes('pdf_generate_project'));

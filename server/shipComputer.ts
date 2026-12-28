@@ -3413,7 +3413,7 @@ async function tryHandleMissionCommand(
     (norm.includes('bastilla') && (norm.includes('skonfiguruj') || norm.includes('kanal') || norm.includes('nowe si'))) ||
     norm === 'zakup nowe si' ||
     norm === 'zakup bastilla mitek' ||
-    (norm.includes('subagent') && (norm.includes('bastill') || norm.includes('poza ziemi')));
+    (norm.includes('subagent') && (norm.includes('poza ziemi') || (norm.includes('bastill') && (norm.includes('zakup') || norm.includes('kup') || norm.includes('pozyskaj') || norm.includes('nabyj') || norm.includes('kontrakt')))));
 
   if (isAcquireExtraterrestrialAiCmd) {
     const result = await gptOssMissionControl.executeOrbitalAiAcquisitionMission(store);

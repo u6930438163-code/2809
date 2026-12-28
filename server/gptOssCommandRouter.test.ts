@@ -191,7 +191,7 @@ describe('GPT-OSS 20B Command Processor Router & End-to-End Execution', () => {
       assert.equal(store.getState().shipTelemetry.propulsionMode, 'VECTOR_THRUST');
 
       assert.equal(capturedRequests.length, 2);
-      assert.equal(capturedRequests[0].tools?.length, 36);
+      assert.equal(capturedRequests[0].tools?.length, 39);
       assert.match(String(capturedRequests[0].messages[0].content), /TRYB PRZETWARZANIA POLECEŃ GPT-OSS 20B/);
 
       const report = buildRootReportFromGptOssResult({

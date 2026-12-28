@@ -360,8 +360,14 @@ describe('Bastilla Mitek integration suite', () => {
       reloaded.getState().messages.some((m) => (m.target as string) === 'chan_aethelgard'),
       false
     );
-    assert.ok(reloaded.getState().messages.every((m) => m.target === 'chan_gpt_oss'));
-    assert.ok(reloaded.getState().messages.every((m) => m.role === 'user' || m.senderName === 'GPT-OSS 20B (vLLM ONLY)'));
+    assert.ok(
+      reloaded
+        .getState()
+        .messages.every((m) => m.target === 'chan_gpt_oss' || m.target === 'chan_bastilla_mitek')
+    );
+    const gptChannelMsgs = reloaded.getState().messages.filter((m) => m.target === 'chan_gpt_oss');
+    assert.ok(gptChannelMsgs.length >= 1);
+    assert.ok(gptChannelMsgs.every((m) => m.role === 'user' || m.senderName === 'GPT-OSS 20B (vLLM ONLY)'));
 
     const turn = await processEncryptedShipTurn({
       text: 'cześć, opowiedz mi bajkę',
