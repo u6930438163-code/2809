@@ -59,10 +59,17 @@ RENDERED_USER_DATA="${VM_WORKDIR}/user-data.yaml"
 cp "$CLOUD_INIT_SRC" "$RENDERED_USER_DATA"
 if [ -f "$SSH_PUBKEY_PATH" ]; then
   PUBKEY_CONTENT="$(cat "$SSH_PUBKEY_PATH")"
-  cat >>"$RENDERED_USER_DATA" <<EOF
-    ssh_authorized_keys:
-      - ${PUBKEY_CONTENT}
-EOF
+  python3 - "$RENDERED_USER_DATA" "$PUBKEY_CONTENT" <<'PYEOF'
+import sys
+path, pub = sys.argv[1], sys.argv[2].strip()
+with open(path, 'r', encoding='utf-8') as f:
+    text = f.read()
+marker = '    groups: [sudo, systemd-journal, docker]'
+if marker in text and 'ssh_authorized_keys:' not in text:
+    text = text.replace(marker, marker + '\n    ssh_authorized_keys:\n      - ' + pub, 1)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+PYEOF
 fi
 
 META_DATA="${VM_WORKDIR}/meta-data.yaml"
