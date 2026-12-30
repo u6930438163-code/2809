@@ -57,12 +57,14 @@ ENV
   chmod 0600 "${ENV_FILE}"
 fi
 
-# Inject private vault path into /etc/bastilla/bastilla.env so backend loads it locally without Git tracking
-if [[ -f /etc/bastilla/bastilla.env ]]; then
-  if ! grep -q '^EBON_HAWK_28_PRIVATE_AGENT_DIR=' /etc/bastilla/bastilla.env; then
-    echo "EBON_HAWK_28_PRIVATE_AGENT_DIR=${VAULT_DIR}" >> /etc/bastilla/bastilla.env
+# Inject private vault path into /etc/bastilla/env & bastilla.env so backend loads it locally without Git tracking
+for target_env in /etc/bastilla/env /etc/bastilla/bastilla.env; do
+  if [[ -f "${target_env}" || -L "${target_env}" ]]; then
+    if ! grep -q '^EBON_HAWK_28_PRIVATE_AGENT_DIR=' "${target_env}" 2>/dev/null; then
+      echo "EBON_HAWK_28_PRIVATE_AGENT_DIR=${VAULT_DIR}" >> "${target_env}"
+    fi
   fi
-fi
+done
 
 echo "=== [3/5] Weryfikacja wykluczenia z repozytorium GitHub (${APP_REPO_DIR}) ==="
 if [[ -d "${APP_REPO_DIR}/.git" ]]; then
