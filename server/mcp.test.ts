@@ -3,6 +3,16 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { callMcpTool, handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './mcp';
 
+function expectResult(resp: Awaited<ReturnType<typeof handleMcpJsonRpc>>): Record<string, unknown> {
+  assert.ok('result' in resp && resp.result && typeof resp.result === 'object', 'Expected JSON-RPC result');
+  return resp.result as Record<string, unknown>;
+}
+
+function expectError(resp: Awaited<ReturnType<typeof handleMcpJsonRpc>>): { code: number; message: string } {
+  assert.ok('error' in resp && resp.error && typeof resp.error === 'object', 'Expected JSON-RPC error');
+  return resp.error;
+}
+
 test('handleMcpJsonRpc supports initialize, protocol negotiation, ping, notifications, resources, and JSON-RPC error codes', async () => {
   // Default latest protocol + numeric id 0 preservation
   const initLatest = await handleMcpJsonRpc({
@@ -12,9 +22,9 @@ test('handleMcpJsonRpc supports initialize, protocol negotiation, ping, notifica
     params: { protocolVersion: '2025-03-26' },
   });
   assert.equal(initLatest.id, 0);
-  assert.ok('result' in initLatest);
-  assert.equal(initLatest.result.protocolVersion, '2025-03-26');
-  assert.deepEqual(initLatest.result.supportedProtocolVersions, SUPPORTED_MCP_PROTOCOLS);
+  const initLatestRes = expectResult(initLatest);
+  assert.equal(initLatestRes.protocolVersion, '2025-03-26');
+  assert.deepEqual(initLatestRes.supportedProtocolVersions, SUPPORTED_MCP_PROTOCOLS);
 
   // Negotiates older supported protocol version cleanly
   const initLegacy = await handleMcpJsonRpc({
@@ -24,69 +34,72 @@ test('handleMcpJsonRpc supports initialize, protocol negotiation, ping, notifica
     params: { protocolVersion: '2024-11-05' },
   });
   assert.equal(initLegacy.id, 'init-2');
-  assert.ok('result' in initLegacy);
-  assert.equal(initLegacy.result.protocolVersion, '2024-11-05');
+  const initLegacyRes = expectResult(initLegacy);
+  assert.equal(initLegacyRes.protocolVersion, '2024-11-05');
 
   // Ping & notifications
-  const ping = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'p1', method: 'ping' });
-  assert.ok('result' in ping && ping.result.pong === true);
+  const ping = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'p1', method: 'ping' }));
+  assert.equal(ping.pong, true);
 
-  const notifInit = await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
-  assert.ok('result' in notifInit && notifInit.result.acknowledged === true);
+  const notifInit = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+  assert.equal(notifInit.acknowledged, true);
 
-  const notifCancel = await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/cancelled' });
-  assert.ok('result' in notifCancel && notifCancel.result.cancelled === true);
+  const notifCancel = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/cancelled' }));
+  assert.equal(notifCancel.cancelled, true);
 
   // tools/list includes pdf_generate and si2809_* tools
-  const toolsList = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'tl', method: 'tools/list' });
-  assert.ok('result' in toolsList);
-  const names = new Set((toolsList.result.tools as Array<{ name: string }>).map((t) => t.name));
+  const toolsList = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'tl', method: 'tools/list' }));
+  const tools = toolsList.tools as Array<{ name: string }>;
+  const names = new Set(tools.map((t) => t.name));
   for (const requiredTool of ['pdf_generate', 'si2809_status', 'si2809_ask', 'si2809_result']) {
     assert.equal(names.has(requiredTool), true, `Missing MCP tool: ${requiredTool}`);
   }
-  assert.equal((toolsList.result.tools as unknown[]).length, MCP_TOOLS.length);
+  assert.equal(tools.length, MCP_TOOLS.length);
 
   // resources/list & resources/read
-  const resList = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'rl', method: 'resources/list' });
-  assert.ok('result' in resList && Array.isArray(resList.result.resources) && resList.result.resources.length > 0);
-  const resRead = await handleMcpJsonRpc({
-    jsonrpc: '2.0',
-    id: 'rr',
-    method: 'resources/read',
-    params: { uri: 'bastilla://sync/status' },
-  });
-  assert.ok('result' in resRead && Array.isArray(resRead.result.contents));
+  const resList = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'rl', method: 'resources/list' }));
+  assert.ok(Array.isArray(resList.resources) && resList.resources.length > 0);
+  const resRead = expectResult(
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0',
+      id: 'rr',
+      method: 'resources/read',
+      params: { uri: 'bastilla://sync/status' },
+    })
+  );
+  assert.ok(Array.isArray(resRead.contents));
 
   // Error handling (-32600, -32601, -32602)
-  const invalidReq = await handleMcpJsonRpc({ jsonrpc: '1.0', id: 'bad', method: 'ping' });
-  assert.ok('error' in invalidReq && invalidReq.error.code === -32600);
+  const invalidReq = expectError(await handleMcpJsonRpc({ jsonrpc: '1.0', id: 'bad', method: 'ping' }));
+  assert.equal(invalidReq.code, -32600);
 
-  const badParams = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'bp', method: 'tools/call', params: {} });
-  assert.ok('error' in badParams && badParams.error.code === -32602);
+  const badParams = expectError(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'bp', method: 'tools/call', params: {} }));
+  assert.equal(badParams.code, -32602);
 
-  const unknownMethod = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'um', method: 'unknown/method' });
-  assert.ok('error' in unknownMethod && unknownMethod.error.code === -32601);
+  const unknownMethod = expectError(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'um', method: 'unknown/method' }));
+  assert.equal(unknownMethod.code, -32601);
 });
 
 test('pdf_generate via MCP tools/call produces a real PDF with Polish diacritics and exact SHA-256', async () => {
-  const rpcResp = await handleMcpJsonRpc({
-    jsonrpc: '2.0',
-    id: 'pdf-test-1',
-    method: 'tools/call',
-    params: {
-      name: 'pdf_generate',
-      arguments: {
-        title: 'Raport Techniczny SYSTEM 2810 — Zażółć gęślą jaźń',
-        author: 'Bastilla Mitek',
-        theme: 'Raport badawczy',
-        body: '# Weryfikacja znaków polskich\n\nTest UTF-8: **ą ć ę ł ń ó ś ź ż Ą Ć Ę Ł Ń Ó Ś Ź Ż**.\n\n- Moduł MCP: `pdf_generate`\n- Kod weryfikacji: `2809`',
+  const rpcResp = expectResult(
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0',
+      id: 'pdf-test-1',
+      method: 'tools/call',
+      params: {
+        name: 'pdf_generate',
+        arguments: {
+          title: 'Raport Techniczny SYSTEM 2810 — Zażółć gęślą jaźń',
+          author: 'Bastilla Mitek',
+          theme: 'Raport badawczy',
+          body: '# Weryfikacja znaków polskich\n\nTest UTF-8: **ą ć ę ł ń ó ś ź ż Ą Ć Ę Ł Ń Ó Ś Ź Ż**.\n\n- Moduł MCP: `pdf_generate`\n- Kod weryfikacji: `2809`',
+        },
       },
-    },
-  });
+    })
+  );
 
-  assert.ok('result' in rpcResp);
-  assert.equal(rpcResp.result.isError, false);
-  const contentText = (rpcResp.result.content as Array<{ text: string }>)[0]?.text;
+  assert.equal(rpcResp.isError, false);
+  const contentText = (rpcResp.content as Array<{ text: string }>)[0]?.text;
   assert.ok(contentText);
 
   const parsed = JSON.parse(contentText) as {
@@ -122,7 +135,8 @@ test('si2809_status, si2809_ask and si2809_result enforce strict parameter valid
   assert.equal(statusRes.command, 'si2809_status');
   const out = statusRes.output as Record<string, unknown>;
   assert.ok('localRelay' in out);
-  assert.ok('edge' in out);
+  assert.ok('edgeProbe' in out);
+  assert.ok('edgeUrl' in out);
 
   const badAsk = await callMcpTool('si2809_ask', { question: '   ' });
   assert.equal(badAsk.ok, false);

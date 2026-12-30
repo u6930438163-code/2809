@@ -393,8 +393,8 @@ test('watchdog activates on start, tracks lastHeartbeatAt and reconnectAttempts,
   // Provision agent token later; watchdog tick reloads credentials and brings relay online
   env.RELAY_AGENT_TOKEN = crypto.randomBytes(32).toString('hex');
   t.mock.timers.tick(30_000);
-  await Promise.resolve();
-  await Promise.resolve();
+  t.mock.timers.tick(0);
+  for (let i = 0; i < 6; i++) await Promise.resolve();
 
   const recoveredStatus = relay.getStatus();
   assert.ok(recoveredStatus.lastWatchdogAt);
