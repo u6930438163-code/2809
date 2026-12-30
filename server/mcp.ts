@@ -6,10 +6,13 @@ import { loadServerConfig, sanitizeOutput } from './config';
 import {
   collectInfrastructureProfile,
   execOnActiveHost,
+  execSshCommand,
+  isSshConfigured,
   listProcesses,
   listServices,
   listWorkspaceFiles,
   resolveSafeWorkspacePath,
+  uploadBufferOverSsh,
 } from './infra';
 import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
@@ -126,6 +129,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     requiresRole: 'bastilla-agent',
   },
   {
+    name: 'ebon_hawk_28_deploy_vllm',
+    description:
+      'Wdrażanie serwera vLLM (model abliterated/uncensored, max GPU+CPU, auto-kwantyzacja BF16/FP8/AWQ) na statku ebon_hawk_28 przez SSH/SFTP oraz weryfikacja wyłącznego silnika Bastilla Mitek.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        hfWeights: { type: 'string' },
+        quantization: { type: 'string' },
+      },
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
     name: 'system_sync',
     description:
       'Synchronizuje stan SQLite (WAL checkpoint), pamięć agenta, profil infrastruktury oraz macierz ARS-360 po zmianach wprowadzonych przez czat.',
@@ -190,6 +206,11 @@ export const MCP_RESOURCES = [
   {
     uri: 'bastilla://mcp/bridge',
     name: 'Bridge 2809 Outbound-Preview Relay Status',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://vllm/status',
+    name: 'ebon_hawk_28 vLLM Exclusive Engine Status',
     mimeType: 'application/json',
   },
 ];
@@ -528,6 +549,98 @@ export async function callMcpTool(
       };
     }
 
+    case 'ebon_hawk_28_deploy_vllm': {
+      if (!isSshConfigured()) {
+        return {
+          ok: false,
+          output: {
+            status: 'BLOCKED_MISSING_CREDENTIALS',
+            targetHost: cfg.vesselHost || null,
+            missingSecrets: [
+              ...(cfg.vesselHost ? [] : ['EBON_HAWK_28_HOST']),
+              ...(cfg.vesselSshUser ? [] : ['EBON_HAWK_28_SSH_USER']),
+              ...(cfg.vesselSshPrivateKey ? [] : ['EBON_HAWK_28_SSH_PRIVATE_KEY']),
+            ],
+            readyArtifacts: [
+              'deploy/vllm/setup-ebon-hawk-28-vllm.sh',
+              'deploy/vllm/entrypoint-vllm-max.sh',
+              'deploy/vllm/Dockerfile.ebon-hawk-28',
+              'deploy/vllm/docker-compose.ebon-hawk-28.yml',
+              'deploy/vllm/vllm-ebon-hawk-28.service',
+            ],
+            manualCommandOnVessel: 'sudo bash deploy/vllm/setup-ebon-hawk-28-vllm.sh',
+          },
+          durationMs: Date.now() - started,
+          hostId: 'ebon-hawk-28-unconfigured',
+          exitCode: 126,
+          command: 'ebon_hawk_28_deploy_vllm',
+        };
+      }
+
+      const filesToUpload = [
+        'Dockerfile.ebon-hawk-28',
+        'entrypoint-vllm-max.sh',
+        'docker-compose.ebon-hawk-28.yml',
+        'vllm-ebon-hawk-28.service',
+        'setup-ebon-hawk-28-vllm.sh',
+      ];
+      await execSshCommand('mkdir -p /tmp/bastilla-vllm-deploy', 8000);
+      for (const file of filesToUpload) {
+        const localFull = resolveSafeWorkspacePath(`deploy/vllm/${file}`);
+        const content = await fs.readFile(localFull);
+        const up = await uploadBufferOverSsh(`/tmp/bastilla-vllm-deploy/${file}`, content, 20000);
+        if (!up.ok) {
+          return {
+            ok: false,
+            output: {
+              status: 'SFTP_UPLOAD_FAILED',
+              file,
+              error: sanitizeOutput(up.error || 'SFTP upload error', cfg),
+            },
+            durationMs: Date.now() - started,
+            hostId: cfg.vesselHost,
+            exitCode: 1,
+            command: `ebon_hawk_28_deploy_vllm (upload ${file})`,
+          };
+        }
+      }
+
+      const safeWeights =
+        typeof args.hfWeights === 'string' && /^[A-Za-z0-9_./-]{3,160}$/.test(args.hfWeights)
+          ? args.hfWeights
+          : '';
+      const safeQuant =
+        typeof args.quantization === 'string' && /^(auto|bf16|fp8|awq|gptq|none)$/i.test(args.quantization)
+          ? args.quantization.toLowerCase()
+          : '';
+      const envPrefix = [
+        safeWeights ? `VLLM_HF_WEIGHTS=${safeWeights}` : '',
+        safeQuant ? `VLLM_QUANTIZATION=${safeQuant}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const remoteCmd = [
+        'chmod +x /tmp/bastilla-vllm-deploy/*.sh &&',
+        `sudo -n ${envPrefix} bash /tmp/bastilla-vllm-deploy/setup-ebon-hawk-28-vllm.sh`,
+      ].join(' ');
+      const deployRes = await execSshCommand(remoteCmd, 120000);
+      return {
+        ok: deployRes.exitCode === 0,
+        output: {
+          status: deployRes.exitCode === 0 ? 'VLLM_DEPLOYED_VERIFIED' : 'DEPLOY_FAILED',
+          targetHost: cfg.vesselHost,
+          exitCode: deployRes.exitCode,
+          stdout: sanitizeOutput(deployRes.stdout.slice(0, 3500), cfg),
+          stderr: sanitizeOutput(deployRes.stderr.slice(0, 1500), cfg),
+        },
+        durationMs: Date.now() - started,
+        hostId: cfg.vesselHost,
+        exitCode: deployRes.exitCode,
+        command: 'ebon_hawk_28_deploy_vllm (SFTP + setup-ebon-hawk-28-vllm.sh)',
+      };
+    }
+
     case 'system_sync': {
       const syncedAt = new Date().toISOString();
       upsertAgentMemory('last_system_sync', syncedAt);
@@ -757,6 +870,23 @@ export async function handleMcpJsonRpc(body: {
                 uri,
                 mimeType: 'application/json',
                 text: JSON.stringify(getActivePreviewRelayStatus(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'bastilla://vllm/status') {
+        const { getVllmEngineStatus } = await import('./ai');
+        const vllmStatus = await getVllmEngineStatus(false);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(vllmStatus, null, 2),
               },
             ],
           },

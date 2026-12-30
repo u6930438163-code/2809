@@ -6,7 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
-import { runAgentChatTurn, runPriorytet0Verification } from './server/ai';
+import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/bastillaMitek';
 import { loadServerConfig } from './server/config';
@@ -191,6 +191,31 @@ async function bootstrap() {
       res.json(verification);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Verification failed' });
+    }
+  });
+
+  // vLLM Exclusive Engine Status & Live Probe (ebon_hawk_28)
+  app.get('/api/vllm/status', async (req, res) => {
+    try {
+      const refresh = req.query.refresh === '1';
+      const status = await getVllmEngineStatus(refresh);
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'vLLM status failed' });
+    }
+  });
+
+  app.post('/api/vllm/verify', async (_req, res) => {
+    try {
+      const status = await getVllmEngineStatus(true);
+      const verification = await runPriorytet0Verification(true);
+      res.status(status.verifiedWorking ? 200 : 503).json({
+        ok: status.verifiedWorking,
+        vllm: status,
+        verification,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'vLLM verify failed' });
     }
   });
 
