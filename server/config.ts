@@ -112,7 +112,7 @@ export function loadServerConfig(): ServerConfig {
     githubAutoSync: process.env.GITHUB_AUTO_SYNC?.trim() !== 'false',
     githubAutoSyncIntervalMs: Math.max(
       15_000,
-      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '30000') || 30_000)
+      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '15000') || 15_000)
     ),
     githubWebhookSecret: (process.env.GITHUB_WEBHOOK_SECRET || '').trim(),
     vesselHost: (process.env.EBON_HAWK_28_HOST || process.env.ALEX_1_HOST || '').trim(),

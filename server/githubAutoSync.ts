@@ -15,7 +15,7 @@ const MEMORY_KEY_LAST_STATUS = 'github_auto_sync_status';
 const MEMORY_KEY_PENDING_QUEUE = 'github.auto_sync.pending_queue';
 const MEMORY_KEY_HISTORY = 'github.auto_sync.history';
 
-const DEFAULT_INTERVAL_MS = 30_000;
+const DEFAULT_INTERVAL_MS = 15_000;
 const MIN_INTERVAL_MS = 15_000;
 const MAX_INTERVAL_MS = 3_600_000;
 const MAX_SYNC_FILE_BYTES = 2 * 1024 * 1024;
@@ -279,10 +279,10 @@ export class BastillaGitHubAutoSync {
 
     const persistedInterval = this.loadPersistedInterval();
     const cfgInterval = loadServerConfig().githubAutoSyncIntervalMs;
-    // Upgrade legacy 60s default automatically to 30s unless operator chose a different custom value
+    // Upgrade legacy 60s/30s defaults automatically to 15s unless operator chose a different custom value
     const effectiveInterval =
       options?.intervalMs ??
-      (persistedInterval === 60_000 ? cfgInterval : persistedInterval) ??
+      (persistedInterval === 60_000 || persistedInterval === 30_000 ? cfgInterval : persistedInterval) ??
       cfgInterval;
     this.intervalMs = this.clampInterval(effectiveInterval);
     this.enabled = this.loadPersistedEnabled();
@@ -690,6 +690,15 @@ export class BastillaGitHubAutoSync {
     await this.runGit(['add', '-A', '--', ...safeFiles]);
     const staged = await this.runGit(['diff', '--cached', '--name-only']);
     if (!staged) return { committed: false, filesCount: 0 };
+
+    // Prevent empty/no-op commits if working tree timestamps/mode changed without real index diff
+    const hasStagedDiff = await this.runGit(['diff', '--cached', '--quiet'])
+      .then(() => false)
+      .catch(() => true);
+    if (!hasStagedDiff) {
+      await this.runGit(['reset', '-q', '--mixed', 'HEAD']).catch(() => undefined);
+      return { committed: false, filesCount: 0 };
+    }
 
     const base = await this.runGit(['rev-parse','--verify','HEAD']).catch(()=>'');
     if (base) {
@@ -1194,6 +1203,9 @@ export class BastillaGitHubAutoSync {
     }
 
     this.timer = setInterval(() => {
+      if (this.nextRetryAt && Date.now() < Date.parse(this.nextRetryAt)) {
+        return;
+      }
       void this.runNow();
     }, this.intervalMs);
     if (typeof this.timer.unref === 'function') {
