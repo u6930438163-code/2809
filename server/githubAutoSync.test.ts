@@ -199,7 +199,61 @@ test('BastillaGitHubAutoSync aborts cleanly on merge conflicts, applies backoff 
     const conflict = await syncer.runNow();
     assert.equal(conflict.lastStatus, 'CONFLICT_DIVERGED');
     assert.equal(fs.existsSync(path.join(fx.workspaceDir, '.git', 'MERGE_HEAD')), false);
+    assert.equal(conflict.conflicts.length, 1);
+    assert.equal(conflict.conflicts[0].filePath, 'shared.txt');
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir, conflict.conflicts[0].localSnapshotPath)), true);
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir, conflict.conflicts[0].remoteSnapshotPath)), true);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'utf8'), 'local change\n');
   } finally {
     fx.cleanup();
   }
 });
+
+test('BastillaGitHubAutoSync recovers cleanly after container restart strips .git (no orphan divergence, preserves local edits & restores missing remote files)', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    // Initial push to remote
+    fs.writeFileSync(path.join(fx.workspaceDir, 'existing.txt'), 'v1\n', 'utf8');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'remote_keep.txt'), 'keep me\n', 'utf8');
+    const initial = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    const first = await initial.runNow();
+    assert.equal(first.lastStatus, 'SYNCED');
+    assert.equal(first.shaVerified, true);
+    assert.equal(first.debounceMs, 5000);
+    assert.equal(first.intervalMs, 30000);
+
+    // Simulate AI Studio container restart: .git directory stripped, local file edited & new file added, remote_keep.txt missing
+    fs.rmSync(path.join(fx.workspaceDir, '.git'), { recursive: true, force: true });
+    fs.unlinkSync(path.join(fx.workspaceDir, 'remote_keep.txt'));
+    fs.writeFileSync(path.join(fx.workspaceDir, 'existing.txt'), 'v2 local newer\n', 'utf8');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'ars360_new.py'), 'print("ok")\n', 'utf8');
+
+    const restarted = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    const afterRestart = await restarted.runNow();
+    assert.equal(afterRestart.lastStatus, 'SYNCED');
+    assert.equal(afterRestart.shaVerified, true);
+    assert.equal(afterRestart.headSha, afterRestart.remoteSha);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'existing.txt'), 'utf8'), 'v2 local newer\n');
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'remote_keep.txt'), 'utf8'), 'keep me\n');
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir, 'ars360_new.py')), true);
+  } finally {
+    fx.cleanup();
+  }
+});
+

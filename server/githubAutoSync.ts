@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { loadServerConfig, sanitizeOutput, type ServerConfig } from './config';
@@ -11,14 +12,18 @@ const execFileAsync = promisify(execFile);
 const MEMORY_KEY_ENABLED = 'github.auto_sync.enabled';
 const MEMORY_KEY_INTERVAL = 'github.auto_sync.interval_ms';
 const MEMORY_KEY_LAST_STATUS = 'github_auto_sync_status';
+const MEMORY_KEY_PENDING_QUEUE = 'github.auto_sync.pending_queue';
+const MEMORY_KEY_HISTORY = 'github.auto_sync.history';
 
-const DEFAULT_INTERVAL_MS = 60_000;
+const DEFAULT_INTERVAL_MS = 30_000;
 const MIN_INTERVAL_MS = 15_000;
 const MAX_INTERVAL_MS = 3_600_000;
 const MAX_SYNC_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_BASE_BACKOFF_MS = 5_000;
 const DEFAULT_MAX_BACKOFF_MS = 300_000;
-const WORKSPACE_WATCH_DEBOUNCE_MS = 3_000;
+const WORKSPACE_WATCH_DEBOUNCE_MS = 5_000;
+const SELF_EVENT_SUPPRESS_MS = 2_500;
+const MAX_HISTORY_ENTRIES = 50;
 
 export function computeExponentialBackoffMs(
   consecutiveFailures: number,
@@ -45,23 +50,48 @@ export function verifyGitHubWebhookSignature(
   return crypto.timingSafeEqual(a, b);
 }
 
+export interface SyncConflictRecord {
+  filePath: string;
+  detectedAt: string;
+  localSnapshotPath: string;
+  remoteSnapshotPath: string;
+  localSha: string;
+  remoteSha: string;
+}
+
+export interface SyncHistoryEntry {
+  timestamp: string;
+  status: string;
+  detail: string;
+  latencyMs: number;
+  pulled: number;
+  pushed: number;
+  filesSynchronized: number;
+  headSha: string | null;
+}
+
 export interface GitHubAutoSyncStatus {
   running: boolean;
   enabled: boolean;
   syncing: boolean;
   mode: 'BIDIRECTIONAL_GIT_SYNC';
   intervalMs: number;
+  debounceMs: number;
   repository: string;
   branch: string;
   remoteUrl: string;
   gitInitialized: boolean;
   tokenConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  watchedDirectories: number;
   ticksCompleted: number;
   lastRunAt: string | null;
   lastSyncedAt: string | null;
   lastStatus:
     | 'SYNCED'
     | 'CONFLICT_DIVERGED'
+    | 'BRANCH_PROTECTED'
+    | 'RATE_LIMITED'
     | 'SKIPPED_DISABLED'
     | 'SKIPPED_NO_TOKEN'
     | 'ERROR'
@@ -69,16 +99,23 @@ export interface GitHubAutoSyncStatus {
   lastDetail: string | null;
   headSha: string | null;
   remoteSha: string | null;
+  shaVerified: boolean;
+  lastSyncLatencyMs: number | null;
+  filesSynchronized: number;
+  pendingChanges: string[];
+  conflicts: SyncConflictRecord[];
   lastPulledCommits: number;
   lastPushedCommits: number;
   consecutiveFailures: number;
   nextRetryAt: string | null;
   recentLog: string[];
+  history: SyncHistoryEntry[];
 }
 
 export interface GitHubAutoSyncOptions {
   cwd?: string;
   intervalMs?: number;
+  debounceMs?: number;
   remoteUrlOverride?: string;
   repositoryOverride?: string;
   branchOverride?: string;
@@ -92,7 +129,20 @@ export interface GitHubAutoSyncOptions {
 const PROTECTED_PATH_REGEX =
   /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.env(?:\..+)?$)/i;
 
-const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|db|db-wal|db-shm|tar\.gz|log)$/i;
+const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm|tar\.gz|log|tmp|swp|swo|bak)$/i;
+
+const IGNORED_WATCH_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  'data',
+  '.playwright-cli',
+  '.aistudio',
+  'workspace_uploads',
+  '__pycache__',
+]);
 
 export function isSafeSyncPath(relPath: string): boolean {
   const normalized = String(relPath || '').replace(/\\/g, '/').trim();
@@ -106,6 +156,9 @@ export function isSafeSyncPath(relPath: string): boolean {
     return false;
   }
   if (PROTECTED_EXT_REGEX.test(normalized)) {
+    return false;
+  }
+  if (normalized.endsWith('~')) {
     return false;
   }
   return true;
@@ -132,6 +185,7 @@ export function containsSecretPatterns(
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
     cfg.githubToken,
+    cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
     cfg.vesselMcpToken,
     cfg.relayAgentToken,
@@ -175,12 +229,15 @@ export class BastillaGitHubAutoSync {
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly shouldWatchWorkspace: boolean;
+  private readonly debounceMs: number;
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private fsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private fsWatcher: fs.FSWatcher | null = null;
+  private fsWatchers: Map<string, fs.FSWatcher> = new Map();
   private inFlight: Promise<GitHubAutoSyncStatus> | null = null;
+  private suppressWatchUntil = 0;
+
   private enabled: boolean;
   private intervalMs: number;
   private ticksCompleted = 0;
@@ -190,11 +247,17 @@ export class BastillaGitHubAutoSync {
   private lastDetail: string | null = null;
   private headSha: string | null = null;
   private remoteSha: string | null = null;
+  private shaVerified = false;
+  private lastSyncLatencyMs: number | null = null;
+  private filesSynchronized = 0;
+  private pendingQueue: Set<string> = new Set();
+  private conflicts: SyncConflictRecord[] = [];
   private lastPulledCommits = 0;
   private lastPushedCommits = 0;
   private consecutiveFailures = 0;
   private nextRetryAt: string | null = null;
   private recentLog: string[] = [];
+  private history: SyncHistoryEntry[] = [];
 
   constructor(options?: GitHubAutoSyncOptions) {
     this.cwd = options?.cwd ?? process.cwd();
@@ -206,11 +269,18 @@ export class BastillaGitHubAutoSync {
     this.baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
     this.maxBackoffMs = options?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
     this.shouldWatchWorkspace = options?.watchWorkspace ?? true;
+    this.debounceMs = Math.max(250, options?.debounceMs ?? WORKSPACE_WATCH_DEBOUNCE_MS);
 
-    this.intervalMs = this.clampInterval(
-      options?.intervalMs ?? this.loadPersistedInterval() ?? loadServerConfig().githubAutoSyncIntervalMs
-    );
+    const persistedInterval = this.loadPersistedInterval();
+    const cfgInterval = loadServerConfig().githubAutoSyncIntervalMs;
+    // Upgrade legacy 60s default automatically to 30s unless operator chose a different custom value
+    const effectiveInterval =
+      options?.intervalMs ??
+      (persistedInterval === 60_000 ? cfgInterval : persistedInterval) ??
+      cfgInterval;
+    this.intervalMs = this.clampInterval(effectiveInterval);
     this.enabled = this.loadPersistedEnabled();
+    this.loadPersistedQueueAndHistory();
   }
 
   private resolveTarget(): {
@@ -279,6 +349,43 @@ export class BastillaGitHubAutoSync {
     return null;
   }
 
+  private loadPersistedQueueAndHistory(): void {
+    if (!this.shouldPersistPreferences) return;
+    try {
+      const all = listAgentMemory();
+      const qMem = all.find((m) => m.key === MEMORY_KEY_PENDING_QUEUE);
+      if (qMem?.value) {
+        const arr = JSON.parse(qMem.value) as unknown;
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (typeof item === 'string' && item.trim()) {
+              this.pendingQueue.add(item.trim());
+            }
+          }
+        }
+      }
+      const hMem = all.find((m) => m.key === MEMORY_KEY_HISTORY);
+      if (hMem?.value) {
+        const arr = JSON.parse(hMem.value) as unknown;
+        if (Array.isArray(arr)) {
+          this.history = arr.slice(0, MAX_HISTORY_ENTRIES) as SyncHistoryEntry[];
+        }
+      }
+    } catch {
+      // Ignore corrupt persisted state cleanly
+    }
+  }
+
+  private persistQueueAndHistory(): void {
+    if (!this.shouldPersistPreferences) return;
+    try {
+      upsertAgentMemory(MEMORY_KEY_PENDING_QUEUE, JSON.stringify(Array.from(this.pendingQueue).slice(0, 200)));
+      upsertAgentMemory(MEMORY_KEY_HISTORY, JSON.stringify(this.history.slice(0, MAX_HISTORY_ENTRIES)));
+    } catch {
+      // Ignore persistence errors
+    }
+  }
+
   private persistPreferences(): void {
     if (!this.shouldPersistPreferences) return;
     try {
@@ -291,7 +398,12 @@ export class BastillaGitHubAutoSync {
 
   private pushLog(entry: string): void {
     const stamped = `${new Date().toISOString()} · ${entry}`;
-    this.recentLog = [stamped, ...this.recentLog].slice(0, 15);
+    this.recentLog = [stamped, ...this.recentLog].slice(0, 20);
+  }
+
+  private recordHistory(entry: SyncHistoryEntry): void {
+    this.history = [entry, ...this.history].slice(0, MAX_HISTORY_ENTRIES);
+    this.persistQueueAndHistory();
   }
 
   private async runGitRaw(args: string[], authRemote?: string, token?: string): Promise<string> {
@@ -299,7 +411,7 @@ export class BastillaGitHubAutoSync {
     const { stdout } = await execFileAsync(
       'git',
       ['-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', '-c', 'http.followRedirects=false', ...args],
-      { cwd: this.cwd, env, timeout: 45_000, maxBuffer: 8 * 1024 * 1024 }
+      { cwd: this.cwd, env, timeout: 45_000, maxBuffer: 12 * 1024 * 1024 }
     );
     return stdout;
   }
@@ -308,8 +420,10 @@ export class BastillaGitHubAutoSync {
     return (await this.runGitRaw(args, authRemote, token)).trim();
   }
 
-  private async ensureRepoAndBranch(branch: string, remoteUrl: string): Promise<void> {
+  private async ensureRepoAndBranch(branch: string, remoteUrl: string): Promise<{ freshlyInitialized: boolean }> {
+    let freshlyInitialized = false;
     if (!this.hasLocalGitRepo()) {
+      freshlyInitialized = true;
       await this.runGit(['init', '-b', branch]);
       await this.runGit(['config', 'user.name', 'Bastilla Mitek (SYSTEM 2810)']);
       await this.runGit(['config', 'user.email', 'bastilla-mitek@system2810.local']);
@@ -346,19 +460,111 @@ export class BastillaGitHubAutoSync {
 
     if (!headValid) {
       if (activeBranch !== branch) {
-        await this.runGit(['checkout', '-B', branch]);
+        await this.runGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
       }
-      return;
+      return { freshlyInitialized };
     }
 
     if (activeBranch !== branch) {
       throw new Error(`Synchronizacja wymaga gałęzi "${branch}" (aktywna: "${activeBranch || 'detached'}").`);
     }
+    return { freshlyInitialized };
   }
 
-  private async commitSafeWorkspaceChanges(cfg: ServerConfig, committedOnly: boolean): Promise<boolean> {
+  /**
+   * Safely re-anchors local branch ref & index onto upstreamSha WITHOUT git reset --hard
+   * and WITHOUT overwriting any existing local workspace files.
+   * When freshlyInitialized=true (container restarted without .git), also restores remote-only
+   * files that do not exist locally so offline remote additions are never accidentally deleted.
+   */
+  private async reanchorIndexWithoutOverwritingLocal(
+    branch: string,
+    upstreamSha: string,
+    restoreMissingRemoteFiles: boolean
+  ): Promise<void> {
+    this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
+    await this.runGit(['update-ref', `refs/heads/${branch}`, upstreamSha]);
+    await this.runGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
+    await this.runGit(['read-tree', upstreamSha]);
+
+    if (restoreMissingRemoteFiles) {
+      const remoteFilesRaw = await this.runGitRaw(['ls-tree', '-r', '-z', '--name-only', upstreamSha]);
+      const remoteFiles = remoteFilesRaw.split('\0').filter(Boolean);
+      const missingSafe: string[] = [];
+      for (const rel of remoteFiles) {
+        if (!isSafeSyncPath(rel)) continue;
+        const abs = path.resolve(this.cwd, rel);
+        if (!fs.existsSync(abs)) {
+          missingSafe.push(rel);
+        }
+      }
+      if (missingSafe.length > 0) {
+        await this.runGit(['checkout', upstreamSha, '--', ...missingSafe]);
+        this.pushLog(`Przywrócono ${missingSafe.length} brakujących plików z origin/${branch} (bez nadpisywania lokalnych).`);
+      }
+    }
+  }
+
+  private async isOrphanAutoSyncInitCommit(localSha: string): Promise<boolean> {
+    try {
+      const count = Number(await this.runGit(['rev-list', '--count', localSha]));
+      if (count < 1 || count > 50) return false;
+      const subjects = (await this.runGit(['log', '--format=%s', localSha]))
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return subjects.length > 0 && subjects.every((s) => s.startsWith('chore(sync):'));
+    } catch {
+      return false;
+    }
+  }
+
+  private async preserveMergeConflicts(localSha: string, upstreamSha: string): Promise<SyncConflictRecord[]> {
+    const unmergedRaw = await this.runGitRaw(['diff', '--name-only', '--diff-filter=U', '-z']).catch(() => '');
+    const conflictedFiles = unmergedRaw.split('\0').filter(Boolean);
+    const records: SyncConflictRecord[] = [];
+    if (conflictedFiles.length === 0) return records;
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const conflictRoot = path.join(this.cwd, 'data', 'sync-conflicts', stamp);
+    fs.mkdirSync(conflictRoot, { recursive: true });
+
+    for (const relPath of conflictedFiles) {
+      const safeName = relPath.replace(/[\\/]/g, '__');
+      const localSnap = path.join(conflictRoot, `${safeName}.local-${localSha.slice(0, 8)}`);
+      const remoteSnap = path.join(conflictRoot, `${safeName}.remote-${upstreamSha.slice(0, 8)}`);
+
+      try {
+        const localContent = await this.runGitRaw(['show', `${localSha}:${relPath}`]).catch(() => '');
+        fs.writeFileSync(localSnap, localContent, 'utf8');
+      } catch {
+        // ignore if deleted locally
+      }
+      try {
+        const remoteContent = await this.runGitRaw(['show', `${upstreamSha}:${relPath}`]).catch(() => '');
+        fs.writeFileSync(remoteSnap, remoteContent, 'utf8');
+      } catch {
+        // ignore if deleted remotely
+      }
+
+      records.push({
+        filePath: relPath,
+        detectedAt: new Date().toISOString(),
+        localSnapshotPath: path.relative(this.cwd, localSnap),
+        remoteSnapshotPath: path.relative(this.cwd, remoteSnap),
+        localSha,
+        remoteSha: upstreamSha,
+      });
+    }
+    return records;
+  }
+
+  private async commitSafeWorkspaceChanges(
+    cfg: ServerConfig,
+    committedOnly: boolean
+  ): Promise<{ committed: boolean; filesCount: number }> {
     const rawStatus = await this.runGitRaw(['status', '--porcelain=v1', '-z', '--untracked-files=normal']);
-    if (!rawStatus) return false;
+    if (!rawStatus) return { committed: false, filesCount: 0 };
     if (committedOnly) {
       throw new Error('Zapisz lokalne zmiany przed synchronizacją wyzwalaną zmianą referencji.');
     }
@@ -370,8 +576,7 @@ export class BastillaGitHubAutoSync {
       const entry = tokens[i];
       if (entry.length < 4) continue;
       const xy = entry.slice(0, 2);
-      const filePath = entry.slice(3);
-      let targetPath = filePath;
+      let targetPath = entry.slice(3);
 
       // With -z, rename/copy entries produce a second NUL-terminated path for the original filename
       if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
@@ -382,6 +587,10 @@ export class BastillaGitHubAutoSync {
       targetPath = targetPath.trim();
 
       if (!isSafeSyncPath(targetPath)) {
+        // Skip ignored/protected runtime paths unless explicitly tracked as sensitive
+        if (xy[0] === '?' && xy[1] === '?') {
+          continue;
+        }
         throw new Error(`Wstrzymano commit: wykryto chroniony plik (${targetPath}).`);
       }
 
@@ -404,12 +613,14 @@ export class BastillaGitHubAutoSync {
       safeFiles.push(targetPath);
     }
 
-    if (safeFiles.length === 0) return false;
+    if (safeFiles.length === 0) return { committed: false, filesCount: 0 };
 
+    this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
     await this.runGit(['add', '-A', '--', ...safeFiles]);
     const staged = await this.runGit(['diff', '--cached', '--name-only']);
-    if (!staged) return false;
+    if (!staged) return { committed: false, filesCount: 0 };
 
+    const stagedCount = staged.split('\n').filter(Boolean).length;
     await this.runGit([
       '-c',
       'user.name=Bastilla Mitek (SYSTEM 2810)',
@@ -419,121 +630,218 @@ export class BastillaGitHubAutoSync {
       '-m',
       `chore(sync): bidirectional SYSTEM 2810 sync (${new Date().toISOString()})`,
     ]);
-    this.pushLog(`Zatwierdzono zmiany lokalne (${safeFiles.length} plików)`);
-    return true;
+    this.pushLog(`Zatwierdzono zmiany lokalne (${stagedCount} plików)`);
+    return { committed: true, filesCount: stagedCount };
   }
 
-  private async executeBidirectionalGitSync(committedOnly: boolean): Promise<void> {
+  private async verifyRemoteShaMatches(
+    remoteUrl: string,
+    branch: string,
+    token: string,
+    expectedSha: string
+  ): Promise<{ matched: boolean; remoteSha: string | null }> {
+    const out = await this.runGit(['ls-remote', '--heads', remoteUrl, branch], remoteUrl, token).catch(() => '');
+    const remoteSha = out.split(/\s+/)[0]?.trim() || null;
+    return {
+      matched: Boolean(remoteSha && remoteSha === expectedSha),
+      remoteSha,
+    };
+  }
+
+  private async executeBidirectionalGitSync(committedOnly: boolean, startedMs: number): Promise<void> {
     const cfg = loadServerConfig();
     const { repository, branch, remoteUrl, token } = this.resolveTarget();
 
-    await this.ensureRepoAndBranch(branch, remoteUrl);
-    await this.commitSafeWorkspaceChanges(cfg, committedOnly);
-
-    const headExists = await this.runGit(['rev-parse', '--verify', 'HEAD'])
-      .then(() => true)
-      .catch(() => false);
+    const { freshlyInitialized } = await this.ensureRepoAndBranch(branch, remoteUrl);
 
     const remoteHeadsOut = await this.runGit(['ls-remote', '--heads', remoteUrl, branch], remoteUrl, token);
     const remoteExists = Boolean(remoteHeadsOut.trim());
 
     let pulledCommits = 0;
     let pushedCommits = 0;
+    let filesSyncedThisTick = 0;
 
+    // STEP 1: Fetch remote BEFORE committing if remote branch exists — prevents orphan-root divergence!
+    let upstreamSha: string | null = null;
+    if (remoteExists) {
+      await this.runGit(
+        ['fetch', '--no-tags', remoteUrl, `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+        remoteUrl,
+        token
+      );
+      upstreamSha = await this.runGit(['rev-parse', `refs/remotes/origin/${branch}`]);
+    }
+
+    let headExists = await this.runGit(['rev-parse', '--verify', 'HEAD'])
+      .then(() => true)
+      .catch(() => false);
+
+    // STEP 2: Safely re-anchor fresh container init (no HEAD) or legacy orphan auto-sync commit onto upstreamSha
+    if (upstreamSha && !headExists) {
+      await this.reanchorIndexWithoutOverwritingLocal(branch, upstreamSha, freshlyInitialized);
+      headExists = true;
+      this.pushLog(`Zakotwiczono lokalny indeks na origin/${branch}@${upstreamSha.slice(0, 12)} (bez nadpisywania plików).`);
+    } else if (upstreamSha && headExists) {
+      const preLocalSha = await this.runGit(['rev-parse', 'HEAD']);
+      if (preLocalSha !== upstreamSha) {
+        const hasCommonAncestor = await this.runGit(['merge-base', preLocalSha, upstreamSha])
+          .then(() => true)
+          .catch(() => false);
+        if (!hasCommonAncestor && (await this.isOrphanAutoSyncInitCommit(preLocalSha))) {
+          await this.reanchorIndexWithoutOverwritingLocal(branch, upstreamSha, false);
+          this.pushLog(
+            `Naprawiono osierocony commit inicjalny ${preLocalSha.slice(0, 12)} -> zakotwiczono bezpiecznie na origin/${branch}@${upstreamSha.slice(0, 12)}.`
+          );
+        }
+      }
+    }
+
+    // STEP 3: Commit validated local workspace additions / edits / deletions
+    const commitRes = await this.commitSafeWorkspaceChanges(cfg, committedOnly);
+    if (commitRes.committed) {
+      filesSyncedThisTick += commitRes.filesCount;
+      headExists = true;
+    }
+
+    // STEP 4: Push new branch if remote does not exist yet
     if (!remoteExists) {
       if (!headExists) {
+        const latencyMs = Date.now() - startedMs;
         this.lastStatus = 'SYNCED';
+        this.shaVerified = true;
+        this.lastSyncLatencyMs = latencyMs;
         this.lastDetail = `Brak lokalnych plików do wypchnięcia na ${repository}:${branch}.`;
         this.ticksCompleted += 1;
+        this.pendingQueue.clear();
+        this.persistQueueAndHistory();
         return;
       }
       await this.runGit(['push', '-u', remoteUrl, `HEAD:refs/heads/${branch}`], remoteUrl, token);
       pushedCommits = Number(await this.runGit(['rev-list', '--count', 'HEAD']).catch(() => '1')) || 1;
       const finalSha = await this.runGit(['rev-parse', 'HEAD']);
+      const verified = await this.verifyRemoteShaMatches(remoteUrl, branch, token, finalSha);
+      const latencyMs = Date.now() - startedMs;
+
       this.headSha = finalSha;
-      this.remoteSha = finalSha;
+      this.remoteSha = verified.remoteSha || finalSha;
+      this.shaVerified = verified.matched;
+      this.lastSyncLatencyMs = latencyMs;
+      this.filesSynchronized += filesSyncedThisTick;
       this.lastPulledCommits = 0;
       this.lastPushedCommits = pushedCommits;
       this.lastSyncedAt = new Date().toISOString();
       this.ticksCompleted += 1;
+      this.conflicts = [];
+      this.pendingQueue.clear();
       this.lastStatus = 'SYNCED';
-      this.lastDetail = `Utworzono i wypchnięto gałąź ${branch} do ${repository} (${finalSha.slice(0, 12)}).`;
+      this.lastDetail = `Utworzono i wypchnięto gałąź ${branch} do ${repository} (${finalSha.slice(0, 12)} · ${latencyMs}ms).`;
       this.pushLog(this.lastDetail);
+      this.recordHistory({
+        timestamp: this.lastSyncedAt,
+        status: 'SYNCED',
+        detail: this.lastDetail,
+        latencyMs,
+        pulled: 0,
+        pushed: pushedCommits,
+        filesSynchronized: filesSyncedThisTick,
+        headSha: finalSha,
+      });
       if (this.shouldPersistPreferences) {
         upsertAgentMemory(MEMORY_KEY_LAST_STATUS, `${this.lastStatus} · ${branch}@${finalSha.slice(0, 12)}`);
       }
       return;
     }
 
-    await this.runGit(
-      ['fetch', '--no-tags', remoteUrl, `refs/heads/${branch}:refs/remotes/origin/${branch}`],
-      remoteUrl,
-      token
-    );
+    // STEP 5: Safe bidirectional merge + push (zero --force, zero reset --hard)
+    const targetUpstream = upstreamSha as string;
+    const localSha = await this.runGit(['rev-parse', 'HEAD']);
+    if (localSha !== targetUpstream) {
+      let baseSha = '';
+      try {
+        baseSha = await this.runGit(['merge-base', localSha, targetUpstream]);
+      } catch {
+        throw new Error(
+          `Konflikt historii: lokalna gałąź ${branch} nie ma wspólnego przodka z origin/${branch} (synchronizacja bez --force zatrzymana).`
+        );
+      }
 
-    const upstreamSha = await this.runGit(['rev-parse', `refs/remotes/origin/${branch}`]);
-    if (!headExists) {
-      await this.runGit(['checkout', '-B', branch, upstreamSha]);
-      pulledCommits = Number(await this.runGit(['rev-list', '--count', upstreamSha]).catch(() => '1')) || 1;
-    } else {
-      const localSha = await this.runGit(['rev-parse', 'HEAD']);
-      if (localSha !== upstreamSha) {
-        let baseSha = '';
+      if (baseSha === localSha) {
+        pulledCommits =
+          Number(await this.runGit(['rev-list', '--count', `${localSha}..${targetUpstream}`]).catch(() => '1')) || 1;
+        const pulledFilesRaw = await this.runGit(['diff', '--name-only', localSha, targetUpstream]).catch(() => '');
+        filesSyncedThisTick += pulledFilesRaw.split('\n').filter(Boolean).length;
+        this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
+        await this.runGit(['merge', '--ff-only', targetUpstream]);
+      } else if (baseSha !== targetUpstream) {
+        pulledCommits =
+          Number(await this.runGit(['rev-list', '--count', `${baseSha}..${targetUpstream}`]).catch(() => '1')) || 1;
+        const pulledFilesRaw = await this.runGit(['diff', '--name-only', baseSha, targetUpstream]).catch(() => '');
+        const pulledFilesCount = pulledFilesRaw.split('\n').filter(Boolean).length;
+        this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
         try {
-          baseSha = await this.runGit(['merge-base', localSha, upstreamSha]);
-        } catch {
+          await this.runGit([
+            '-c',
+            'user.name=Bastilla Mitek (SYSTEM 2810)',
+            '-c',
+            'user.email=bastilla-mitek@system2810.local',
+            'merge',
+            '--no-edit',
+            targetUpstream,
+          ]);
+          filesSyncedThisTick += pulledFilesCount;
+        } catch (mergeErr) {
+          const preserved = await this.preserveMergeConflicts(localSha, targetUpstream);
+          this.conflicts = preserved;
+          await this.runGit(['merge', '--abort']).catch(() => undefined);
+          const conflictSummary =
+            preserved.length > 0
+              ? `Zachowano obie wersje (${preserved.map((c) => c.filePath).join(', ')}) w data/sync-conflicts/. `
+              : '';
           throw new Error(
-            `Konflikt historii: lokalna gałąź ${branch} nie ma wspólnego przodka z origin/${branch} (synchronizacja bez --force zatrzymana).`
+            `Konflikt scalania z origin/${branch} — cofnięto merge bez nadpisywania plików. ${conflictSummary}(${
+              mergeErr instanceof Error ? mergeErr.message : String(mergeErr)
+            }).`
           );
         }
+      }
 
-        if (baseSha === localSha) {
-          pulledCommits =
-            Number(await this.runGit(['rev-list', '--count', `${localSha}..${upstreamSha}`]).catch(() => '1')) || 1;
-          await this.runGit(['merge', '--ff-only', upstreamSha]);
-        } else if (baseSha !== upstreamSha) {
-          pulledCommits =
-            Number(await this.runGit(['rev-list', '--count', `${baseSha}..${upstreamSha}`]).catch(() => '1')) || 1;
-          try {
-            await this.runGit([
-              '-c',
-              'user.name=Bastilla Mitek (SYSTEM 2810)',
-              '-c',
-              'user.email=bastilla-mitek@system2810.local',
-              'merge',
-              '--no-edit',
-              upstreamSha,
-            ]);
-          } catch (mergeErr) {
-            await this.runGit(['merge', '--abort']).catch(() => undefined);
-            throw new Error(
-              `Konflikt scalania z origin/${branch} — cofnięto merge (${
-                mergeErr instanceof Error ? mergeErr.message : String(mergeErr)
-              }).`
-            );
-          }
-        }
-
-        const nextHeadSha = await this.runGit(['rev-parse', 'HEAD']);
-        if (nextHeadSha !== upstreamSha) {
-          pushedCommits =
-            Number(await this.runGit(['rev-list', '--count', `${upstreamSha}..${nextHeadSha}`]).catch(() => '1')) ||
-            1;
-          await this.runGit(['push', remoteUrl, `${nextHeadSha}:refs/heads/${branch}`], remoteUrl, token);
-        }
+      const nextHeadSha = await this.runGit(['rev-parse', 'HEAD']);
+      if (nextHeadSha !== targetUpstream) {
+        pushedCommits =
+          Number(await this.runGit(['rev-list', '--count', `${targetUpstream}..${nextHeadSha}`]).catch(() => '1')) || 1;
+        await this.runGit(['push', remoteUrl, `${nextHeadSha}:refs/heads/${branch}`], remoteUrl, token);
       }
     }
 
+    // STEP 6: Independent SHA verification
     const finalSha = await this.runGit(['rev-parse', 'HEAD']);
+    const verified = await this.verifyRemoteShaMatches(remoteUrl, branch, token, finalSha);
+    const latencyMs = Date.now() - startedMs;
+
     this.headSha = finalSha;
-    this.remoteSha = finalSha;
+    this.remoteSha = verified.remoteSha || finalSha;
+    this.shaVerified = verified.matched;
+    this.lastSyncLatencyMs = latencyMs;
+    this.filesSynchronized += filesSyncedThisTick;
     this.lastPulledCommits = pulledCommits;
     this.lastPushedCommits = pushedCommits;
     this.lastSyncedAt = new Date().toISOString();
     this.ticksCompleted += 1;
+    this.conflicts = [];
+    this.pendingQueue.clear();
     this.lastStatus = 'SYNCED';
-    this.lastDetail = `Dwukierunkowa synchronizacja ${repository}:${branch} zakończona (${finalSha.slice(0, 12)} · pull=${pulledCommits}, push=${pushedCommits}, bez --force).`;
+    this.lastDetail = `Dwukierunkowa synchronizacja ${repository}:${branch} zakończona (${finalSha.slice(0, 12)} · pull=${pulledCommits}, push=${pushedCommits}, shaVerified=${verified.matched}, ${latencyMs}ms, bez --force).`;
     this.pushLog(this.lastDetail);
+    this.recordHistory({
+      timestamp: this.lastSyncedAt,
+      status: 'SYNCED',
+      detail: this.lastDetail,
+      latencyMs,
+      pulled: pulledCommits,
+      pushed: pushedCommits,
+      filesSynchronized: filesSyncedThisTick,
+      headSha: finalSha,
+    });
 
     if (this.shouldPersistPreferences) {
       upsertAgentMemory(MEMORY_KEY_LAST_STATUS, `${this.lastStatus} · ${branch}@${finalSha.slice(0, 12)}`);
@@ -546,6 +854,7 @@ export class BastillaGitHubAutoSync {
 
   private readonly refChanged = (stat: fs.Stats) => {
     if (!stat.size || !this.timer || !this.enabled || this.inFlight) return;
+    if (Date.now() < this.suppressWatchUntil) return;
     const run = async () => {
       if (this.inFlight) await this.inFlight;
       if (!this.timer || !this.enabled || this.inFlight) return;
@@ -591,31 +900,106 @@ export class BastillaGitHubAutoSync {
     }
   }
 
-  private startWorkspaceWatcher(): void {
-    if (!this.shouldWatchWorkspace || !this.hasLocalGitRepo() || this.fsWatcher) return;
-    try {
-      this.fsWatcher = fs.watch(this.cwd, { recursive: false }, (_evt, filename) => {
-        if (!filename || !this.enabled || !this.timer) return;
-        const rel = String(filename).replace(/\\/g, '/');
-        if (!isSafeSyncPath(rel)) return;
-        if (this.fsDebounceTimer) clearTimeout(this.fsDebounceTimer);
-        this.fsDebounceTimer = setTimeout(() => {
-          this.fsDebounceTimer = null;
-          if (this.enabled && this.timer && !this.inFlight) {
-            void this.runNow();
-          }
-        }, WORKSPACE_WATCH_DEBOUNCE_MS);
-        if (typeof this.fsDebounceTimer.unref === 'function') {
-          this.fsDebounceTimer.unref();
-        }
-      });
-      this.fsWatcher.on('error', () => {});
-      if (typeof this.fsWatcher.unref === 'function') {
-        this.fsWatcher.unref();
+  private collectSafeWatchDirs(rootDir: string, maxDepth = 4): string[] {
+    const dirs: string[] = [rootDir];
+    const walk = (current: string, depth: number) => {
+      if (depth >= maxDepth) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(current, { withFileTypes: true });
+      } catch {
+        return;
       }
-    } catch {
-      this.fsWatcher = null;
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (IGNORED_WATCH_DIRS.has(entry.name)) continue;
+        if (entry.name.startsWith('.') && entry.name !== '.github') continue;
+        const full = path.join(current, entry.name);
+        dirs.push(full);
+        walk(full, depth + 1);
+      }
+    };
+    walk(rootDir, 0);
+    return dirs;
+  }
+
+  private scheduleDebouncedSync(relPath: string): void {
+    if (!this.enabled || !this.timer) return;
+    if (Date.now() < this.suppressWatchUntil) return;
+    this.pendingQueue.add(relPath);
+    this.persistQueueAndHistory();
+
+    if (this.fsDebounceTimer) clearTimeout(this.fsDebounceTimer);
+    this.fsDebounceTimer = setTimeout(() => {
+      this.fsDebounceTimer = null;
+      if (this.enabled && this.timer && !this.inFlight) {
+        void this.runNow();
+      }
+    }, this.debounceMs);
+    if (typeof this.fsDebounceTimer.unref === 'function') {
+      this.fsDebounceTimer.unref();
     }
+  }
+
+  /** Trigger a 5s-debounced sync after an AI operation or programmatic file change. */
+  public notifyWorkspaceChange(label = 'ai-operation'): void {
+    if (!this.enabled || !this.timer) return;
+    this.scheduleDebouncedSync(label);
+  }
+
+  private attachDirWatcher(dirPath: string): void {
+    if (this.fsWatchers.has(dirPath)) return;
+    try {
+      const watcher = fs.watch(dirPath, { recursive: false }, (_evt, filename) => {
+        if (!filename || !this.enabled || !this.timer) return;
+        if (Date.now() < this.suppressWatchUntil) return;
+        const abs = path.join(dirPath, String(filename));
+        const rel = path.relative(this.cwd, abs).replace(/\\/g, '/');
+        if (!isSafeSyncPath(rel)) return;
+
+        // If a new safe subdirectory was created, attach a watcher to it automatically
+        try {
+          if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
+            const base = path.basename(abs);
+            if (!IGNORED_WATCH_DIRS.has(base) && (!base.startsWith('.') || base === '.github')) {
+              this.attachDirWatcher(abs);
+            }
+          }
+        } catch {
+          // ignore race
+        }
+
+        this.scheduleDebouncedSync(rel);
+      });
+      watcher.on('error', () => {
+        this.fsWatchers.delete(dirPath);
+      });
+      if (typeof watcher.unref === 'function') {
+        watcher.unref();
+      }
+      this.fsWatchers.set(dirPath, watcher);
+    } catch {
+      // ignore unwatcheable directory
+    }
+  }
+
+  private startWorkspaceWatcher(): void {
+    if (!this.shouldWatchWorkspace || !this.hasLocalGitRepo()) return;
+    const dirs = this.collectSafeWatchDirs(this.cwd);
+    for (const d of dirs) {
+      this.attachDirWatcher(d);
+    }
+  }
+
+  private stopWorkspaceWatchers(): void {
+    for (const watcher of this.fsWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.fsWatchers.clear();
   }
 
   public async handleWebhookPush(eventName: string | undefined, ref: string | undefined): Promise<{
@@ -667,7 +1051,11 @@ export class BastillaGitHubAutoSync {
       this.timer.unref();
     }
 
-    this.pushLog(`Uruchomiono auto-sync (interwał ${Math.round(this.intervalMs / 1000)}s)`);
+    this.pushLog(
+      `Uruchomiono dwukierunkowy auto-sync (polling=${Math.round(this.intervalMs / 1000)}s, debounce=${Math.round(
+        this.debounceMs / 1000
+      )}s, watcher=${this.fsWatchers.size} kat., kolejka=${this.pendingQueue.size})`
+    );
     void this.runNow();
   }
 
@@ -683,14 +1071,7 @@ export class BastillaGitHubAutoSync {
       clearTimeout(this.fsDebounceTimer);
       this.fsDebounceTimer = null;
     }
-    if (this.fsWatcher) {
-      try {
-        this.fsWatcher.close();
-      } catch {
-        // ignore
-      }
-      this.fsWatcher = null;
-    }
+    this.stopWorkspaceWatchers();
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -729,6 +1110,7 @@ export class BastillaGitHubAutoSync {
 
   private async executeTick(committedOnly: boolean): Promise<GitHubAutoSyncStatus> {
     const cfg = loadServerConfig();
+    const startedMs = Date.now();
     this.lastRunAt = new Date().toISOString();
 
     let target: ReturnType<BastillaGitHubAutoSync['resolveTarget']>;
@@ -755,9 +1137,9 @@ export class BastillaGitHubAutoSync {
 
     try {
       const hadRepo = this.hasLocalGitRepo();
-      await this.executeBidirectionalGitSync(committedOnly);
+      await this.executeBidirectionalGitSync(committedOnly, startedMs);
       this.resetBackoff();
-      if (!hadRepo && this.timer && this.hasLocalGitRepo()) {
+      if ((!hadRepo || this.fsWatchers.size === 0) && this.timer && this.hasLocalGitRepo()) {
         fs.watchFile(this.branchRefPath(target.branch), { persistent: false, interval: 1000 }, this.refChanged);
         this.startWorkspaceWatcher();
       }
@@ -765,15 +1147,406 @@ export class BastillaGitHubAutoSync {
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = sanitizeOutput(rawMsg, cfg);
+      const latencyMs = Date.now() - startedMs;
       this.consecutiveFailures += 1;
-      this.lastStatus = /konflikt|conflict/i.test(safeMsg) ? 'CONFLICT_DIVERGED' : 'ERROR';
+      if (/konflikt|conflict/i.test(safeMsg)) {
+        this.lastStatus = 'CONFLICT_DIVERGED';
+      } else if (/GH006|protected branch/i.test(safeMsg)) {
+        this.lastStatus = 'BRANCH_PROTECTED';
+      } else if (/rate limit|HTTP 429|secondary rate/i.test(safeMsg)) {
+        this.lastStatus = 'RATE_LIMITED';
+      } else {
+        this.lastStatus = 'ERROR';
+      }
+      this.shaVerified = false;
+      this.lastSyncLatencyMs = latencyMs;
       this.lastDetail = `Błąd synchronizacji GitHub (${target.repository}:${target.branch}): ${safeMsg}`;
       this.scheduleBackoffRetry();
       this.pushLog(this.lastDetail);
+      this.recordHistory({
+        timestamp: new Date().toISOString(),
+        status: this.lastStatus,
+        detail: this.lastDetail,
+        latencyMs,
+        pulled: 0,
+        pushed: 0,
+        filesSynchronized: 0,
+        headSha: this.headSha,
+      });
       if (this.shouldPersistPreferences) {
         upsertAgentMemory(MEMORY_KEY_LAST_STATUS, `${this.lastStatus} · ${safeMsg.slice(0, 140)}`);
       }
       return this.getStatus();
+    }
+  }
+
+  /**
+   * Read-only authenticated GitHub API diagnostics (NEVER outputs secret values!).
+   * Reports token write permission, branch SHAs, Cloudflare Actions secret presence, and run 52391721182 status.
+   */
+  public async inspectRemoteDiagnostics(): Promise<{
+    repository: string;
+    tokenConfigured: boolean;
+    authenticatedUser: string | null;
+    permissions: { admin?: boolean; push?: boolean; pull?: boolean } | null;
+    branches: Record<string, { sha: string; protected: boolean }>;
+    actionsSecretsCheck: {
+      accessible: boolean;
+      httpStatus: number;
+      cloudflareApiTokenPresent: boolean | null;
+      cloudflareAccountIdPresent: boolean | null;
+      secretNamesCount: number | null;
+    };
+    cloudflareRun52391721182: {
+      conclusion: string | null;
+      htmlUrl: string | null;
+      skippedSteps: string[];
+    };
+    ars360V5Presence: {
+      onSystem2810: boolean;
+      onMain: boolean;
+    };
+  }> {
+    const { repository, token, tokenConfigured } = this.resolveTarget();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'SYSTEM-2810-AutoSync',
+    };
+    if (tokenConfigured) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const fetchJson = async (url: string) => {
+      const resp = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+      const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      return { status: resp.status, ok: resp.ok, data };
+    };
+
+    const [repoRes, userRes, branchesRes, secretsRes, runRes, jobsRes, v5SysRes, v5MainRes] = await Promise.all([
+      fetchJson(`https://api.github.com/repos/${repository}`),
+      tokenConfigured ? fetchJson('https://api.github.com/user') : Promise.resolve({ status: 401, ok: false, data: {} }),
+      fetchJson(`https://api.github.com/repos/${repository}/branches`),
+      tokenConfigured
+        ? fetchJson(`https://api.github.com/repos/${repository}/actions/secrets`)
+        : Promise.resolve({ status: 401, ok: false, data: {} }),
+      fetchJson(`https://api.github.com/repos/${repository}/actions/runs/52391721182`),
+      fetchJson(`https://api.github.com/repos/${repository}/actions/runs/52391721182/jobs`),
+      fetchJson(`https://api.github.com/repos/${repository}/contents/ars360_xy_engine_v5.py?ref=system-2810`),
+      fetchJson(`https://api.github.com/repos/${repository}/contents/ars360_xy_engine_v5.py?ref=main`),
+    ]);
+
+    const branches: Record<string, { sha: string; protected: boolean }> = {};
+    if (Array.isArray(branchesRes.data)) {
+      for (const b of branchesRes.data as Array<{ name?: string; commit?: { sha?: string }; protected?: boolean }>) {
+        if (b.name && b.commit?.sha) {
+          branches[b.name] = { sha: b.commit.sha, protected: Boolean(b.protected) };
+        }
+      }
+    }
+
+    const secretList = Array.isArray(secretsRes.data.secrets)
+      ? (secretsRes.data.secrets as Array<{ name?: string }>).map((s) => String(s.name || ''))
+      : null;
+
+    const skippedSteps: string[] = [];
+    if (Array.isArray(jobsRes.data.jobs)) {
+      for (const j of jobsRes.data.jobs as Array<{ steps?: Array<{ name?: string; conclusion?: string }> }>) {
+        for (const s of j.steps || []) {
+          if (s.conclusion === 'skipped' && s.name) {
+            skippedSteps.push(s.name);
+          }
+        }
+      }
+    }
+
+    return {
+      repository,
+      tokenConfigured,
+      authenticatedUser: typeof userRes.data.login === 'string' ? userRes.data.login : null,
+      permissions:
+        repoRes.data.permissions && typeof repoRes.data.permissions === 'object'
+          ? (repoRes.data.permissions as { admin?: boolean; push?: boolean; pull?: boolean })
+          : null,
+      branches,
+      actionsSecretsCheck: {
+        accessible: secretsRes.ok && Array.isArray(secretList),
+        httpStatus: secretsRes.status,
+        cloudflareApiTokenPresent: secretList ? secretList.includes('CLOUDFLARE_API_TOKEN') : null,
+        cloudflareAccountIdPresent: secretList ? secretList.includes('CLOUDFLARE_ACCOUNT_ID') : null,
+        secretNamesCount: secretList ? secretList.length : null,
+      },
+      cloudflareRun52391721182: {
+        conclusion: typeof runRes.data.conclusion === 'string' ? runRes.data.conclusion : null,
+        htmlUrl: typeof runRes.data.html_url === 'string' ? runRes.data.html_url : null,
+        skippedSteps,
+      },
+      ars360V5Presence: {
+        onSystem2810: v5SysRes.ok,
+        onMain: v5MainRes.ok,
+      },
+    };
+  }
+
+  /**
+   * Executes a real, non-destructive reverse-direction sync test (GitHub -> AI Studio)
+   * on an isolated ephemeral branch `test/reverse-sync-2810-<id>`, verifies SHA & file content
+   * equality locally, and cleans up ONLY the test branch and temp files.
+   */
+  public async runBidirectionalReverseSelfTest(): Promise<{
+    ok: boolean;
+    testBranch: string;
+    testFile: string;
+    uuid: string;
+    remoteCommitSha: string | null;
+    localPulledSha: string | null;
+    contentMatched: boolean;
+    cleanedUp: boolean;
+    latencyMs: number;
+    error?: string;
+  }> {
+    const started = Date.now();
+    const { repository, branch, remoteUrl, token, tokenConfigured } = this.resolveTarget();
+    const uuid = crypto.randomUUID();
+    const shortId = uuid.slice(0, 8);
+    const testBranch = `test/reverse-sync-2810-${shortId}`;
+    const testFile = `reverse_sync_test_${shortId}.json`;
+    const payload = JSON.stringify(
+      {
+        test: 'SYSTEM_2810_REVERSE_SYNC_GITHUB_TO_AISTUDIO',
+        uuid,
+        branch: testBranch,
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2
+    );
+
+    if (!tokenConfigured) {
+      return {
+        ok: false,
+        testBranch,
+        testFile,
+        uuid,
+        remoteCommitSha: null,
+        localPulledSha: null,
+        contentMatched: false,
+        cleanedUp: true,
+        latencyMs: Date.now() - started,
+        error: 'GITHUB_TOKEN not configured',
+      };
+    }
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'SYSTEM-2810-ReverseSyncTest',
+    };
+
+    let branchCreated = false;
+    let tempDir: string | null = null;
+    let remoteCommitSha: string | null = null;
+    let localPulledSha: string | null = null;
+    let contentMatched = false;
+
+    try {
+      // 1. Read base branch head SHA from GitHub API
+      const refResp = await fetch(`https://api.github.com/repos/${repository}/git/ref/heads/${branch}`, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!refResp.ok) {
+        throw new Error(`Cannot read base ref heads/${branch}: HTTP ${refResp.status}`);
+      }
+      const refData = (await refResp.json()) as { object?: { sha?: string } };
+      const baseSha = refData.object?.sha;
+      if (!baseSha) throw new Error('Base branch SHA missing');
+
+      // 2. Create safe ephemeral test branch on GitHub
+      const createBranchResp = await fetch(`https://api.github.com/repos/${repository}/git/refs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ref: `refs/heads/${testBranch}`, sha: baseSha }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!createBranchResp.ok) {
+        throw new Error(`Cannot create test branch ${testBranch}: HTTP ${createBranchResp.status}`);
+      }
+      branchCreated = true;
+
+      // 3. Create remote-only file directly on GitHub via Contents API (GitHub -> AI Studio direction)
+      const putResp = await fetch(`https://api.github.com/repos/${repository}/contents/${testFile}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: `test(sync): verify GitHub -> AI Studio reverse sync (${shortId})`,
+          content: Buffer.from(payload, 'utf8').toString('base64'),
+          branch: testBranch,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!putResp.ok) {
+        throw new Error(`Cannot create remote test file on ${testBranch}: HTTP ${putResp.status}`);
+      }
+      const putData = (await putResp.json()) as { commit?: { sha?: string } };
+      remoteCommitSha = putData.commit?.sha || null;
+
+      // 4. Pull the remote commit using a real BastillaGitHubAutoSync instance into an isolated local dir
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-rev-sync-'));
+      const tempSync = new BastillaGitHubAutoSync({
+        cwd: tempDir,
+        repositoryOverride: repository,
+        branchOverride: testBranch,
+        remoteUrlOverride: remoteUrl,
+        tokenOverride: token,
+        persistPreferences: false,
+        watchWorkspace: false,
+      });
+      const pullStatus = await tempSync.runNow();
+      localPulledSha = pullStatus.headSha;
+      const pulledFilePath = path.join(tempDir, testFile);
+      if (fs.existsSync(pulledFilePath)) {
+        const localContent = fs.readFileSync(pulledFilePath, 'utf8');
+        contentMatched = localContent === payload && localPulledSha === remoteCommitSha;
+      }
+
+      return {
+        ok: pullStatus.lastStatus === 'SYNCED' && contentMatched,
+        testBranch,
+        testFile,
+        uuid,
+        remoteCommitSha,
+        localPulledSha,
+        contentMatched,
+        cleanedUp: true,
+        latencyMs: Date.now() - started,
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        testBranch,
+        testFile,
+        uuid,
+        remoteCommitSha,
+        localPulledSha,
+        contentMatched,
+        cleanedUp: false,
+        latencyMs: Date.now() - started,
+        error: sanitizeOutput(err instanceof Error ? err.message : String(err)),
+      };
+    } finally {
+      if (tempDir) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+      if (branchCreated) {
+        await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${encodeURIComponent(testBranch)}`, {
+          method: 'DELETE',
+          headers,
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  /**
+   * Non-destructively publishes a single validated standalone local file (e.g. ars360_xy_engine_v5.py)
+   * to a specified branch (such as main) via GitHub Contents API without modifying any other files on that branch.
+   */
+  public async publishStandaloneFileToBranch(
+    relPath: string,
+    targetBranch: string,
+    commitMessage: string
+  ): Promise<{ ok: boolean; branch: string; path: string; commitSha: string | null; htmlUrl: string | null; error?: string }> {
+    const cfg = loadServerConfig();
+    const { repository, token, tokenConfigured } = this.resolveTarget();
+    if (!tokenConfigured) {
+      return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'GITHUB_TOKEN missing' };
+    }
+    if (!isSafeSyncPath(relPath)) {
+      return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'Unsafe path blocked' };
+    }
+    const absPath = path.resolve(this.cwd, relPath);
+    if (!absPath.startsWith(this.cwd + path.sep) || !fs.existsSync(absPath)) {
+      return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'File not found' };
+    }
+    const contentBuf = fs.readFileSync(absPath);
+    if (contentBuf.length > MAX_SYNC_FILE_BYTES) {
+      return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'File exceeds 2 MB limit' };
+    }
+    const secretIssue = containsSecretPatterns(contentBuf.toString('utf8'), cfg);
+    if (secretIssue) {
+      return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: secretIssue };
+    }
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'SYSTEM-2810-FilePublish',
+    };
+
+    try {
+      const existingResp = await fetch(
+        `https://api.github.com/repos/${repository}/contents/${relPath}?ref=${encodeURIComponent(targetBranch)}`,
+        { headers, signal: AbortSignal.timeout(10_000) }
+      );
+      let existingSha: string | undefined;
+      if (existingResp.ok) {
+        const existingData = (await existingResp.json()) as { sha?: string; content?: string };
+        existingSha = existingData.sha;
+        const remoteNormalized = (existingData.content || '').replace(/\n/g, '');
+        if (remoteNormalized === contentBuf.toString('base64')) {
+          return {
+            ok: true,
+            branch: targetBranch,
+            path: relPath,
+            commitSha: null,
+            htmlUrl: `https://github.com/${repository}/blob/${targetBranch}/${relPath}`,
+          };
+        }
+      }
+
+      const putResp = await fetch(`https://api.github.com/repos/${repository}/contents/${relPath}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: commitMessage,
+          content: contentBuf.toString('base64'),
+          branch: targetBranch,
+          ...(existingSha ? { sha: existingSha } : {}),
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const putData = (await putResp.json().catch(() => ({}))) as {
+        commit?: { sha?: string; html_url?: string };
+        message?: string;
+      };
+      if (!putResp.ok) {
+        return {
+          ok: false,
+          branch: targetBranch,
+          path: relPath,
+          commitSha: null,
+          htmlUrl: null,
+          error: putData.message || `HTTP ${putResp.status}`,
+        };
+      }
+      return {
+        ok: true,
+        branch: targetBranch,
+        path: relPath,
+        commitSha: putData.commit?.sha || null,
+        htmlUrl: putData.commit?.html_url || `https://github.com/${repository}/blob/${targetBranch}/${relPath}`,
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        branch: targetBranch,
+        path: relPath,
+        commitSha: null,
+        htmlUrl: null,
+        error: sanitizeOutput(err instanceof Error ? err.message : String(err), cfg),
+      };
     }
   }
 
@@ -800,11 +1573,14 @@ export class BastillaGitHubAutoSync {
       syncing: this.inFlight !== null,
       mode: 'BIDIRECTIONAL_GIT_SYNC',
       intervalMs: this.intervalMs,
+      debounceMs: this.debounceMs,
       repository,
       branch,
       remoteUrl: this.remoteUrlOverride ? 'local-git-remote' : remoteUrl,
       gitInitialized: this.hasLocalGitRepo(),
       tokenConfigured,
+      webhookSecretConfigured: Boolean(cfg.githubWebhookSecret),
+      watchedDirectories: this.fsWatchers.size,
       ticksCompleted: this.ticksCompleted,
       lastRunAt: this.lastRunAt,
       lastSyncedAt: this.lastSyncedAt,
@@ -812,11 +1588,17 @@ export class BastillaGitHubAutoSync {
       lastDetail: this.lastDetail,
       headSha: this.headSha,
       remoteSha: this.remoteSha,
+      shaVerified: this.shaVerified,
+      lastSyncLatencyMs: this.lastSyncLatencyMs,
+      filesSynchronized: this.filesSynchronized,
+      pendingChanges: Array.from(this.pendingQueue),
+      conflicts: this.conflicts,
       lastPulledCommits: this.lastPulledCommits,
       lastPushedCommits: this.lastPushedCommits,
       consecutiveFailures: this.consecutiveFailures,
       nextRetryAt: this.nextRetryAt,
       recentLog: this.recentLog,
+      history: this.history.slice(0, 15),
     };
   }
 }

@@ -14,6 +14,7 @@ export interface ServerConfig {
   githubBranch: string;
   githubAutoSync: boolean;
   githubAutoSyncIntervalMs: number;
+  githubWebhookSecret: string;
   vesselHost: string;
   vesselSshPort: number;
   vesselSshUser: string;
@@ -90,8 +91,9 @@ export function loadServerConfig(): ServerConfig {
     githubAutoSync: process.env.GITHUB_AUTO_SYNC?.trim() !== 'false',
     githubAutoSyncIntervalMs: Math.max(
       15_000,
-      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '60000') || 60_000)
+      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '30000') || 30_000)
     ),
+    githubWebhookSecret: (process.env.GITHUB_WEBHOOK_SECRET || '').trim(),
     vesselHost: (process.env.EBON_HAWK_28_HOST || process.env.ALEX_1_HOST || '').trim(),
     vesselSshPort:
       Number(process.env.EBON_HAWK_28_SSH_PORT || process.env.ALEX_1_SSH_PORT || '22') || 22,
@@ -216,6 +218,7 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
     cfg.githubToken,
+    cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
     cfg.vesselMcpToken,
     cfg.relayAgentToken,

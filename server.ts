@@ -274,6 +274,7 @@ async function bootstrap() {
       };
       saveChatMessage(aiMsg);
       upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
+      bastillaGitHubAutoSync.notifyWorkspaceChange('ai-chat');
 
       res.json({
         ...reply,
@@ -416,6 +417,50 @@ async function bootstrap() {
     }
     const autoSync = bastillaGitHubAutoSync.setEnabled(enabled, intervalSec);
     res.json({ ok: true, autoSync });
+  });
+
+  app.get('/api/github/sync/diagnostics', async (_req, res) => {
+    try {
+      const [status, remote] = await Promise.all([
+        Promise.resolve(bastillaGitHubAutoSync.getStatus()),
+        bastillaGitHubAutoSync.inspectRemoteDiagnostics(),
+      ]);
+      res.json({ ok: true, status, remote });
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Diagnostics failed' });
+    }
+  });
+
+  app.post('/api/github/sync/reverse-test', async (_req, res) => {
+    try {
+      const report = await bastillaGitHubAutoSync.runBidirectionalReverseSelfTest();
+      res.status(report.ok ? 200 : 500).json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Reverse sync test failed' });
+    }
+  });
+
+  app.post('/api/github/sync/publish-file', async (req, res) => {
+    const { path: relPath, branch, message } = (req.body || {}) as {
+      path?: string;
+      branch?: string;
+      message?: string;
+    };
+    if (!relPath || !branch) {
+      res.status(400).json({ ok: false, error: 'Wymagane pola: path oraz branch' });
+      return;
+    }
+    const allowedBranches = new Set(['main', 'system-2810']);
+    if (!allowedBranches.has(branch)) {
+      res.status(400).json({ ok: false, error: `Niedozwolona gałąź docelowa: ${branch}` });
+      return;
+    }
+    const result = await bastillaGitHubAutoSync.publishStandaloneFileToBranch(
+      relPath,
+      branch,
+      message || `feat(ars360): sync ${relPath} from SYSTEM 2810`
+    );
+    res.status(result.ok ? 200 : 500).json(result);
   });
 
   const handleVesselMigration = async (_req: express.Request, res: express.Response) => {

@@ -14,6 +14,7 @@ import {
 import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
 import { executeEbonHawk28SshMigration } from './migration';
+import { getActivePreviewRelayAgent, getActivePreviewRelayStatus } from './previewRelay';
 import {
   checkpointDatabase,
   enqueueTask,
@@ -180,6 +181,16 @@ export const MCP_RESOURCES = [
     uri: 'bastilla://provisioning/bastilla-systemd-units.conf',
     name: 'Bastilla OS Systemd Services',
     mimeType: 'text/plain',
+  },
+  {
+    uri: 'bastilla://sync/status',
+    name: 'SYSTEM 2810 Bidirectional GitHub Auto-Sync Status',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://mcp/bridge',
+    name: 'Bridge 2809 Outbound-Preview Relay Status',
+    mimeType: 'application/json',
   },
 ];
 
@@ -638,13 +649,35 @@ export async function handleMcpJsonRpc(body: {
           protocolVersion: '2025-03-26',
           serverInfo: {
             name: 'bastilla-os-mcp-bridge',
-            version: '1.0.0',
+            version: '1.1.0',
           },
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
           },
           agentAccount: 'bastilla-agent',
+        },
+      };
+
+    case 'notifications/initialized':
+      return {
+        jsonrpc: '2.0',
+        id: body.id ?? null,
+        result: {
+          acknowledged: true,
+          initialized: true,
+          protocolVersion: '2025-03-26',
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+    case 'ping':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          pong: true,
+          timestamp: new Date().toISOString(),
         },
       };
 
@@ -698,6 +731,36 @@ export async function handleMcpJsonRpc(body: {
           },
         };
       }
+      if (uri === 'bastilla://sync/status') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(bastillaGitHubAutoSync.getStatus(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'bastilla://mcp/bridge') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(getActivePreviewRelayStatus(), null, 2),
+              },
+            ],
+          },
+        };
+      }
       const artifacts = getProvisioningArtifacts();
       const match = artifacts.find((a) => `bastilla://provisioning/${a.filename}` === uri);
       if (match) {
@@ -724,18 +787,24 @@ export async function handleMcpJsonRpc(body: {
           status: 'alive',
           timestamp: new Date().toISOString(),
           agent: 'bastilla-agent',
+          relay: getActivePreviewRelayStatus(),
         },
       };
 
-    case 'reconnect':
+    case 'reconnect': {
+      const relayAgent = getActivePreviewRelayAgent();
+      const relayReconnected = relayAgent ? relayAgent.reconnect() : false;
       return {
         jsonrpc: '2.0',
         id,
         result: {
           reconnected: true,
+          relayReconnected,
+          relay: getActivePreviewRelayStatus(),
           timestamp: new Date().toISOString(),
         },
       };
+    }
 
     default:
       return {
