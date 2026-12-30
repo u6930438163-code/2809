@@ -154,22 +154,12 @@ async function bootstrap() {
       const owner = Boolean((process.env.OPERATOR_TOKEN?.trim().length || 0) >= 32 || getClaimedOperatorHash());
       const model = recentModelObservation();
       const mesh = arsdnsMesh.verifyIntegrity();
-      const hasCfToken = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim());
-      const hasCfAccount = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
-      const cfDetail = hasCfToken && hasCfAccount
-        ? 'SYSTEM_2810_CREDENTIALS_READY'
-        : !hasCfToken && !hasCfAccount
-          ? 'MISSING_CLOUDFLARE_API_TOKEN_AND_ACCOUNT_ID'
-          : !hasCfToken
-            ? 'MISSING_CLOUDFLARE_API_TOKEN'
-            : 'MISSING_CLOUDFLARE_ACCOUNT_ID';
       return [
         {id:'storage',verdict:diskOK?'KNOWN':'HOLD',detail:diskOK?'OK':'LOW_DISK'},
         {id:'memory',verdict:ramOK?'KNOWN':'HOLD',detail:ramOK?'OK':'LOW_RAM'},
         {id:'mesh',verdict:mesh.valid?'KNOWN':'CONFLICT',detail:mesh.valid?'VERIFIED':'LEDGER_CONFLICT'},
         {id:'operator',verdict:owner?'KNOWN':'HOLD',detail:owner?'CONFIGURED':'SETUP_REQUIRED'},
         {id:'model',verdict:model==='STALE'||model==='OFFLINE'?'HOLD':'KNOWN',detail:model},
-        {id:'cloudflare',verdict:hasCfToken&&hasCfAccount?'KNOWN':'HOLD',detail:cfDetail},
       ];
     },
     maintain: maintainBastillaDatabase,
@@ -1209,6 +1199,17 @@ async function bootstrap() {
   process.once('SIGTERM', stopRelayOnSignal);
 
   server.listen(PORT, '0.0.0.0', () => {
+    const hasCfToken = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim());
+    const hasCfAccount = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
+    const cfDetail =
+      hasCfToken && hasCfAccount
+        ? 'SYSTEM_2810_CREDENTIALS_READY'
+        : !hasCfToken && !hasCfAccount
+          ? 'MISSING_CLOUDFLARE_API_TOKEN_AND_ACCOUNT_ID'
+          : !hasCfToken
+            ? 'MISSING_CLOUDFLARE_API_TOKEN'
+            : 'MISSING_CLOUDFLARE_ACCOUNT_ID';
+    upsertAgentMemory('cloudflare_system2810_readiness', `${cfDetail} (${new Date().toISOString()})`);
     previewRelay.start();
     bastillaGitHubAutoSync.start();
     background.start();
@@ -1219,7 +1220,7 @@ async function bootstrap() {
       ? `bidirectional:${ghStatus.repository}:${ghStatus.branch}`
       : `read-only-pull:${ghStatus.repository}:${ghStatus.branch}`;
     console.log(
-      `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghSyncSummary})`
+      `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghSyncSummary}, cloudflare-system-2810=${cfDetail})`
     );
   });
 }
