@@ -1,0 +1,15 @@
+# Optional Cloudflare Zero-Trust Tunnel configuration for connecting
+# Cloudflare Worker `system-2810` (`ORIGIN_2809_URL`) to an independent Linux / Node fallback host
+# (preserving vLLM GPT-OSS 20B, SSH, SQLite WAL, and PDF generator without exposing open ports).
+
+tunnel: system-2810-origin
+credentials-file: /etc/cloudflared/system-2810-origin.json
+
+ingress:
+  - hostname: origin-2810.bastilla.example
+    service: http://127.0.0.1:3000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 10s
+      keepAliveTimeout: 90s
+  - service: http_status:404
