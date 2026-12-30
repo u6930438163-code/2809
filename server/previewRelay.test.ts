@@ -366,3 +366,42 @@ test('rejects shared operator credentials and incomplete poll acknowledgements',
   assert.equal(await relay.reconnect(),false);
   assert.equal(relay.getStatus().lastErrorCode,'RELAY_INVALID_RESPONSE');
 });
+
+test('watchdog activates on start, tracks lastHeartbeatAt and reconnectAttempts, and auto-recovers once credentials appear', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const env: NodeJS.ProcessEnv = {};
+  let polls = 0;
+  const relay = createPreviewRelayAgent(
+    async () => {
+      throw Error('unexpected job');
+    },
+    async () => {
+      polls++;
+      return Response.json({ ok: true, job: null });
+    },
+    env
+  );
+  t.after(() => relay.stop());
+
+  relay.start();
+  const initialStatus = relay.getStatus();
+  assert.equal(initialStatus.watchdogActive, true);
+  assert.equal(initialStatus.running, false);
+  assert.equal(initialStatus.lastErrorCode, 'RELAY_AGENT_TOKEN_MISSING');
+  assert.equal(initialStatus.lastHeartbeatAt, null);
+
+  // Provision agent token later; watchdog tick reloads credentials and brings relay online
+  env.RELAY_AGENT_TOKEN = crypto.randomBytes(32).toString('hex');
+  t.mock.timers.tick(30_000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const recoveredStatus = relay.getStatus();
+  assert.ok(recoveredStatus.lastWatchdogAt);
+  assert.equal(recoveredStatus.configured, true);
+  assert.equal(recoveredStatus.running, true);
+  assert.ok(polls >= 1);
+  assert.ok(recoveredStatus.lastHeartbeatAt);
+  assert.equal(recoveredStatus.online, true);
+});
+

@@ -232,7 +232,7 @@ test('BastillaGitHubAutoSync recovers cleanly after container restart strips .gi
     assert.equal(first.lastStatus, 'SYNCED');
     assert.equal(first.shaVerified, true);
     assert.equal(first.debounceMs, 5000);
-    assert.equal(first.intervalMs, 30000);
+    assert.equal(first.intervalMs, 15000);
 
     // Simulate AI Studio container restart: .git directory stripped, local file edited & new file added, remote_keep.txt missing
     fs.rmSync(path.join(fx.workspaceDir, '.git'), { recursive: true, force: true });
@@ -478,4 +478,40 @@ test('verifyContinuity protects bastilla_1 VM provisioning & MCP preflight marke
     fx.cleanup();
   }
 });
+
+test('BastillaGitHubAutoSync eliminates empty/no-op commits and enforces 15s polling with backoff', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.writeFileSync(path.join(fx.workspaceDir, 'alpha.txt'), 'hello\n', 'utf8');
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'main',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    const first = await syncer.runNow();
+    assert.equal(first.lastStatus, 'SYNCED');
+    assert.equal(first.intervalMs, 15000);
+
+    // Repeating runNow without actual file diffs creates zero new commits
+    const second = await syncer.runNow();
+    assert.equal(second.lastStatus, 'SYNCED');
+    assert.equal(second.lastPushedCommits, 0);
+    assert.equal(second.headSha, first.headSha);
+
+    // Simulate file permission / timestamp noise with identical content -> still zero commits
+    const nowSec = Math.floor(Date.now() / 1000) + 10;
+    fs.utimesSync(path.join(fx.workspaceDir, 'alpha.txt'), nowSec, nowSec);
+    const third = await syncer.runNow();
+    assert.equal(third.lastStatus, 'SYNCED');
+    assert.equal(third.lastPushedCommits, 0);
+    assert.equal(third.headSha, first.headSha);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 

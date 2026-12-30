@@ -42,8 +42,13 @@ test('operator session, CSRF, MCP scope, logout and throttling', async t => {
   const post = (path:string, headers:Record<string,string>, body='') =>
     fetch(origin+path,{method:'POST',headers,body,redirect:'manual'});
   assert.equal((await post('/api/github/sync/run',{origin})).status,401);
+  const unauthMcp = await post('/mcp',{});
+  assert.equal(unauthMcp.status,401);
+  assert.equal(unauthMcp.headers.get('www-authenticate'),'Bearer');
   const authorization = 'Bearer '+machine;
   assert.equal((await post('/api/mcp',{authorization})).status,204);
+  assert.equal((await post('/mcp',{authorization})).status,204);
+  assert.equal((await post('/mcp',{authorization,origin:'https://evil.example'})).status,403);
   assert.equal((await post('/api/github/sync/run',{authorization})).status,403);
   const login = await post('/login',{origin,'content-type':'application/x-www-form-urlencoded'},new URLSearchParams({token,...await fields(origin)}).toString());
   assert.equal(login.status,303);
