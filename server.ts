@@ -9,6 +9,7 @@ import { bindSphereSummary } from './server/subagentBridge';
 import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import { createBastillaBackground } from './server/bastillaBackground';
 import { secureOperator } from './server/access';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -28,7 +29,7 @@ import {
   resolveSafeWorkspacePath,
   runAcceptanceCommands,
 } from './server/infra';
-import { handleMcpJsonRpc, MCP_TOOLS } from './server/mcp';
+import { handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './server/mcp';
 import { executeEbonHawk28SshMigration, runGitHubAndSecurityAudit } from './server/migration';
 import {
   createPreviewRelayAgent,
