@@ -1,6 +1,6 @@
 import { Eye, EyeOff, KeyRound, Lock, Orbit, ShieldCheck } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
-import { setOperatorSessionToken } from '../lib/authClient';
+import { apiFetch, setOperatorSessionToken } from '../lib/authClient';
 
 export type AuthMode = 'env_token' | 'claimed_passcode' | 'setup_required';
 
@@ -51,7 +51,7 @@ export function OperatorAuthGate({
       const endpoint = isSetup ? '/api/auth/setup' : '/api/auth/login';
       const payload = isSetup ? { passcode: trimmed } : { token: trimmed };
 
-      const resp = await fetch(endpoint, {
+      const resp = await apiFetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

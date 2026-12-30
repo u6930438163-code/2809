@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FolderOpen, Monitor, RefreshCw, Server, Upload, XOctagon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { requestWsTicket } from '../lib/authClient';
+import { apiFetch, requestWsTicket } from '../lib/authClient';
 import type { FileEntry, InfrastructureProfile, ProcessInfo, ServiceInfo } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -167,17 +167,17 @@ export function TerminalWorkspace({
   };
 
   const loadProcesses = async () => {
-    const resp = await fetch('/api/processes');
+    const resp = await apiFetch('/api/processes');
     if (resp.ok) setProcesses(await resp.json());
   };
 
   const loadServices = async () => {
-    const resp = await fetch('/api/services');
+    const resp = await apiFetch('/api/services');
     if (resp.ok) setServices(await resp.json());
   };
 
   const loadFiles = async (dir = '.') => {
-    const resp = await fetch(`/api/files?dir=${encodeURIComponent(dir)}`);
+    const resp = await apiFetch(`/api/files?dir=${encodeURIComponent(dir)}`);
     if (resp.ok) {
       setFiles(await resp.json());
       setCurrentDir(dir);
@@ -197,7 +197,7 @@ export function TerminalWorkspace({
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const resp = await fetch('/api/files/upload', {
+    const resp = await apiFetch('/api/files/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: file.name, content: text }),

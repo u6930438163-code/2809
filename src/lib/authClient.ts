@@ -1,13 +1,13 @@
 /**
  * Client-side Operator Session Manager (in-memory only — never localStorage/sessionStorage).
- * Wraps same-origin /api/* fetch calls so every component transparently attaches:
+ * Uses an explicit apiFetch wrapper (never mutating global window.fetch, which is read-only /
+ * getter-only inside AI Studio Preview iframes) so every /api/* request transparently attaches:
  *   - Authorization: Bearer <sessionToken> (immune to third-party iframe cookie blocking)
  *   - X-Requested-With: Bastilla-UI (CSRF defense-in-depth)
  *   - credentials: 'same-origin'
  */
 
 let inMemorySessionToken: string | null = null;
-let fetchPatched = false;
 const unauthorizedListeners = new Set<() => void>();
 
 export function setOperatorSessionToken(token: string | null): void {
@@ -63,48 +63,41 @@ function isPublicAuthPath(input: RequestInfo | URL): boolean {
   }
 }
 
-export function installOperatorFetchInterceptor(): void {
-  if (fetchPatched || typeof window === 'undefined' || typeof window.fetch !== 'function') {
-    return;
+export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const fetchImpl = globalThis.fetch.bind(globalThis);
+  if (!isSameOriginApiRequest(input)) {
+    return fetchImpl(input, init);
   }
-  fetchPatched = true;
-  const nativeFetch = window.fetch.bind(window);
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    if (!isSameOriginApiRequest(input)) {
-      return nativeFetch(input, init);
+  const headers = new Headers(
+    init?.headers || (input instanceof Request ? input.headers : undefined)
+  );
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'Bastilla-UI');
+  }
+  if (inMemorySessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
+  }
+
+  const resp = await fetchImpl(input, {
+    ...init,
+    headers,
+    credentials: init?.credentials ?? 'same-origin',
+  });
+
+  if (resp.status === 401 && !isPublicAuthPath(input)) {
+    inMemorySessionToken = null;
+    for (const listener of unauthorizedListeners) {
+      listener();
     }
+  }
 
-    const headers = new Headers(
-      init?.headers || (input instanceof Request ? input.headers : undefined)
-    );
-    if (!headers.has('X-Requested-With')) {
-      headers.set('X-Requested-With', 'Bastilla-UI');
-    }
-    if (inMemorySessionToken && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
-    }
-
-    const resp = await nativeFetch(input, {
-      ...init,
-      headers,
-      credentials: init?.credentials ?? 'same-origin',
-    });
-
-    if (resp.status === 401 && !isPublicAuthPath(input)) {
-      inMemorySessionToken = null;
-      for (const listener of unauthorizedListeners) {
-        listener();
-      }
-    }
-
-    return resp;
-  };
+  return resp;
 }
 
 export async function requestWsTicket(): Promise<string | null> {
   try {
-    const resp = await fetch('/api/auth/ws-ticket', { method: 'POST' });
+    const resp = await apiFetch('/api/auth/ws-ticket', { method: 'POST' });
     if (!resp.ok) return null;
     const data = (await resp.json()) as { ok?: boolean; ticket?: string };
     return data.ok && typeof data.ticket === 'string' ? data.ticket : null;
