@@ -905,13 +905,10 @@ export async function runAgentChatTurn(params: {
   const enforceExclusiveVllm =
     cfg.vllmExclusiveMode === 'strict' || (cfg.vllmExclusiveMode === 'auto' && vllmLockMatches);
 
-  const pdfHint = /\bpdf\b/i.test(params.message)
-    ? '\nDla projektu PDF przygotuj pełny tekst do Studio PDF. Zacznij od # Tytuł, użyj ## dla sekcji, tabel Markdown i list z myślnikami. Wykresy procentowe zapisuj w osobnych wierszach jako @bar Nazwa 75% tylko na podstawie danych. Oddziel założenia od wyników. Użytkownik generuje plik przyciskiem Utwórz PDF pod odpowiedzią. Nie deklaruj zapisania pliku.'
-    : '';
   const systemInstruction = buildBastillaMitekSystemInstruction(verification, {
     conversationalMode: !useTools,
     vllmExclusiveActive: enforceExclusiveVllm || (vllmConfigured && cfg.vllmExclusiveMode !== 'off'),
-  }) + pdfHint;
+  });
 
   const cleanHistory = (Array.isArray(params.history) ? params.history : [])
     .filter(
@@ -927,7 +924,7 @@ export async function runAgentChatTurn(params: {
   // Route 0: Dispatch directly to ebon_hawk_28 Sovereign Subagent (Direct Agent URL or Hybrid SSH+MCP si_ask)
   if (params.preferPrimary !== false) {
     const shipDispatch = await dispatchCommandToEbonHawk28Subagent({
-      message: params.message + pdfHint,
+      message: params.message,
       history: cleanHistory,
       cfg,
     });
