@@ -13,7 +13,11 @@ import { OverviewPanel } from './components/OverviewPanel';
 import { StatusBadge } from './components/StatusBadge';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { evaluateAcceptanceMatrix } from './lib/ars360';
-import { onOperatorUnauthorized, setOperatorSessionToken } from './lib/authClient';
+import {
+  getOperatorSessionToken,
+  onOperatorUnauthorized,
+  setOperatorSessionToken,
+} from './lib/authClient';
 import type {
   AcceptanceReportItem,
   AcceptanceSuiteResult,
@@ -331,27 +335,29 @@ export default function App() {
       };
       setMessages((prev) => [...prev, aiMsg]);
 
-      // Refresh background telemetry without overwriting active chat messages state
-      fetch('/api/subagent/status')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((s) => {
-          if (s) setSubagentStatus(s);
-        })
-        .catch(() => {});
+      // Refresh background telemetry only if session is still active
+      if (getOperatorSessionToken()) {
+        fetch('/api/subagent/status')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((s) => {
+            if (s) setSubagentStatus(s);
+          })
+          .catch(() => {});
 
-      if (Array.isArray(aiMsg.executionDetails) && aiMsg.executionDetails.length > 0) {
-        fetch('/api/verify?refresh=1')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((v) => {
-            if (v) setVerification(v);
-          })
-          .catch(() => {});
-        fetch('/api/infra')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d) setInfra(d);
-          })
-          .catch(() => {});
+        if (Array.isArray(aiMsg.executionDetails) && aiMsg.executionDetails.length > 0) {
+          fetch('/api/verify?refresh=1')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((v) => {
+              if (v) setVerification(v);
+            })
+            .catch(() => {});
+          fetch('/api/infra')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d) setInfra(d);
+            })
+            .catch(() => {});
+        }
       }
     } catch (err: unknown) {
       const errMsg: ChatMessage = {
@@ -487,7 +493,7 @@ export default function App() {
           </div>
 
           {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
-          <nav className="hidden xl:flex items-center gap-5" aria-label="Nawigacja główna">
+          <nav className="hidden xl:flex items-center gap-4" aria-label="Nawigacja główna">
             {NAV_ITEMS.map((item) => {
               const active = section === item.id;
               return (
@@ -509,9 +515,8 @@ export default function App() {
           </nav>
 
           {/* Zone 3: CTAs + Mobile Menu */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden md:flex items-center gap-2 text-xs font-mono text-slate-400">
-              <span>{verification?.ACTUAL_MODEL_ID || '...'}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden 2xl:flex items-center gap-2 text-xs font-mono text-slate-400">
               {verification && <StatusBadge status={verification.EBON_HAWK_28_CONNECTION_STATUS} />}
             </div>
 
