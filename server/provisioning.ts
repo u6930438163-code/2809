@@ -21,6 +21,28 @@ function readDeployFile(relPath: string, fallback: string): string {
 export function getProvisioningArtifacts(): ProvisioningArtifact[] {
   return [
     {
+      id: 'bastilla-1-create-vm',
+      filename: 'bastilla_1/create-bastilla-1-vm.sh',
+      title: 'Tworzenie VM bastilla_1 (Ebon Hawk Class · KVM Debian 13 + Migracja SYSTEM 2810)',
+      description:
+        'Skrypt KVM/libvirt tworzący niezależną VM Debian 13 Trixie (bastilla_1), konfigurujący cloud-init z uprawnieniami administratora dla bastilla-agent, przenoszący projekt i uruchamiający usługi autonomiczne 24/7 (z jawną blokadą przy braku /dev/kvm).',
+      content: readDeployFile(
+        'bastilla_1/create-bastilla-1-vm.sh',
+        '# Brak deploy/bastilla_1/create-bastilla-1-vm.sh'
+      ),
+    },
+    {
+      id: 'bastilla-1-cloud-init',
+      filename: 'bastilla_1/cloud-init.yaml',
+      title: 'Cloud-Init — Debian 13 Trixie (bastilla_1 Sovereign Fleet Commander)',
+      description:
+        'Konfiguracja początkowa VM bastilla_1: hostname bastilla-1, użytkownik bastilla-agent (sudoers admin), SSH Ed25519 + AllowTcpForwarding, izolowany sejf /opt/bastilla_1/private/bastilla_mitek oraz noVNC.',
+      content: readDeployFile(
+        'bastilla_1/cloud-init.yaml',
+        '# Brak deploy/bastilla_1/cloud-init.yaml'
+      ),
+    },
+    {
       id: 'ebon-hawk-28-full-migration',
       filename: 'ebon-hawk-28-full-migration.sh',
       title: 'Pełna migracja projektu + Bastilla Mitek + SSH/MCP/Hybryda (1 komenda)',

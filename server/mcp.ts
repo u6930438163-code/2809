@@ -6,6 +6,7 @@ import { loadServerConfig, sanitizeOutput } from './config';
 import {
   collectInfrastructureProfile,
   execOnActiveHost,
+  execShellLocal,
   execSshCommand,
   isSshConfigured,
   listProcesses,
@@ -188,6 +189,22 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'vessel_vm_provision',
+    description:
+      'Weryfikuje rzeczywisty hypervisor KVM/QEMU/SSH oraz pakiet provisioningowy VM (np. bastilla_1 lub ebon_hawk_28), zapisuje zadanie i stan w SQLite oraz zwraca uczciwy status gotowości VM bez udawania kontenera jako uruchomionej maszyny.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vesselName: { type: 'string' },
+        vesselClass: { type: 'string' },
+        assignCommanderAdmin: { type: 'boolean' },
+        enableAutonomousMode: { type: 'boolean' },
+        migrateProject: { type: 'boolean' },
+      },
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -225,6 +242,16 @@ export const MCP_RESOURCES = [
     uri: 'bastilla://vllm/status',
     name: 'ebon_hawk_28 vLLM Exclusive Engine Status',
     mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://provisioning/bastilla_1/cloud-init.yaml',
+    name: 'Debian 13 Trixie Cloud-Init (bastilla_1)',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'bastilla://provisioning/bastilla_1/create-bastilla-1-vm.sh',
+    name: 'KVM VM Provisioner & SYSTEM 2810 Migrator (bastilla_1)',
+    mimeType: 'text/x-shellscript',
   },
 ];
 
@@ -733,6 +760,122 @@ export async function callMcpTool(
         hostId: 'github-sync',
         exitCode: ok ? 0 : 1,
         command: `github_sync (${action})`,
+      };
+    }
+
+    case 'vessel_vm_provision': {
+      const rawName = String(args.vesselName || 'bastilla_1').trim();
+      const vesselName = /^[a-zA-Z0-9_-]{2,40}$/.test(rawName) ? rawName : 'bastilla_1';
+      const vesselClass = String(args.vesselClass || 'Ebon Hawk').trim().slice(0, 80);
+      const assignCommanderAdmin = args.assignCommanderAdmin !== false;
+      const enableAutonomousMode = args.enableAutonomousMode !== false;
+      const migrateProject = args.migrateProject !== false;
+
+      const probeCmd =
+        'echo "KVM=$([ -e /dev/kvm ] && echo 1 || echo 0)"; for b in qemu-system-x86_64 qemu-img virsh virt-install cloud-localds genisoimage; do command -v "$b" >/dev/null 2>&1 && echo "$b=1" || echo "$b=0"; done';
+      const task = enqueueTask(`provision-vm-${vesselName}`, probeCmd);
+      const [probeRes, infra] = await Promise.all([
+        execShellLocal(probeCmd, 5000),
+        collectInfrastructureProfile(),
+      ]);
+
+      const flags: Record<string, boolean> = {};
+      for (const line of probeRes.stdout.split('\n')) {
+        const [k, v] = line.split('=');
+        if (k) flags[k.trim()] = v?.trim() === '1';
+      }
+
+      const kvmAvailable = Boolean(flags.KVM);
+      const qemuToolsReady = Boolean(
+        flags['qemu-img'] &&
+          (flags['virt-install'] || flags['qemu-system-x86_64']) &&
+          (flags['cloud-localds'] || flags.genisoimage)
+      );
+      const sshConfigured = isSshConfigured();
+
+      const cloudInitArtifact = 'deploy/bastilla_1/cloud-init.yaml';
+      const scriptArtifact = 'deploy/bastilla_1/create-bastilla-1-vm.sh';
+      let artifactsPresent = false;
+      let scriptSyntaxOk = false;
+      try {
+        await fs.access(resolveSafeWorkspacePath(cloudInitArtifact));
+        await fs.access(resolveSafeWorkspacePath(scriptArtifact));
+        artifactsPresent = true;
+        const syntaxRes = await execShellLocal(`bash -n "${resolveSafeWorkspacePath(scriptArtifact)}"`, 3000);
+        scriptSyntaxOk = syntaxRes.exitCode === 0;
+      } catch {
+        artifactsPresent = false;
+      }
+
+      const canBootVmHere = kvmAvailable && qemuToolsReady;
+      const status = canBootVmHere
+        ? 'READY_FOR_KVM_EXECUTION'
+        : sshConfigured
+        ? 'READY_FOR_REMOTE_SSH_PROVISIONING'
+        : 'BLOCKED_NO_KVM_HYPERVISOR';
+
+      const checkedAt = new Date().toISOString();
+      const summary = {
+        status,
+        vesselName,
+        vesselClass,
+        environmentClass: infra.environmentClass,
+        virtualization: infra.virtualization,
+        hypervisor: {
+          kvmDevicePresent: kvmAvailable,
+          qemuImgPresent: Boolean(flags['qemu-img']),
+          virshPresent: Boolean(flags.virsh),
+          virtInstallPresent: Boolean(flags['virt-install']),
+          qemuSystemPresent: Boolean(flags['qemu-system-x86_64']),
+          cloudInitIsoToolPresent: Boolean(flags['cloud-localds'] || flags.genisoimage),
+          remoteSshConfigured: sshConfigured,
+        },
+        requestedCapabilities: {
+          createVm: canBootVmHere,
+          migrateProjectAsVm: canBootVmHere || sshConfigured,
+          commanderAdminSudoersConfiguredInCloudInit: assignCommanderAdmin && artifactsPresent,
+          autonomousModeLocalSupervisorActive: enableAutonomousMode,
+          autonomousSystemdConfiguredInCloudInit: enableAutonomousMode && artifactsPresent,
+          migrateProjectRequested: migrateProject,
+        },
+        artifacts: {
+          cloudInit: cloudInitArtifact,
+          provisionScript: scriptArtifact,
+          present: artifactsPresent,
+          bashSyntaxOk: scriptSyntaxOk,
+        },
+        missingRequirements: [
+          ...(kvmAvailable ? [] : ['/dev/kvm (hardware virtualization unavailable inside gVisor container)']),
+          ...(flags['virt-install'] || flags['qemu-system-x86_64']
+            ? []
+            : ['qemu-system-x86_64 / virt-install / virsh']),
+          ...(flags['cloud-localds'] || flags.genisoimage ? [] : ['cloud-localds or genisoimage']),
+          ...(sshConfigured ? [] : ['External KVM/Debian 13 SSH host secrets (EBON_HAWK_28_HOST/USER/PRIVATE_KEY)']),
+        ],
+        manualBootstrapCommand: `sudo bash ${scriptArtifact}`,
+        checkedAt,
+      };
+
+      const taskOutput = sanitizeOutput(JSON.stringify(summary), cfg).slice(0, 4000);
+      updateTaskResult(task.id, canBootVmHere ? 'completed' : 'failed', taskOutput, canBootVmHere ? 0 : 1);
+      upsertAgentMemory(
+        `vessel_target_${vesselName}`,
+        `${status} · artifacts=${artifactsPresent && scriptSyntaxOk ? 'VERIFIED' : 'MISSING'} · kvm=${kvmAvailable} · ssh=${sshConfigured} · at=${checkedAt}`
+      );
+      if (enableAutonomousMode) {
+        upsertAgentMemory(
+          'autonomous_operation_policy',
+          `LOCAL_ACTIVE (Sphere 0D + GitHub Auto-Sync + SQLite WAL) · EXTERNAL_VM=${status} · commander=${assignCommanderAdmin ? 'bastilla-agent(admin-cloud-init)' : 'standard'}`
+        );
+      }
+
+      return {
+        ok: canBootVmHere,
+        output: summary,
+        durationMs: Date.now() - started,
+        hostId: infra.hostname,
+        exitCode: canBootVmHere ? 0 : 126,
+        command: `vessel_vm_provision (${vesselName} · KVM/SSH/Cloud-Init verification)`,
       };
     }
 
