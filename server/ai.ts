@@ -773,11 +773,14 @@ export async function runAgentChatTurn(params: {
         const details = shipDispatch.executionDetails || [];
         recordSubagentTurnTelemetry({ provider, modelId, toolsUsed: details });
         return {
-          reply: shipDispatch.reply,
+          content: sanitizeOutput(shipDispatch.reply, cfg),
           provider,
           modelId,
+          requestedAgent: 'Bastilla Mitek (SOVEREIGN · ebon_hawk_28)',
+          fallbackUsed: false,
+          fallbackReason: null,
+          exclusiveEngine: true,
           latencyMs: shipDispatch.latencyMs ?? 0,
-          fallbackActive: false,
           executionDetails: details,
         };
       }
