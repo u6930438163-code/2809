@@ -135,7 +135,7 @@ export function McpProvisioningPanel({
             </h2>
             <p className="text-sm text-slate-400 mt-1">
               Docelowe repozytorium: {githubAutoSync?.repository || githubAudit?.targetRepo || 'u6930438163-code/2809'} (gałąź{' '}
-              {githubAutoSync?.branch || githubAudit?.targetBranch || 'system-2810'}) · eksport SQLite + localStorage
+              {githubAutoSync?.branch || githubAudit?.targetBranch || 'main'}) · eksport SQLite + localStorage
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
