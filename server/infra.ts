@@ -466,11 +466,29 @@ export async function listServices(): Promise<ServiceInfo[]> {
 
 const WORKSPACE_ROOT = path.resolve(process.cwd());
 
+const PROTECTED_SEGMENTS = new Set(['.git', 'data', 'node_modules']);
+const PROTECTED_EXTENSIONS = /\.(?:pem|key|crt|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm)$/i;
+
 export function resolveSafeWorkspacePath(relPath: string): string {
   const cleaned = (relPath || '.').replace(/^\/+/, '');
   const resolved = path.resolve(WORKSPACE_ROOT, cleaned || '.');
-  if (!resolved.startsWith(WORKSPACE_ROOT)) {
+  if (resolved !== WORKSPACE_ROOT && !resolved.startsWith(WORKSPACE_ROOT + path.sep)) {
     throw new Error('Dostęp poza katalog roboczy jest zabroniony.');
+  }
+  const rel = path.relative(WORKSPACE_ROOT, resolved);
+  if (rel && rel !== '.') {
+    const segments = rel.split(path.sep).filter(Boolean);
+    for (const seg of segments) {
+      if (PROTECTED_SEGMENTS.has(seg)) {
+        throw new Error('Dostęp do chronionego katalogu jest zabroniony.');
+      }
+      if ((seg === '.env' || seg.startsWith('.env.')) && seg !== '.env.example') {
+        throw new Error('Dostęp do plików środowiskowych .env jest zabroniony.');
+      }
+    }
+    if (PROTECTED_EXTENSIONS.test(segments[segments.length - 1] || '')) {
+      throw new Error('Dostęp do kluczy prywatnych oraz plików baz danych jest zabroniony.');
+    }
   }
   return resolved;
 }
