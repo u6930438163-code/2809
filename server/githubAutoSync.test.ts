@@ -373,3 +373,19 @@ test('BastillaGitHubAutoSync pulls newer remote main commits automatically even 
     fx.cleanup();
   }
 });
+
+test('older snapshot cannot strip pdfmake from an integrated PDF Studio',async()=>{
+  const fx=createTempRepoFixture();
+  const sync=new BastillaGitHubAutoSync({cwd:fx.workspaceDir,remoteUrlOverride:fx.bareDir,
+    branchOverride:'main',tokenOverride:'fixture',persistPreferences:false});
+  try {
+    const file=path.join(fx.workspaceDir,'package.json');
+    const current='{"dependencies":{"pdfmake":"0.3.16"}}';
+    fs.writeFileSync(file,current);
+    assert.equal((await sync.runNow()).lastStatus,'SYNCED');
+    fs.writeFileSync(file,'{}');
+    assert.equal((await sync.runNow()).lastStatus,'CONFLICT_DIVERGED');
+    assert.equal(runGit(fx.bareDir,['show','main:package.json']),current);
+    assert.equal(fs.readFileSync(file,'utf8'),'{}');
+  } finally {sync.stop();fx.cleanup()}
+});
