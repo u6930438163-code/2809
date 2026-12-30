@@ -146,30 +146,10 @@ async function bootstrap() {
   });
 
   app.post('/api/relay/reconnect', async (_req, res) => {
-    if (!previewRelay.configured) {
-      res.status(503).json({
-        ok: false,
-        code: 'RELAY_UNCONFIGURED',
-        error: 'Brak RELAY_AGENT_TOKEN (>= 32 znaków) w Google AI Studio Secrets.',
-        status: getActivePreviewRelayStatus(),
-      });
-      return;
-    }
-    if (!previewRelay.enabled) {
-      res.status(503).json({
-        ok: false,
-        code: 'RELAY_DISABLED',
-        error: 'RELAY_ENABLED=false w konfiguracji środowiska.',
-        status: getActivePreviewRelayStatus(),
-      });
-      return;
-    }
-    previewRelay.reconnect();
-    const ok = await previewRelay.tick();
+    const ok = await previewRelay.reconnect();
     const status = getActivePreviewRelayStatus();
-    res.status(ok ? 200 : 502).json({
-      ok,
-      status,
+    res.status(ok ? 200 : !status.enabled || !status.configured ? 503 : 502).json({
+      ok, code: ok ? null : status.lastErrorCode, status,
     });
   });
 
@@ -599,7 +579,13 @@ async function bootstrap() {
   // ETAP 6 — MCP JSON-RPC 2.0 Endpoint
   app.post('/api/mcp', async (req, res) => {
     try {
-      const rpcResp = await handleMcpJsonRpc(req.body || {});
+      const message = req.body;
+      if (message?.jsonrpc === '2.0' && message.id === undefined &&
+          typeof message.method === 'string' && message.method.startsWith('notifications/')) {
+        res.status(202).end();
+        return;
+      }
+      const rpcResp = await handleMcpJsonRpc(message || {});
       res.json(rpcResp);
     } catch (err: unknown) {
       res.status(500).json({
