@@ -541,6 +541,24 @@ export class BastillaGitHubAutoSync {
     const records: SyncConflictRecord[] = [];
     if (conflictedFiles.length === 0) return records;
 
+    const existingForPair = new Map(
+      this.conflicts
+        .filter((c) => c.localSha === localSha && c.remoteSha === upstreamSha)
+        .map((c) => [c.filePath, c] as const)
+    );
+    const allAlreadyPreserved = conflictedFiles.every((relPath) => {
+      const prev = existingForPair.get(relPath);
+      if (!prev) return false;
+      const localExists = fs.existsSync(path.resolve(this.cwd, prev.localSnapshotPath));
+      const remoteExists = fs.existsSync(path.resolve(this.cwd, prev.remoteSnapshotPath));
+      return localExists || remoteExists;
+    });
+    if (allAlreadyPreserved) {
+      return conflictedFiles
+        .map((relPath) => existingForPair.get(relPath)!)
+        .filter(Boolean);
+    }
+
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const conflictRoot = path.join(this.cwd, 'data', 'sync-conflicts', stamp);
     fs.mkdirSync(conflictRoot, { recursive: true });
@@ -588,6 +606,9 @@ export class BastillaGitHubAutoSync {
       'server/sphere.ts':['planSphere'],
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
+      'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint'],
+      'server/mcp.ts':['vessel_vm_provision'],
+      'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],
       'package.json':['node --import tsx server.ts','"pdfmake"'],
@@ -651,7 +672,7 @@ export class BastillaGitHubAutoSync {
           if (stat.size > MAX_SYNC_FILE_BYTES) {
             throw new Error(`Wstrzymano commit: plik ${targetPath} przekracza limit 2 MB.`);
           }
-          if (!/\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|eot|pdf)$/i.test(targetPath)) {
+          if (!/\.(?:png|jpe?g|gif|webp|ico|woff2?|ttf|eot|pdf|wasm|zip|mp3|mp4|wav|ogg)$/i.test(targetPath)) {
             const content = fs.readFileSync(absPath, 'utf8');
             const secretIssue = containsSecretPatterns(content, cfg);
             if (secretIssue) {
@@ -671,7 +692,14 @@ export class BastillaGitHubAutoSync {
     if (!staged) return { committed: false, filesCount: 0 };
 
     const base = await this.runGit(['rev-parse','--verify','HEAD']).catch(()=>'');
-    if (base) await this.verifyContinuity(base,await this.runGit(['write-tree']));
+    if (base) {
+      try {
+        await this.verifyContinuity(base, await this.runGit(['write-tree']));
+      } catch (err) {
+        await this.runGit(['reset', '-q', '--mixed', 'HEAD']).catch(() => undefined);
+        throw err;
+      }
+    }
     const stagedCount = staged.split('\n').filter(Boolean).length;
     await this.runGit([
       '-c',
@@ -825,6 +853,7 @@ export class BastillaGitHubAutoSync {
     // STEP 5: Safe bidirectional merge + push (zero --force, zero reset --hard)
     const targetUpstream = upstreamSha as string;
     const localSha = await this.runGit(['rev-parse', 'HEAD']);
+    const pulledFiles: string[] = [];
     if (localSha !== targetUpstream) {
       let baseSha = '';
       try {
@@ -839,14 +868,16 @@ export class BastillaGitHubAutoSync {
         pulledCommits =
           Number(await this.runGit(['rev-list', '--count', `${localSha}..${targetUpstream}`]).catch(() => '1')) || 1;
         const pulledFilesRaw = await this.runGit(['diff', '--name-only', localSha, targetUpstream]).catch(() => '');
-        filesSyncedThisTick += pulledFilesRaw.split('\n').filter(Boolean).length;
+        const files = pulledFilesRaw.split('\n').filter(Boolean);
+        pulledFiles.push(...files);
+        filesSyncedThisTick += files.length;
         this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
         await this.runGit(['merge', '--ff-only', targetUpstream]);
       } else if (baseSha !== targetUpstream) {
         pulledCommits =
           Number(await this.runGit(['rev-list', '--count', `${baseSha}..${targetUpstream}`]).catch(() => '1')) || 1;
         const pulledFilesRaw = await this.runGit(['diff', '--name-only', baseSha, targetUpstream]).catch(() => '');
-        const pulledFilesCount = pulledFilesRaw.split('\n').filter(Boolean).length;
+        const files = pulledFilesRaw.split('\n').filter(Boolean);
         this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
         try {
           await this.runGit([
@@ -858,7 +889,8 @@ export class BastillaGitHubAutoSync {
             '--no-edit',
             targetUpstream,
           ]);
-          filesSyncedThisTick += pulledFilesCount;
+          pulledFiles.push(...files);
+          filesSyncedThisTick += files.length;
         } catch (mergeErr) {
           const preserved = await this.preserveMergeConflicts(localSha, targetUpstream);
           this.conflicts = preserved;
@@ -872,6 +904,24 @@ export class BastillaGitHubAutoSync {
               mergeErr instanceof Error ? mergeErr.message : String(mergeErr)
             }).`
           );
+        }
+      }
+
+      if (
+        pulledFiles.includes('package.json') &&
+        !this.remoteUrlOverride &&
+        this.shouldPersistPreferences
+      ) {
+        try {
+          await execFileAsync(
+            'npm',
+            ['install', '--no-audit', '--no-fund', '--prefer-offline'],
+            { cwd: this.cwd, timeout: 90_000, maxBuffer: 4 * 1024 * 1024 }
+          );
+          this.pushLog('Zainstalowano zaktualizowane zależności z package.json po pobraniu zmian z GitHub.');
+        } catch (npmErr) {
+          const msg = npmErr instanceof Error ? npmErr.message : String(npmErr);
+          this.pushLog(`Ostrzeżenie: nie udało się automatycznie uruchomić npm install po zmianie package.json (${msg}).`);
         }
       }
 
