@@ -1060,8 +1060,13 @@ async function bootstrap() {
     bastillaGitHubAutoSync.start();
     background.start();
     const ghStatus = bastillaGitHubAutoSync.getStatus();
+    const ghSyncSummary = !ghStatus.enabled
+      ? 'disabled'
+      : ghStatus.tokenConfigured
+      ? `bidirectional:${ghStatus.repository}:${ghStatus.branch}`
+      : `read-only-pull:${ghStatus.repository}:${ghStatus.branch}`;
     console.log(
-      `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghStatus.enabled && ghStatus.tokenConfigured ? `${ghStatus.repository}:${ghStatus.branch}` : 'disabled'})`
+      `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghSyncSummary})`
     );
   });
 }

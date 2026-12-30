@@ -338,7 +338,7 @@ export class BastillaGitHubAutoSync {
         // Ignore read error
       }
     }
-    return Boolean(this.tokenOverride || cfg.githubToken);
+    return Boolean(this.tokenOverride || cfg.githubToken || cfg.githubAutoSync);
   }
 
   private loadPersistedInterval(): number | null {
@@ -698,7 +698,7 @@ export class BastillaGitHubAutoSync {
 
   private async executeBidirectionalGitSync(committedOnly: boolean, startedMs: number): Promise<void> {
     const cfg = loadServerConfig();
-    const { repository, branch, remoteUrl, token } = this.resolveTarget();
+    const { repository, branch, remoteUrl, token, tokenConfigured } = this.resolveTarget();
 
     const { freshlyInitialized } = await this.ensureRepoAndBranch(branch, remoteUrl);
 
@@ -708,6 +708,8 @@ export class BastillaGitHubAutoSync {
     let pulledCommits = 0;
     let pushedCommits = 0;
     let filesSyncedThisTick = 0;
+    let pushSkippedNoToken = false;
+    let pendingPushCommits = 0;
 
     // STEP 1: Fetch remote BEFORE committing if remote branch exists — prevents orphan-root divergence!
     let upstreamSha: string | null = null;
@@ -762,6 +764,22 @@ export class BastillaGitHubAutoSync {
         this.ticksCompleted += 1;
         this.pendingQueue.clear();
         this.persistQueueAndHistory();
+        return;
+      }
+      if (!tokenConfigured) {
+        const finalSha = await this.runGit(['rev-parse', 'HEAD']);
+        const latencyMs = Date.now() - startedMs;
+        this.headSha = finalSha;
+        this.remoteSha = null;
+        this.shaVerified = false;
+        this.lastSyncLatencyMs = latencyMs;
+        this.filesSynchronized += filesSyncedThisTick;
+        this.lastPulledCommits = 0;
+        this.lastPushedCommits = 0;
+        this.ticksCompleted += 1;
+        this.lastStatus = 'SKIPPED_NO_TOKEN';
+        this.lastDetail = `Gałąź ${branch} istnieje lokalnie (${finalSha.slice(0, 12)}), lecz wypchnięcie na ${repository} wymaga ustawienia GITHUB_TOKEN.`;
+        this.pushLog(this.lastDetail);
         return;
       }
       await this.runGit(['push', '-u', remoteUrl, `HEAD:refs/heads/${branch}`], remoteUrl, token);
@@ -855,10 +873,15 @@ export class BastillaGitHubAutoSync {
 
       const nextHeadSha = await this.runGit(['rev-parse', 'HEAD']);
       if (nextHeadSha !== targetUpstream) {
-        pushedCommits =
+        pendingPushCommits =
           Number(await this.runGit(['rev-list', '--count', `${targetUpstream}..${nextHeadSha}`]).catch(() => '1')) || 1;
-        await this.verifyContinuity(targetUpstream,nextHeadSha);
-        await this.runGit(['push', remoteUrl, `${nextHeadSha}:refs/heads/${branch}`], remoteUrl, token);
+        if (tokenConfigured) {
+          pushedCommits = pendingPushCommits;
+          await this.verifyContinuity(targetUpstream, nextHeadSha);
+          await this.runGit(['push', remoteUrl, `${nextHeadSha}:refs/heads/${branch}`], remoteUrl, token);
+        } else {
+          pushSkippedNoToken = true;
+        }
       }
     }
 
@@ -868,18 +891,41 @@ export class BastillaGitHubAutoSync {
     const latencyMs = Date.now() - startedMs;
 
     this.headSha = finalSha;
-    this.remoteSha = verified.remoteSha || finalSha;
+    this.remoteSha = verified.remoteSha || targetUpstream;
     this.shaVerified = verified.matched;
     this.lastSyncLatencyMs = latencyMs;
     this.filesSynchronized += filesSyncedThisTick;
     this.lastPulledCommits = pulledCommits;
     this.lastPushedCommits = pushedCommits;
-    this.lastSyncedAt = new Date().toISOString();
     this.ticksCompleted += 1;
     this.conflicts = [];
+
+    if (pushSkippedNoToken) {
+      this.lastStatus = 'SKIPPED_NO_TOKEN';
+      this.lastDetail = `Pobrano z ${repository}:${branch} (pull=${pulledCommits}, local=${finalSha.slice(
+        0,
+        12
+      )}, remote=${(this.remoteSha || '').slice(0, 12)}) — wypchnięcie ${pendingPushCommits} lokalnych commitów czeka na GITHUB_TOKEN.`;
+      this.pushLog(this.lastDetail);
+      this.recordHistory({
+        timestamp: new Date().toISOString(),
+        status: 'SKIPPED_NO_TOKEN',
+        detail: this.lastDetail,
+        latencyMs,
+        pulled: pulledCommits,
+        pushed: 0,
+        filesSynchronized: filesSyncedThisTick,
+        headSha: finalSha,
+      });
+      return;
+    }
+
+    this.lastSyncedAt = new Date().toISOString();
     this.pendingQueue.clear();
     this.lastStatus = 'SYNCED';
-    this.lastDetail = `Dwukierunkowa synchronizacja ${repository}:${branch} zakończona (${finalSha.slice(0, 12)} · pull=${pulledCommits}, push=${pushedCommits}, shaVerified=${verified.matched}, ${latencyMs}ms, bez --force).`;
+    this.lastDetail = tokenConfigured
+      ? `Dwukierunkowa synchronizacja ${repository}:${branch} zakończona (${finalSha.slice(0, 12)} · pull=${pulledCommits}, push=${pushedCommits}, shaVerified=${verified.matched}, ${latencyMs}ms, bez --force).`
+      : `Synchronizacja GitHub -> AI Studio (${repository}:${branch}) aktualna (${finalSha.slice(0, 12)} · pull=${pulledCommits}, shaVerified=${verified.matched}, ${latencyMs}ms; ustaw GITHUB_TOKEN aby odblokować push).`;
     this.pushLog(this.lastDetail);
     this.recordHistory({
       timestamp: this.lastSyncedAt,
@@ -1177,13 +1223,6 @@ export class BastillaGitHubAutoSync {
       return this.getStatus();
     }
 
-    if (!target.tokenConfigured) {
-      this.lastStatus = 'SKIPPED_NO_TOKEN';
-      this.lastDetail = 'Brak skonfigurowanego GITHUB_TOKEN w zmiennych środowiskowych serwera.';
-      this.pushLog(this.lastDetail);
-      return this.getStatus();
-    }
-
     try {
       const hadRepo = this.hasLocalGitRepo();
       await this.executeBidirectionalGitSync(committedOnly, startedMs);
@@ -1197,6 +1236,13 @@ export class BastillaGitHubAutoSync {
       const rawMsg = err instanceof Error ? err.message : String(err);
       const safeMsg = sanitizeOutput(rawMsg, cfg);
       const latencyMs = Date.now() - startedMs;
+      if (!target.tokenConfigured && /Authentication failed|could not read Username|403|401/i.test(safeMsg)) {
+        this.lastStatus = 'SKIPPED_NO_TOKEN';
+        this.lastSyncLatencyMs = latencyMs;
+        this.lastDetail = `Brak skonfigurowanego GITHUB_TOKEN do autoryzacji ${target.repository}:${target.branch}.`;
+        this.pushLog(this.lastDetail);
+        return this.getStatus();
+      }
       this.consecutiveFailures += 1;
       if (/konflikt|conflict/i.test(safeMsg)) {
         this.lastStatus = 'CONFLICT_DIVERGED';

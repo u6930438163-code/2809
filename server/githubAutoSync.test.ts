@@ -316,3 +316,60 @@ test('0D blocks an obsolete workspace removing the supervisor, preserving both v
     sync.stop();
   } finally {fx.cleanup();}
 });
+
+test('BastillaGitHubAutoSync pulls newer remote main commits automatically even without GITHUB_TOKEN', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    runGit(fx.root, ['clone', fx.bareDir, fx.peerDir]);
+    runGit(fx.peerDir, ['checkout', '-b', 'main']);
+    runGit(fx.peerDir, ['config', 'user.name', 'Peer']);
+    runGit(fx.peerDir, ['config', 'user.email', 'peer@example.com']);
+    fs.writeFileSync(path.join(fx.peerDir, 'base.txt'), 'v1\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'base.txt']);
+    runGit(fx.peerDir, ['commit', '-m', 'init main']);
+    runGit(fx.peerDir, ['push', '-u', 'origin', 'main']);
+
+    // Workspace starts behind or fresh without tokenOverride (simulates unset GITHUB_TOKEN)
+    runGit(fx.root, ['clone', '-b', 'main', fx.bareDir, fx.workspaceDir + '_init']);
+    fs.rmSync(fx.workspaceDir, { recursive: true, force: true });
+    fs.renameSync(fx.workspaceDir + '_init', fx.workspaceDir);
+
+    // Peer pushes a newer commit on remote main
+    fs.writeFileSync(path.join(fx.peerDir, 'captcha_feature.ts'), 'export const PIN = "2809";\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'captcha_feature.ts']);
+    runGit(fx.peerDir, ['commit', '-m', 'remote feature']);
+    runGit(fx.peerDir, ['push', 'origin', 'main']);
+    const expectedRemoteSha = runGit(fx.peerDir, ['rev-parse', 'HEAD']);
+
+    const syncNoToken = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'main',
+      tokenOverride: '',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+
+    assert.equal(syncNoToken.getStatus().enabled, true);
+    const pulled = await syncNoToken.runNow();
+    assert.equal(pulled.lastStatus, 'SYNCED');
+    assert.equal(pulled.lastPulledCommits, 1);
+    assert.equal(pulled.headSha, expectedRemoteSha);
+    assert.equal(pulled.remoteSha, expectedRemoteSha);
+    assert.equal(pulled.shaVerified, true);
+    assert.equal(
+      fs.readFileSync(path.join(fx.workspaceDir, 'captcha_feature.ts'), 'utf8'),
+      'export const PIN = "2809";\n'
+    );
+
+    // Local edit without token merges cleanly with next peer commit and stays in SKIPPED_NO_TOKEN without force/losing edits
+    fs.writeFileSync(path.join(fx.workspaceDir, 'local_note.txt'), 'local kept\n', 'utf8');
+    const localAhead = await syncNoToken.runNow();
+    assert.equal(localAhead.lastStatus, 'SKIPPED_NO_TOKEN');
+    assert.notEqual(localAhead.headSha, expectedRemoteSha);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'local_note.txt'), 'utf8'), 'local kept\n');
+  } finally {
+    fx.cleanup();
+  }
+});
