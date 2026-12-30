@@ -149,6 +149,7 @@ export function secureOperator(
   const useEphemeral = options.ephemeralStore ?? isCustomEnv;
   const envKey = env.OPERATOR_TOKEN?.trim() || '';
   const mcpToken = env.MCP_WRITE_TOKEN?.trim() || '';
+  const mcpAuthToken = env.MCP_AUTH_TOKEN?.trim() || '';
 
   let ephemeralClaimedHash: string | null = null;
   const memorySessions = new Map<string, number>();
@@ -330,12 +331,12 @@ export function secureOperator(
       return next();
     }
 
-    // 2. Machine-to-machine MCP endpoint via MCP_WRITE_TOKEN Bearer
+    // 2. Machine-to-machine MCP endpoints (/api/mcp and Streamable HTTP /mcp) via MCP_WRITE_TOKEN or MCP_AUTH_TOKEN Bearer
+    const bearer = extractBearerToken(req);
     if (
-      req.method === 'POST' &&
-      req.path === '/api/mcp' &&
+      (req.path === '/api/mcp' || req.path === '/mcp') &&
       !req.headers.origin &&
-      matchesSecret(extractBearerToken(req), mcpToken)
+      (matchesSecret(bearer, mcpToken) || matchesSecret(bearer, mcpAuthToken))
     ) {
       if (limited(req, 'mcp', 120)) return res.sendStatus(429);
       return next();
@@ -402,8 +403,8 @@ export function secureOperator(
       return res.redirect(303, '/');
     }
 
-    // 4. All /api/* endpoints strictly require an authenticated operator session
-    if (req.path.toLowerCase().startsWith('/api/')) {
+    // 4. All /api/* and /mcp endpoints strictly require an authenticated operator session (unless machine-to-machine Bearer passed above)
+    if (req.path.toLowerCase().startsWith('/api/') || req.path === '/mcp') {
       const auth = resolveAuthenticatedToken(req);
       if (
         (req.headers.origin || !['HEAD', 'GET'].includes(req.method)) &&
@@ -412,6 +413,9 @@ export function secureOperator(
         return res.sendStatus(403);
       }
       if (!auth.transport) {
+        if (req.path === '/mcp') {
+          res.set('WWW-Authenticate', 'Bearer');
+        }
         return res.status(401).json({
           ok: false,
           code: 'UNAUTHORIZED',

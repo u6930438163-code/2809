@@ -650,22 +650,125 @@ async function bootstrap() {
     }
   });
 
+  const mcpSessions = new Map<string, { version: string; initialized: boolean; lastSeenAt: number }>();
+  const MCP_SESSION_TTL_MS = 30 * 60_000;
+
   app.get('/api/mcp/status', (_req, res) => {
+    const now = Date.now();
+    for (const [sid, sess] of mcpSessions) {
+      if (now - sess.lastSeenAt > MCP_SESSION_TTL_MS) mcpSessions.delete(sid);
+    }
     res.json({
       enabled: true,
       transport: 'streamable-http',
-      protocolVersion: '2025-03-26',
+      endpoint: '/mcp',
+      protocolVersion: SUPPORTED_MCP_PROTOCOLS[0],
+      supportedProtocolVersions: SUPPORTED_MCP_PROTOCOLS,
+      activeSessions: mcpSessions.size,
       toolsCount: MCP_TOOLS.length,
       tools: MCP_TOOLS.map((t) => t.name),
       relay: getActivePreviewRelayStatus(),
     });
   });
 
-  // ETAP 6 — MCP JSON-RPC 2.0 Endpoint
+  // Streamable HTTP MCP Endpoint (POST JSON-RPC 2.0, Mcp-Session-Id, DELETE close, SSE/JSON negotiation)
+  app.all('/mcp', async (req, res) => {
+    const now = Date.now();
+    for (const [sid, sess] of mcpSessions) {
+      if (now - sess.lastSeenAt > MCP_SESSION_TTL_MS) mcpSessions.delete(sid);
+    }
+
+    const sessionId = req.get('Mcp-Session-Id')?.trim();
+    const session = sessionId ? mcpSessions.get(sessionId) : undefined;
+    if (sessionId && !session) {
+      res.status(404).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or expired MCP session.' } });
+      return;
+    }
+
+    if (req.method === 'GET') {
+      res.status(405).setHeader('Allow', 'POST, DELETE').end();
+      return;
+    }
+    if (req.method === 'DELETE') {
+      if (!session || !sessionId) {
+        res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Mcp-Session-Id required.' } });
+        return;
+      }
+      mcpSessions.delete(sessionId);
+      res.status(204).end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.status(405).setHeader('Allow', 'POST, DELETE').end();
+      return;
+    }
+
+    try {
+      const message = req.body;
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' } });
+        return;
+      }
+
+      if (session) {
+        const reqProto = req.get('Mcp-Protocol-Version')?.trim();
+        if (reqProto && reqProto !== session.version) {
+          res.status(400).json({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32600, message: 'Protocol version mismatch.' } });
+          return;
+        }
+        session.lastSeenAt = now;
+      }
+
+      const isNotification = !Object.hasOwn(message, 'id');
+      if (isNotification && typeof message.method === 'string' && message.method.startsWith('notifications/')) {
+        if (message.method === 'notifications/initialized' && session) {
+          session.initialized = true;
+        }
+        res.status(202).end();
+        return;
+      }
+
+      const rpcResp = await handleMcpJsonRpc(message);
+
+      if (message.method === 'initialize' && 'result' in rpcResp && rpcResp.result && typeof rpcResp.result === 'object') {
+        const newSid = randomUUID();
+        const ver = String((rpcResp.result as { protocolVersion?: string }).protocolVersion || SUPPORTED_MCP_PROTOCOLS[0]);
+        if (mcpSessions.size >= 128) {
+          const oldest = mcpSessions.keys().next().value;
+          if (oldest) mcpSessions.delete(oldest);
+        }
+        mcpSessions.set(newSid, { version: ver, initialized: false, lastSeenAt: now });
+        res.setHeader('Mcp-Session-Id', newSid);
+      }
+
+      const accept = String(req.get('Accept') || 'application/json').toLowerCase();
+      if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.write(`event: message\ndata: ${JSON.stringify(rpcResp)}\n\n`);
+        res.end();
+        return;
+      }
+
+      if ('error' in rpcResp && rpcResp.error && rpcResp.error.code === -32600) {
+        res.status(400).json(rpcResp);
+        return;
+      }
+      res.json(rpcResp);
+    } catch (err: unknown) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: req.body?.id ?? null,
+        error: { code: -32603, message: err instanceof Error ? err.message : 'MCP internal error' },
+      });
+    }
+  });
+
+  // ETAP 6 — Legacy /api/mcp JSON-RPC 2.0 Endpoint
   app.post('/api/mcp', async (req, res) => {
     try {
       const message = req.body;
-      if (message?.jsonrpc === '2.0' && message.id === undefined &&
+      if (message?.jsonrpc === '2.0' && !Object.hasOwn(message, 'id') &&
           typeof message.method === 'string' && message.method.startsWith('notifications/')) {
         res.status(202).end();
         return;

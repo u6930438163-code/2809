@@ -1,5 +1,5 @@
 import { makePdf, templates, type Project } from '../src/lib/pdfProject';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -20,7 +20,12 @@ import {
 import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
 import { executeEbonHawk28SshMigration } from './migration';
-import { getActivePreviewRelayAgent, getActivePreviewRelayStatus } from './previewRelay';
+import {
+  getActivePreviewRelayAgent,
+  getActivePreviewRelayStatus,
+  probePreviewRelayEdgeStatus,
+  resolvePreviewEdgeUrl,
+} from './previewRelay';
 import { callRemoteVesselMcpTool, probeEbonHawk28Bridge } from './vesselBridge';
 import {
   checkpointDatabase,
@@ -208,6 +213,47 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'si2809_status',
+    description:
+      'Sprawdza rzeczywisty status połączenia wychodzącego mostu AI Studio 2809 (lokalny agent relay oraz brzeg Cloudflare ship-2809-edge).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'si2809_ask',
+    description:
+      'Wysyła tekstowe pytanie do aktywnego modelu Statku 2809 przez kolejkowany most relay i zwraca identyfikator żądania (requestId) do odczytu przez si2809_result.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Pytanie tekstowe (1–2000 znaków).' },
+        context: { type: 'string', description: 'Opcjonalny kontekst (maks. 8000 znaków).' },
+        requestId: { type: 'string', description: 'Opcjonalny requestId (16–128 znaków [A-Za-z0-9_-]).' },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'si2809_result',
+    description:
+      'Pobiera status lub rzeczywistą odpowiedź modelu dla żądania wysłanego wcześniej przez si2809_ask.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        requestId: { type: 'string', description: 'Identyfikator requestId zwrócony przez si2809_ask.' },
+      },
+      required: ['requestId'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -284,8 +330,12 @@ export async function callMcpTool(
   const started = Date.now();
   const cfg = loadServerConfig();
 
-  // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping bridge self-probe)
-  if (name !== 'ebon_hawk_28_bridge_status' && name !== 'pdf_generate') {
+  // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping local-only / edge tools)
+  if (
+    name !== 'ebon_hawk_28_bridge_status' &&
+    name !== 'pdf_generate' &&
+    !name.startsWith('si2809_')
+  ) {
     const remoteRes = await callRemoteVesselMcpTool(name, args, timeoutMs, cfg);
     if (remoteRes) {
       return {
@@ -301,14 +351,88 @@ export async function callMcpTool(
 
   switch (name) {
     case 'pdf_generate': {
-      const title = args.title, body = args.body, author = args.author ?? 'Bastilla Mitek', theme = args.theme ?? 'Raport badawczy';
-      if (typeof title !== 'string' || !title.trim() || title.length > 200 || typeof body !== 'string' || !body.trim() || body.length > 30000 || typeof author !== 'string' || author.length > 200 || typeof theme !== 'string' || !Object.hasOwn(templates, theme)) throw new Error('Invalid PDF input');
-      const project: Project = {title,body,author,theme:theme as Project['theme'],paper:'A4',landscape:false,cover:true,toc:true};
-      const blob = await makePdf(project);
-      if (blob.size > 2_000_000) throw new Error('PDF exceeds MCP output limit');
-      const bytes = Buffer.from(await blob.arrayBuffer());
-      if (bytes.subarray(0,5).toString() !== '%PDF-') throw new Error('Invalid PDF signature');
-      return {ok:true,output:{mimeType:'application/pdf',encoding:'base64',data:bytes.toString('base64'),bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')},durationMs:Date.now()-started,hostId:'workspace',exitCode:0,command:'pdf_generate'};
+      const title = args.title;
+      const body = args.body;
+      const author = args.author ?? 'Bastilla Mitek';
+      const theme = args.theme ?? 'Raport badawczy';
+      if (
+        typeof title !== 'string' ||
+        !title.trim() ||
+        title.length > 200 ||
+        typeof body !== 'string' ||
+        !body.trim() ||
+        body.length > 30000 ||
+        typeof author !== 'string' ||
+        author.length > 200 ||
+        typeof theme !== 'string' ||
+        !Object.hasOwn(templates, theme)
+      ) {
+        return {
+          ok: false,
+          output: { error: 'Invalid PDF input (title 1-200 chars, body 1-30000 chars, valid theme).' },
+          durationMs: Date.now() - started,
+          hostId: 'workspace',
+          exitCode: 1,
+          command: 'pdf_generate',
+        };
+      }
+      try {
+        const project: Project = {
+          title,
+          body,
+          author,
+          theme: theme as Project['theme'],
+          paper: 'A4',
+          landscape: false,
+          cover: true,
+          toc: true,
+        };
+        const blob = await makePdf(project);
+        if (blob.size > 2_000_000) {
+          return {
+            ok: false,
+            output: { error: 'PDF exceeds MCP 2 MB output limit.' },
+            durationMs: Date.now() - started,
+            hostId: 'workspace',
+            exitCode: 1,
+            command: 'pdf_generate',
+          };
+        }
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        if (bytes.subarray(0, 5).toString('ascii') !== '%PDF-') {
+          return {
+            ok: false,
+            output: { error: 'Invalid PDF signature (%PDF- missing).' },
+            durationMs: Date.now() - started,
+            hostId: 'workspace',
+            exitCode: 1,
+            command: 'pdf_generate',
+          };
+        }
+        return {
+          ok: true,
+          output: {
+            mimeType: 'application/pdf',
+            encoding: 'base64',
+            data: bytes.toString('base64'),
+            bytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+          },
+          durationMs: Date.now() - started,
+          hostId: 'workspace',
+          exitCode: 0,
+          command: 'pdf_generate',
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          output: { error: sanitizeOutput(err instanceof Error ? err.message : 'PDF generation failed', cfg) },
+          durationMs: Date.now() - started,
+          hostId: 'workspace',
+          exitCode: 1,
+          command: 'pdf_generate',
+        };
+      }
     }
     case 'host_inspect': {
       const profile = await collectInfrastructureProfile();
@@ -893,6 +1017,174 @@ export async function callMcpTool(
       };
     }
 
+    case 'si2809_status': {
+      const localRelay = getActivePreviewRelayStatus();
+      const edgeProbe = await probePreviewRelayEdgeStatus();
+      const ok = Boolean(edgeProbe.reachable);
+      return {
+        ok,
+        output: {
+          edgeUrl: localRelay.edgeUrl,
+          localRelay,
+          edgeProbe,
+          agentOnline: edgeProbe.agentOnline ?? localRelay.agentOnline,
+        },
+        durationMs: Date.now() - started,
+        hostId: 'ship-2809-edge',
+        exitCode: ok ? 0 : 1,
+        command: 'si2809_status',
+      };
+    }
+
+    case 'si2809_ask': {
+      const question = typeof args.question === 'string' ? args.question : '';
+      if (!question.trim() || question.length > 2000) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_QUESTION', error: 'Pole question musi mieć długość 1–2000 znaków.' },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_ask',
+        };
+      }
+      const context = args.context === undefined ? '' : typeof args.context === 'string' ? args.context : null;
+      if (context === null || context.length > 8000) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_CONTEXT', error: 'Pole context musi być tekstem maks. 8000 znaków.' },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_ask',
+        };
+      }
+      const rawId = args.requestId;
+      const requestId =
+        rawId === undefined
+          ? `req_${randomUUID().replace(/-/g, '')}`
+          : typeof rawId === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(rawId)
+            ? rawId
+            : null;
+      if (!requestId) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_REQUEST_ID', error: 'Nieprawidłowy format requestId (16–128 znaków).' },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_ask',
+        };
+      }
+      const clientBearer = (cfg.cfEdgeMcpToken || cfg.mcpAuthToken || cfg.relayChatgptToken || '').trim();
+      if (!clientBearer) {
+        return {
+          ok: false,
+          output: {
+            ok: false,
+            code: 'CLIENT_TOKEN_MISSING',
+            error: 'Brak CF_EDGE_MCP_TOKEN / MCP_AUTH_TOKEN / RELAY_CHATGPT_TOKEN do wywołania /api/relay/ask na edge.',
+            localRelay: getActivePreviewRelayStatus(),
+          },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_ask',
+        };
+      }
+      try {
+        const edgeUrl = resolvePreviewEdgeUrl();
+        const resp = await fetch(`${edgeUrl}/api/relay/ask`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${clientBearer}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ requestId, question, context }),
+          signal: AbortSignal.timeout(Math.min(15_000, timeoutMs)),
+        });
+        const data = (await resp.json().catch(() => ({ ok: false, code: `HTTP_${resp.status}` }))) as Record<string, unknown>;
+        return {
+          ok: resp.ok,
+          output: { httpStatus: resp.status, ...data },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: resp.ok ? 0 : 1,
+          command: 'si2809_ask',
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'EDGE_UNREACHABLE', error: sanitizeOutput(err instanceof Error ? err.message : String(err), cfg) },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_ask',
+        };
+      }
+    }
+
+    case 'si2809_result': {
+      const requestId = typeof args.requestId === 'string' ? args.requestId : '';
+      if (!/^[A-Za-z0-9_-]{16,128}$/.test(requestId)) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_REQUEST_ID', error: 'Nieprawidłowy format requestId (16–128 znaków).' },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_result',
+        };
+      }
+      const clientBearer = (cfg.cfEdgeMcpToken || cfg.mcpAuthToken || cfg.relayChatgptToken || '').trim();
+      if (!clientBearer) {
+        return {
+          ok: false,
+          output: {
+            ok: false,
+            code: 'CLIENT_TOKEN_MISSING',
+            error: 'Brak CF_EDGE_MCP_TOKEN / MCP_AUTH_TOKEN / RELAY_CHATGPT_TOKEN do odczytu /api/relay/result na edge.',
+          },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_result',
+        };
+      }
+      try {
+        const edgeUrl = resolvePreviewEdgeUrl();
+        const resp = await fetch(`${edgeUrl}/api/relay/result`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${clientBearer}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ requestId }),
+          signal: AbortSignal.timeout(Math.min(15_000, timeoutMs)),
+        });
+        const data = (await resp.json().catch(() => ({ ok: false, code: `HTTP_${resp.status}` }))) as Record<string, unknown>;
+        return {
+          ok: resp.ok,
+          output: { httpStatus: resp.status, ...data },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: resp.ok ? 0 : 1,
+          command: 'si2809_result',
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'EDGE_UNREACHABLE', error: sanitizeOutput(err instanceof Error ? err.message : String(err), cfg) },
+          durationMs: Date.now() - started,
+          hostId: 'ship-2809-edge',
+          exitCode: 1,
+          command: 'si2809_result',
+        };
+      }
+    }
+
     default:
       return {
         ok: false,
@@ -905,23 +1197,52 @@ export async function callMcpTool(
   }
 }
 
+export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
+
 export async function handleMcpJsonRpc(body: {
   jsonrpc?: string;
   id?: string | number | null;
   method?: string;
   params?: Record<string, unknown>;
 }) {
-  const id = body.id ?? 1;
-  const method = body.method || '';
-  const params = body.params || {};
+  const hasId = Boolean(body && typeof body === 'object' && Object.hasOwn(body, 'id'));
+  const rawId = hasId ? body.id : null;
+  const validId =
+    rawId === null ||
+    typeof rawId === 'string' ||
+    (typeof rawId === 'number' && Number.isSafeInteger(rawId));
+  const id = validId ? rawId : null;
+
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.jsonrpc !== '2.0' || typeof body.method !== 'string' || !validId) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32600, message: 'Invalid Request: wymagany obiekt JSON-RPC 2.0 z polem method.' },
+    };
+  }
+
+  const method = body.method;
+  if (body.params !== undefined && (typeof body.params !== 'object' || body.params === null || Array.isArray(body.params))) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32602, message: 'Invalid params: oczekiwano obiektu.' },
+    };
+  }
+  const params = (body.params || {}) as Record<string, unknown>;
 
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      const requestedVersion = typeof params.protocolVersion === 'string' ? params.protocolVersion.trim() : '';
+      const negotiatedVersion = (SUPPORTED_MCP_PROTOCOLS as readonly string[]).includes(requestedVersion)
+        ? requestedVersion
+        : SUPPORTED_MCP_PROTOCOLS[0];
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: '2025-03-26',
+          protocolVersion: negotiatedVersion,
+          supportedProtocolVersions: SUPPORTED_MCP_PROTOCOLS,
           serverInfo: {
             name: 'bastilla-os-mcp-bridge',
             version: '1.1.0',
@@ -933,15 +1254,27 @@ export async function handleMcpJsonRpc(body: {
           agentAccount: 'bastilla-agent',
         },
       };
+    }
 
     case 'notifications/initialized':
       return {
         jsonrpc: '2.0',
-        id: body.id ?? null,
+        id: hasId ? id : null,
         result: {
           acknowledged: true,
           initialized: true,
-          protocolVersion: '2025-03-26',
+          protocolVersion: SUPPORTED_MCP_PROTOCOLS[0],
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+    case 'notifications/cancelled':
+      return {
+        jsonrpc: '2.0',
+        id: hasId ? id : null,
+        result: {
+          acknowledged: true,
+          cancelled: true,
           timestamp: new Date().toISOString(),
         },
       };
@@ -964,27 +1297,62 @@ export async function handleMcpJsonRpc(body: {
       };
 
     case 'tools/call': {
-      const toolName = String(params.name || '');
+      if (typeof params.name !== 'string' || !params.name.trim()) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Invalid params: wymagane pole params.name (string).' },
+        };
+      }
+      if (params.arguments !== undefined && (typeof params.arguments !== 'object' || params.arguments === null || Array.isArray(params.arguments))) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Invalid params: params.arguments musi być obiektem.' },
+        };
+      }
+      const toolName = params.name.trim();
       const toolArgs = (params.arguments as Record<string, unknown>) || {};
-      const res = await callMcpTool(toolName, toolArgs);
-      return {
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(res.output, null, 2),
+      const timeoutMs = 30_000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const res = await Promise.race([
+          callMcpTool(toolName, toolArgs, timeoutMs),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`MCP_TOOL_TIMEOUT (${toolName})`)), timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(res.output, null, 2),
+              },
+            ],
+            isError: !res.ok,
+            meta: {
+              durationMs: res.durationMs,
+              hostId: res.hostId,
+              exitCode: res.exitCode,
             },
-          ],
-          isError: !res.ok,
-          meta: {
-            durationMs: res.durationMs,
-            hostId: res.hostId,
-            exitCode: res.exitCode,
           },
-        },
-      };
+        };
+      } catch (err: unknown) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32603,
+            message: sanitizeOutput(err instanceof Error ? err.message : 'MCP tool execution failed'),
+          },
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
 
     case 'resources/list':

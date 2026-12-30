@@ -78,12 +78,16 @@ export interface PreviewRelayStatus {
   enabled: boolean;
   configured: boolean;
   running: boolean;
+  watchdogActive: boolean;
   online: boolean;
   agentOnline: boolean;
   lastSuccessAt: string | null;
+  lastHeartbeatAt: string | null;
+  lastWatchdogAt: string | null;
   lastErrorAt: string | null;
   lastErrorCode: string | null;
   consecutiveFailures: number;
+  reconnectAttempts: number;
   pollIntervalMs: number;
   jobsCompleted: number;
   jobsFailed: number;
@@ -129,10 +133,15 @@ export function createPreviewRelayAgent(
   let running = false;
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let watchdogTimer: ReturnType<typeof setInterval> | undefined;
   let lastSuccessAt: string | null = null;
+  let lastHeartbeatAt: string | null = null;
+  let lastWatchdogAt: string | null = null;
+  let lastPollAttemptAt = 0;
   let lastErrorAt: string | null = null;
   let lastErrorCode: string | null = null;
   let consecutiveFailures = 0;
+  let reconnectAttempts = 0;
   let nextIntervalMs = HEALTHY_POLL_MS;
   let jobsCompleted = 0;
   let jobsFailed = 0;
@@ -160,7 +169,9 @@ export function createPreviewRelayAgent(
   }
 
   function recordSuccess() {
-    lastSuccessAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    lastSuccessAt = nowIso;
+    lastHeartbeatAt = nowIso;
     consecutiveFailures = 0;
     lastErrorCode = null;
   }
@@ -214,6 +225,7 @@ export function createPreviewRelayAgent(
       return { ok: false, hadJob: false };
     }
     busy = true;
+    lastPollAttemptAt = Date.now();
     try {
       const response = await post('poll', {});
       if (!Object.hasOwn(response, 'job')) throw new Error('RELAY_INVALID_RESPONSE');
@@ -366,12 +378,16 @@ export function createPreviewRelayAgent(
         enabled,
         configured: Boolean(creds),
         running,
+        watchdogActive: Boolean(watchdogTimer),
         online,
         agentOnline: online,
         lastSuccessAt,
+        lastHeartbeatAt,
+        lastWatchdogAt,
         lastErrorAt,
         lastErrorCode: configurationError() ?? lastErrorCode,
         consecutiveFailures,
+        reconnectAttempts,
         pollIntervalMs: nextIntervalMs,
         jobsCompleted,
         jobsFailed,
@@ -381,16 +397,36 @@ export function createPreviewRelayAgent(
       };
     },
     start() {
-      if (running) return;
-      reloadCredentials();
-      if (!creds || !enabled) return;
       stopped = false;
-      if (running && timer) return;
+      reloadCredentials();
+      if (enabled && !watchdogTimer) {
+        watchdogTimer = setInterval(() => {
+          if (stopped) return;
+          lastWatchdogAt = new Date().toISOString();
+          if (!creds) {
+            reloadCredentials();
+            if (creds && enabled && !running) {
+              running = true;
+              scheduleNext(0);
+            }
+            return;
+          }
+          if (running && lastPollAttemptAt > 0 && Date.now() - lastPollAttemptAt > 45_000) {
+            busy = false;
+            reconnectAttempts += 1;
+            scheduleNext(0);
+          }
+        }, 30_000);
+        watchdogTimer.unref?.();
+      }
+      if (running) return;
+      if (!creds || !enabled) return;
       running = true;
       scheduleNext(0);
     },
     async reconnect(): Promise<boolean> {
       // Share an authenticated poll with the scheduler. Never claim a job twice.
+      reconnectAttempts += 1;
       if (timer) { clearTimeout(timer); timer = undefined; }
       if (!pending) reloadCredentials();
       if (!creds || !enabled) {
@@ -408,6 +444,10 @@ export function createPreviewRelayAgent(
       if (timer) {
         clearTimeout(timer);
         timer = undefined;
+      }
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = undefined;
       }
     },
   };
@@ -433,12 +473,16 @@ export function getActivePreviewRelayStatus(env: NodeJS.ProcessEnv = process.env
     enabled,
     configured,
     running: false,
+    watchdogActive: false,
     online: false,
     agentOnline: false,
     lastSuccessAt: null,
+    lastHeartbeatAt: null,
+    lastWatchdogAt: null,
     lastErrorAt: null,
     lastErrorCode: configured ? null : 'RELAY_UNCONFIGURED',
     consecutiveFailures: 0,
+    reconnectAttempts: 0,
     pollIntervalMs: HEALTHY_POLL_MS,
     jobsCompleted: 0,
     jobsFailed: 0,
