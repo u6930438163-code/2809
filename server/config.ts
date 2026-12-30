@@ -159,14 +159,14 @@ export function getSecretsInventory(cfg: ServerConfig = loadServerConfig()): Sec
       requiredFor: 'Gemini fallback & orkiestracja',
     },
     {
-      name: 'GPT_OSS_API_KEY / VLLM_API_KEY',
+      name: 'VLLM_API_KEY / GPT_OSS_API_KEY',
       configured: cfg.gptOssApiKey.length > 0,
-      requiredFor: 'Subagent GPT-OSS 20B (Bastilla Mitek)',
+      requiredFor: `Klucz Bearer dla serwera vLLM na ebon_hawk_28 (Bastilla Mitek · tryb wyłączny=${cfg.vllmExclusiveMode})`,
     },
     {
-      name: 'GPT_OSS_BASE_URL / VLLM_BASE_URL',
+      name: 'VLLM_BASE_URL / GPT_OSS_BASE_URL',
       configured: cfg.gptOssBaseUrl.length > 0,
-      requiredFor: 'Endpoint OpenAI-compatible GPT-OSS 20B / vLLM',
+      requiredFor: 'Endpoint OpenAI-compatible vLLM na ebon_hawk_28 (po weryfikacji staje się jedynym silnikiem Bastilla Mitek)',
     },
     {
       name: 'CLOUDFLARE_ACCOUNT_ID + API_TOKEN',
