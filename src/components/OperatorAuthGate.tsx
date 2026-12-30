@@ -1,6 +1,7 @@
+import { apiFetch } from '../lib/authClient';
 import { Eye, EyeOff, KeyRound, Lock, Orbit, ShieldCheck } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
-import { apiFetch, setOperatorSessionToken } from '../lib/authClient';
+import { setOperatorSessionToken } from '../lib/authClient';
 
 export type AuthMode = 'env_token' | 'claimed_passcode' | 'setup_required';
 
@@ -17,6 +18,7 @@ export function OperatorAuthGate({
   checking,
   onAuthenticated,
 }: OperatorAuthGateProps) {
+  const [setupKey, setSetupKey] = useState('');
   const [token, setToken] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [showSecret, setShowSecret] = useState(false);
@@ -49,7 +51,7 @@ export function OperatorAuthGate({
     setSubmitting(true);
     try {
       const endpoint = isSetup ? '/api/auth/setup' : '/api/auth/login';
-      const payload = isSetup ? { passcode: trimmed } : { token: trimmed };
+      const payload = isSetup ? { passcode: trimmed, setupKey: setupKey.trim() } : { token: trimmed };
 
       const resp = await apiFetch(endpoint, {
         method: 'POST',
@@ -173,6 +175,12 @@ export function OperatorAuthGate({
 
               {isSetup && (
                 <div className="space-y-1.5">
+                  <label className="block text-xs text-slate-300">
+                    Klucz pierwszej konfiguracji z Secrets (OPERATOR_SETUP_KEY)
+                    <input type="password" autoComplete="off" required minLength={32}
+                      value={setupKey} onChange={(e) => setSetupKey(e.target.value)}
+                      className="mt-1 w-full bg-[#070a10] border border-slate-700 px-3 py-2 text-white" />
+                  </label>
                   <label
                     htmlFor="operator-token-confirm"
                     className="block font-mono text-[11px] uppercase tracking-wider text-slate-300"

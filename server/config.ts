@@ -231,6 +231,7 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
   if (!input) return input;
   let out = input;
   const secrets = [
+    process.env.OPERATOR_SETUP_KEY?.trim() || '',
     process.env.OPERATOR_TOKEN?.trim() || '',
     cfg.geminiApiKey,
     cfg.gptOssApiKey,

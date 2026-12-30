@@ -236,6 +236,11 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
   return { inserted, messages: listChatMessages() };
 }
 
+export function maintainBastillaDatabase() {
+  pruneExpiredOperatorSessions();
+  db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+}
+
 export function checkpointDatabase() {
   db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   return {
@@ -383,4 +388,15 @@ export function importFullState(payload: {
   }
 
   return { importedChats, importedMemory, importedTasks };
+}
+
+// Separate bounded log. Never imported as chat memory or model-generated commands.
+db.exec('CREATE TABLE IF NOT EXISTS sphere_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)');
+export function recordSphereEvent(payload:string) {
+  db.prepare('INSERT INTO sphere_events(payload) VALUES (?)').run(payload);
+  db.exec('DELETE FROM sphere_events WHERE seq <= (SELECT MAX(seq)-360 FROM sphere_events)');
+}
+export function sphereHistory() {
+  const events=db.prepare('SELECT seq,payload FROM sphere_events ORDER BY seq DESC LIMIT 12').all();
+  return events.map(r=>({seq:Number(r.seq),...JSON.parse(String(r.payload))}));
 }

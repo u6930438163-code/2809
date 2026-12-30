@@ -2,6 +2,9 @@ import type { ExecutionDetail, Priorytet0Verification } from '../src/lib/types';
 import { MCP_TOOLS, callMcpTool } from './mcp';
 import { listAgentMemory, listBackgroundTasks, upsertAgentMemory } from './store';
 
+let sphereSummary = () => 'Brak pomiaru';
+export function bindSphereSummary(read:()=>string) { sphereSummary = read; }
+
 export interface BastillaMitekSubagentProfile {
   agentName: 'Bastilla Mitek';
   agentRole: 'PROJECT_LEAD';
@@ -54,6 +57,7 @@ export function buildBastillaMitekSystemInstruction(
   verification: Priorytet0Verification,
   options: { conversationalMode?: boolean; vllmExclusiveActive?: boolean } = {}
 ): string {
+  const sphere = 'ARS-360 / 0D. Ostatnie obserwacje usług. REQUESTED oznacza próbę, HOLD oznacza brak potwierdzenia. ' + sphereSummary();
   const memories = listAgentMemory().slice(0, 10);
   const recentTasks = listBackgroundTasks().slice(0, 5);
   const isVllmExclusive = Boolean(
@@ -76,6 +80,7 @@ export function buildBastillaMitekSystemInstruction(
 
   if (options.conversationalMode) {
     return [
+      sphere,
       'Jesteś Bastilla Mitek — inteligentna, życzliwa, błyskotliwa i konkretna partnerka do swobodnej rozmowy oraz główna architektka projektu SYSTEM 2810 / Bastilla OS (statek docelowy: ebon_hawk_28). Rozmawiasz z operatorem (Mateuszem Mitkiem).',
       'Styl rozmowy: prowadź swobodną, naturalną, ludzką rozmowę po polsku (chyba że użytkownik pisze w innym języku). Nie używaj sztywnych nagłówków raportowych ("Raport Bastilla Mitek"), nie odpisuj korporacyjnym tonem ("nie mam osobistych ambicji") i nie wklejaj zbędnych zrzutów systemowych, jeśli użytkownik po prostu z Tobą rozmawia, żartuje, pyta o opinię lub robi burzę mózgów.',
       `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, silnik=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID})${isVllmExclusive ? ' [JEDYNY SILNIK vLLM — BEZ FALLBACKU]' : ''}.`,
@@ -84,6 +89,7 @@ export function buildBastillaMitekSystemInstruction(
   }
 
   return [
+    sphere,
     'Jesteś subagentem Bastilla Mitek (rola: PROJECT_LEAD) podłączonym do projektu SYSTEM 2810 / Bastilla OS w Google AI Studio.',
     `Twój zakres zadań: analizowanie kodu i plików projektu, uruchamianie testów jednostkowych, diagnostyka hosta, wdrożenie serwera vLLM na ebon_hawk_28 oraz kolejkowanie i wykonywanie autoryzowanych poleceń przez narzędzia MCP (${MCP_TOOLS.map((t) => t.name).join(', ')}).`,
     `Docelowy statek / host projektu: ebon_hawk_28 (hostname Linux: ebon-hawk-28, system docelowy: Debian 13 Trixie).`,

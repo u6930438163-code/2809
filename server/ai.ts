@@ -1156,3 +1156,9 @@ export async function runAgentChatTurn(params: {
     executionDetails,
   };
 }
+
+export function recentModelObservation() {
+  const v=cachedVerification;
+  if (!v || !Number.isFinite(Date.parse(v.checkedAt)) || Date.now()-Date.parse(v.checkedAt)>300_000) return 'STALE';
+  return v.AGENT_CONNECTION_STATUS;
+}

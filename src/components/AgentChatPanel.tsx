@@ -1,3 +1,5 @@
+import { SpherePanel, type Snapshot } from './SpherePanel';
+import { apiFetch } from '../lib/authClient';
 import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../../server/bastillaMitek';
@@ -81,6 +83,24 @@ export function AgentChatPanel({
 }: AgentChatPanelProps) {
   const [draft, setDraft] = useState('');
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
+  const [showSphere,setShowSphere]=useState(false);
+  const [background,setBackground]=useState<Snapshot|null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const response = await apiFetch('/api/subagent/background', {signal:controller.signal});
+        if (!response.ok) throw Error();
+        const state = await response.json();
+        if (!controller.signal.aborted) setBackground(state);
+      } catch {
+        if (!controller.signal.aborted) setBackground(null);
+      }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 60_000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, []);
   const [showSubagentMemory, setShowSubagentMemory] = useState(false);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
@@ -135,6 +155,9 @@ export function AgentChatPanel({
               Pamięć ({subagentStatus?.memoryCount ?? 0}) · Zadania ({subagentStatus?.tasksCount ?? 0})
             </span>
           </button>
+          <button type="button" aria-expanded={showSphere} onClick={()=>setShowSphere(v=>!v)} className="text-xs font-mono text-cyan-200 border border-cyan-800 px-2 py-1 rounded">
+            Sfera 0D · {background ? (background.paused ? 'pauza' : background.running ? 'aktywna' : 'wyłączona') : 'bez danych'}
+          </button>
           {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
           <button
             type="button"
@@ -148,9 +171,14 @@ export function AgentChatPanel({
         </div>
       </div>
 
+      {showSphere && (background?.points ? <SpherePanel state={background} update={setBackground}/> : <p className="p-3 text-amber-300">Brak aktualnego odczytu 0D.</p>)}
       {showSubagentMemory && (
         <div className="border-b border-cyan-900/60 bg-[#080d16] px-5 py-3 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono max-h-48 overflow-y-auto">
           <div>
+            {background && <div className="mb-2 text-slate-300">
+              Administracja · {background.cycles} cykli · {background.lastRun ? new Date(background.lastRun).toLocaleTimeString('pl-PL') : '—'}
+              <br />SQLite {background.database} · GitHub {background.sync} · Most MCP {background.relay}
+            </div>}
             <div className="text-cyan-400 font-semibold mb-1.5">Pamięć trwała subagenta (SQLite)</div>
             {(subagentStatus?.recentMemory ?? []).length === 0 ? (
               <div className="text-slate-500">Brak wpisów w pamięci SQLite.</div>
