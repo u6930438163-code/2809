@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ExecutionDetail, Priorytet0Verification } from '../src/lib/types';
 import { loadServerConfig } from './config';
+import { getSubagentDispatchStatus, type SubagentDispatchStatus } from './ebonHawkSubagentDispatcher';
 import { MCP_TOOLS, callMcpTool } from './mcp';
 import { listAgentMemory, listBackgroundTasks, upsertAgentMemory } from './store';
 
@@ -39,6 +40,7 @@ export interface SubagentStatusSnapshot {
   connected: boolean;
   profile: SubagentProfile;
   sovereignty: SubagentSovereigntyStatus;
+  commandDispatch: SubagentDispatchStatus;
   activeMode: 'VLLM_EXCLUSIVE' | 'GPT_OSS_PRIMARY' | 'CLOUDFLARE_WORKERS_AI' | 'GEMINI_FALLBACK' | 'OFFLINE';
   actualProvider: string;
   actualModelId: string;
@@ -262,6 +264,7 @@ export function getSubagentStatusSnapshot(verification: Priorytet0Verification):
     connected: activeMode !== 'OFFLINE',
     profile: getActiveSubagentProfile(),
     sovereignty: getSubagentSovereigntyStatus(),
+    commandDispatch: getSubagentDispatchStatus(),
     activeMode,
     actualProvider: verification.ACTUAL_PROVIDER,
     actualModelId: verification.ACTUAL_MODEL_ID,

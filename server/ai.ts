@@ -12,6 +12,7 @@ import {
 import { getSecretsInventory, loadServerConfig, sanitizeOutput } from './config';
 import { collectInfrastructureProfile, isSshConfigured } from './infra';
 import { MCP_TOOLS } from './mcp';
+import { dispatchCommandToEbonHawk28Subagent } from './ebonHawkSubagentDispatcher';
 import { probeEbonHawk28Bridge } from './vesselBridge';
 
 import type { VllmExclusiveMode } from './config';
@@ -754,6 +755,34 @@ export async function runAgentChatTurn(params: {
         !m.content.trim().startsWith('Błąd wykonania:')
     )
     .slice(-10);
+
+  // Route 0: Dispatch directly to ebon_hawk_28 Sovereign Subagent (Direct Agent URL or Hybrid SSH+MCP si_ask)
+  if (params.preferPrimary !== false) {
+    const shipDispatch = await dispatchCommandToEbonHawk28Subagent({
+      message: params.message,
+      history: cleanHistory,
+      cfg,
+    });
+    if (shipDispatch.handled) {
+      if (shipDispatch.error && !shipDispatch.reply) {
+        throw new Error(shipDispatch.error);
+      }
+      if (shipDispatch.reply) {
+        const provider = shipDispatch.provider || 'ebon_hawk_28 Subagent';
+        const modelId = shipDispatch.modelId || 'ebon_hawk_28-subagent';
+        const details = shipDispatch.executionDetails || [];
+        recordSubagentTurnTelemetry({ provider, modelId, toolsUsed: details });
+        return {
+          reply: shipDispatch.reply,
+          provider,
+          modelId,
+          latencyMs: shipDispatch.latencyMs ?? 0,
+          fallbackActive: false,
+          executionDetails: details,
+        };
+      }
+    }
+  }
 
   if (cfg.vllmExclusiveMode === 'strict' && !vllmConfigured) {
     throw new Error(

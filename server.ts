@@ -29,6 +29,12 @@ import {
 import { getProvisioningArtifacts } from './server/provisioning';
 import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import {
+  dispatchCommandToEbonHawk28Subagent,
+  getSubagentDispatchStatus,
+  parseSubagentDispatchMode,
+  setSubagentDispatchMode,
+} from './server/ebonHawkSubagentDispatcher';
+import {
   parseBridgeMode,
   probeEbonHawk28Bridge,
   setActiveBridgeMode,
@@ -831,6 +837,68 @@ async function bootstrap() {
     } catch (err: unknown) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Bridge mode update failed',
+      });
+    }
+  });
+
+  // Live ebon_hawk_28 Sovereign Subagent Command Routing (AI Studio -> ebon_hawk_28)
+  app.get('/api/subagent/dispatch/status', (_req, res) => {
+    res.json(getSubagentDispatchStatus());
+  });
+
+  app.post('/api/subagent/dispatch/mode', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { mode?: string };
+      const mode = parseSubagentDispatchMode(body.mode);
+      setSubagentDispatchMode(mode);
+      const verification = await runPriorytet0Verification(false);
+      res.json({
+        ok: true,
+        mode,
+        dispatch: getSubagentDispatchStatus(),
+        subagent: {
+          ...getSubagentStatusSnapshot(verification),
+          outboundPreviewRelay: getActivePreviewRelayStatus(),
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Dispatch mode update failed',
+      });
+    }
+  });
+
+  app.post('/api/subagent/dispatch/command', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        command?: string;
+        message?: string;
+        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      };
+      const text = String(body.command || body.message || '').trim();
+      if (!text) {
+        res.status(400).json({ ok: false, error: 'Polecenie nie może być puste.' });
+        return;
+      }
+      const safeHistory = Array.isArray(body.history)
+        ? body.history.filter(
+            (m): m is { role: 'user' | 'assistant'; content: string } =>
+              Boolean(m) && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string'
+          )
+        : [];
+      const result = await dispatchCommandToEbonHawk28Subagent({
+        message: text,
+        history: safeHistory,
+      });
+      res.status(result.error && !result.reply ? 503 : 200).json({
+        ok: Boolean(result.handled && result.reply),
+        ...result,
+        status: getSubagentDispatchStatus(),
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Subagent command dispatch failed',
       });
     }
   });
