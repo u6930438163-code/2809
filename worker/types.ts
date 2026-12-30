@@ -1,0 +1,85 @@
+export interface CfFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface CfDurableObjectId {
+  toString(): string;
+}
+
+export interface CfDurableObjectStub {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface CfDurableObjectNamespace {
+  idFromName(name: string): CfDurableObjectId;
+  get(id: CfDurableObjectId): CfDurableObjectStub;
+}
+
+export interface CfSqlCursor<T = Record<string, unknown>> {
+  toArray(): T[];
+}
+
+export interface CfSqlStorage {
+  exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]): CfSqlCursor<T>;
+}
+
+export interface CfDurableObjectStorage {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put<T = unknown>(key: string, value: T): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  setAlarm?(scheduledTime: number): Promise<void>;
+  sql?: CfSqlStorage;
+}
+
+export interface CfWebSocket extends WebSocket {
+  serializeAttachment?(attachment: unknown): void;
+  deserializeAttachment?(): unknown;
+}
+
+export interface CfDurableObjectState {
+  id: CfDurableObjectId;
+  storage: CfDurableObjectStorage;
+  acceptWebSocket?(ws: WebSocket, tags?: string[]): void;
+  getWebSockets?(tag?: string): CfWebSocket[];
+  blockConcurrencyWhile?<T>(callback: () => Promise<T>): Promise<T>;
+}
+
+export interface CfExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+}
+
+export interface System2810Env {
+  ASSETS?: CfFetcher;
+  SYSTEM_2810_DO?: CfDurableObjectNamespace;
+
+  CLOUDFLARE_WORKER_NAME?: string;
+  GITHUB_REPOSITORY?: string;
+  GITHUB_BRANCH?: string;
+  LEGACY_WORKER_URL?: string;
+  CLOUDFLARE_ALLOWED_ORIGINS?: string;
+
+  // Worker Secrets (never committed to repo)
+  OPERATOR_TOKEN?: string;
+  MCP_AUTH_TOKEN?: string;
+  MCP_WRITE_TOKEN?: string;
+  RELAY_AGENT_TOKEN?: string;
+  RELAY_CHATGPT_TOKEN?: string;
+
+  // Optional Cloudflare Tunnel origin pointing to independent Node backend (SYSTEM 2810 fallback / PDF / SSH / vLLM)
+  ORIGIN_2809_URL?: string;
+  ORIGIN_2809_ALLOWED_HOST?: string;
+  ORIGIN_2809_TOKEN?: string;
+  CF_ORIGIN_ACCESS_CLIENT_ID?: string;
+  CF_ORIGIN_ACCESS_CLIENT_SECRET?: string;
+
+  // vLLM (GPT-OSS 20B) + fallback inference configuration
+  VLLM_BASE_URL?: string;
+  VLLM_API_KEY?: string;
+  VLLM_MODEL?: string;
+  GPT_OSS_BASE_URL?: string;
+  GPT_OSS_API_KEY?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_API_TOKEN?: string;
+  GEMINI_API_KEY?: string;
+}
