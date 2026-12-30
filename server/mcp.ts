@@ -1,3 +1,5 @@
+import { makePdf, templates, type Project } from '../src/lib/pdfProject';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -38,6 +40,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
+  { name: 'pdf_generate', description: 'Generate a PDF from Markdown and return bounded base64 data with SHA-256.', inputSchema: { type: 'object', properties: { title: {type:'string', maxLength:200}, author:{type:'string',maxLength:200}, body:{type:'string',maxLength:30000}, theme:{type:'string',enum:Object.keys(templates)} }, required:['title','body'], additionalProperties:false }, requiresRole:'bastilla-agent' },
   {
     name: 'host_inspect',
     description: 'Pobiera rzeczywiste parametry CPU, RAM, dysku, OS, jądra oraz wirtualizacji aktywnego hosta.',
@@ -282,7 +285,7 @@ export async function callMcpTool(
   const cfg = loadServerConfig();
 
   // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping bridge self-probe)
-  if (name !== 'ebon_hawk_28_bridge_status') {
+  if (name !== 'ebon_hawk_28_bridge_status' && name !== 'pdf_generate') {
     const remoteRes = await callRemoteVesselMcpTool(name, args, timeoutMs, cfg);
     if (remoteRes) {
       return {
@@ -297,6 +300,16 @@ export async function callMcpTool(
   }
 
   switch (name) {
+    case 'pdf_generate': {
+      const title = args.title, body = args.body, author = args.author ?? 'Bastilla Mitek', theme = args.theme ?? 'Raport badawczy';
+      if (typeof title !== 'string' || !title.trim() || title.length > 200 || typeof body !== 'string' || !body.trim() || body.length > 30000 || typeof author !== 'string' || author.length > 200 || typeof theme !== 'string' || !Object.hasOwn(templates, theme)) throw new Error('Invalid PDF input');
+      const project: Project = {title,body,author,theme:theme as Project['theme'],paper:'A4',landscape:false,cover:true,toc:true};
+      const blob = await makePdf(project);
+      if (blob.size > 2_000_000) throw new Error('PDF exceeds MCP output limit');
+      const bytes = Buffer.from(await blob.arrayBuffer());
+      if (bytes.subarray(0,5).toString() !== '%PDF-') throw new Error('Invalid PDF signature');
+      return {ok:true,output:{mimeType:'application/pdf',encoding:'base64',data:bytes.toString('base64'),bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')},durationMs:Date.now()-started,hostId:'workspace',exitCode:0,command:'pdf_generate'};
+    }
     case 'host_inspect': {
       const profile = await collectInfrastructureProfile();
       return {
