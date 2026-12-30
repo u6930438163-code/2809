@@ -54,7 +54,7 @@ export async function runGitHubAndSecurityAudit(): Promise<GitHubAuditStatus> {
 
   return {
     targetRepo: cfg.githubRepo || 'u6930438163-code/2809',
-    targetBranch: cfg.githubBranch || 'main',
+    targetBranch: cfg.githubBranch || 'system-2810',
     gitInitialized,
     remoteConfigured: Boolean(remoteUrl),
     remoteUrl,
@@ -242,3 +242,4 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
     checkedAt: new Date().toISOString(),
   };
 }
+

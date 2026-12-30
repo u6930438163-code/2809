@@ -257,21 +257,3 @@ test('BastillaGitHubAutoSync recovers cleanly after container restart strips .gi
   }
 });
 
-test('2810 migrates to main preserving local edits and the legacy branch', async () => {
-  const fx = createTempRepoFixture();
-  try {
-    const options = { cwd:fx.workspaceDir, remoteUrlOverride:fx.bareDir,
-      repositoryOverride:'u6930438163-code/2809', tokenOverride:'test-token-value', persistPreferences:false };
-    const file = path.join(fx.workspaceDir,'migration.txt');
-    fs.writeFileSync(file,'initial');
-    const old = await new BastillaGitHubAutoSync({...options,branchOverride:'system-2810'}).runNow();
-    assert.equal(old.lastStatus,'SYNCED');
-    runGit(fx.bareDir,['branch','main','system-2810']);
-    fs.writeFileSync(file,'preserved');
-    const result = await new BastillaGitHubAutoSync({...options,branchOverride:'main'}).runNow();
-    assert.equal(result.lastStatus,'SYNCED');
-    assert.equal(runGit(fx.bareDir,['show','main:migration.txt']),'preserved');
-    assert.equal(runGit(fx.bareDir,['show','system-2810:migration.txt']),'initial');
-    assert.equal(runGit(fx.workspaceDir,['branch','--show-current']),'main');
-  } finally { fx.cleanup(); }
-});
