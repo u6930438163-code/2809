@@ -1,95 +1,550 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import express from 'express';
+import {
+  claimOperatorHashOnce,
+  deleteOperatorSession,
+  getClaimedOperatorHash,
+  hasValidOperatorSession,
+  pruneExpiredOperatorSessions,
+  saveOperatorSession,
+} from './store';
 
-const cookie = '__Host-bastilla';
-const lifetime = 8 * 3600000;
-function matches(value: unknown, key: string) {
+const HOST_COOKIE_NAME = '__Host-bastilla';
+const DEV_COOKIE_NAME = 'bastilla_session';
+const SESSION_LIFETIME_MS = 8 * 3600 * 1000;
+const WS_TICKET_LIFETIME_MS = 30 * 1000;
+const MIN_SETUP_PASSCODE_LENGTH = 12;
+
+export type OperatorAuthMode = 'env_token' | 'claimed_passcode' | 'setup_required';
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function hashPasscode(passcode: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(passcode, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPasscodeHash(passcode: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = scryptSync(passcode, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function matchesSecret(value: unknown, key: string): boolean {
   if (typeof value !== 'string' || key.length < 32 || value.length > 1024) return false;
-  const a = Buffer.from(value), b = Buffer.from(key);
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const a = Buffer.from(trimmed, 'utf8');
+  const b = Buffer.from(key, 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function secureOperator(app: express.Express, env = process.env) {
-  const key = env.OPERATOR_TOKEN?.trim() || '';
-  const mcp = env.MCP_WRITE_TOKEN?.trim() || '';
-  const sessions = new Map<string, number>();
+function isSecureRequest(req: IncomingMessage): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (xfProto === 'https') return true;
+  if (xfProto === 'http') return false;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) {
+    return false;
+  }
+  return Boolean((req.socket as { encrypted?: boolean }).encrypted || host.includes('.run.app'));
+}
+
+function extractAllowedOrigins(req: IncomingMessage, env: NodeJS.ProcessEnv): Set<string> {
+  const allowed = new Set<string>();
+  const addOrigin = (raw: string | undefined) => {
+    const v = (raw || '').trim();
+    if (!v) return;
+    try {
+      allowed.add(new URL(v).origin);
+    } catch {
+      // Ignore malformed origin env
+    }
+  };
+  addOrigin(env.OPERATOR_ORIGIN);
+  addOrigin(env.APP_URL);
+
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hosts = [
+    String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim(),
+    String(req.headers.host || '').trim(),
+  ].filter(Boolean);
+
+  for (const host of hosts) {
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+    if (xfProto === 'https' || xfProto === 'http') {
+      allowed.add(`${xfProto}://${host}`);
+    }
+    allowed.add(`${isLocal ? 'http' : 'https'}://${host}`);
+    if (isLocal) {
+      allowed.add(`https://${host}`);
+    }
+  }
+  return allowed;
+}
+
+function parseCookies(req: IncomingMessage): Record<string, string> {
+  const raw = req.headers.cookie;
+  if (!raw) return {};
+  const map: Record<string, string> = {};
+  for (const part of raw.split(/;\s*/)) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (name && val) map[name] = val;
+  }
+  return map;
+}
+
+function extractBearerToken(req: IncomingMessage): string {
+  const auth = req.headers.authorization;
+  if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) return '';
+  return auth.slice(7).trim();
+}
+
+export interface SecureOperatorOptions {
+  /** Override SQLite session/passcode persistence (used in isolated unit tests). */
+  ephemeralStore?: boolean;
+}
+
+export function secureOperator(
+  app: express.Express,
+  env: NodeJS.ProcessEnv = process.env,
+  options: SecureOperatorOptions = {}
+) {
+  const isCustomEnv = env !== process.env;
+  const useEphemeral = options.ephemeralStore ?? isCustomEnv;
+  const envKey = env.OPERATOR_TOKEN?.trim() || '';
+  const mcpToken = env.MCP_WRITE_TOKEN?.trim() || '';
+
+  let ephemeralClaimedHash: string | null = null;
+  const memorySessions = new Map<string, number>();
+  const wsTickets = new Map<string, { sessionHash: string; expiresAt: number }>();
   const buckets = new Map<string, { until: number; count: number }>();
-  function limited(req: IncomingMessage, kind: string, max: number) {
-    const id = kind + ':' + req.socket.remoteAddress;
+
+  function getAuthMode(): OperatorAuthMode {
+    if (envKey.length >= 32) return 'env_token';
+    const claimed = useEphemeral ? ephemeralClaimedHash : getClaimedOperatorHash();
+    return claimed ? 'claimed_passcode' : 'setup_required';
+  }
+
+  function verifyOperatorCredential(candidate: unknown): boolean {
+    if (typeof candidate !== 'string') return false;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.length > 1024) return false;
+
+    if (envKey.length >= 32) {
+      return matchesSecret(trimmed, envKey);
+    }
+    const claimed = useEphemeral ? ephemeralClaimedHash : getClaimedOperatorHash();
+    if (!claimed) return false;
+    return verifyPasscodeHash(trimmed, claimed);
+  }
+
+  function createSession(): { rawToken: string; tokenHash: string; expiresAt: number } {
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAt = Date.now() + SESSION_LIFETIME_MS;
+    if (memorySessions.size >= 64) {
+      const oldest = memorySessions.keys().next().value;
+      if (oldest) memorySessions.delete(oldest);
+    }
+    memorySessions.set(tokenHash, expiresAt);
+    if (!useEphemeral) {
+      pruneExpiredOperatorSessions();
+      saveOperatorSession(tokenHash, expiresAt);
+    }
+    return { rawToken, tokenHash, expiresAt };
+  }
+
+  function isValidSessionToken(rawToken: string): boolean {
+    if (!rawToken || rawToken.length < 32 || rawToken.length > 256) return false;
+    const tokenHash = sha256Hex(rawToken);
+    const now = Date.now();
+    const memExp = memorySessions.get(tokenHash);
+    if (typeof memExp === 'number') {
+      if (memExp > now) return true;
+      memorySessions.delete(tokenHash);
+    }
+    if (!useEphemeral && hasValidOperatorSession(tokenHash, now)) {
+      memorySessions.set(tokenHash, now + 60_000);
+      return true;
+    }
+    return false;
+  }
+
+  function revokeSessionToken(rawToken: string): void {
+    if (!rawToken) return;
+    const tokenHash = sha256Hex(rawToken);
+    memorySessions.delete(tokenHash);
+    if (!useEphemeral) {
+      deleteOperatorSession(tokenHash);
+    }
+  }
+
+  function resolveAuthenticatedToken(req: IncomingMessage): {
+    token: string;
+    transport: 'bearer' | 'cookie' | null;
+  } {
+    const bearer = extractBearerToken(req);
+    if (bearer && isValidSessionToken(bearer)) {
+      return { token: bearer, transport: 'bearer' };
+    }
+    const cookies = parseCookies(req);
+    const hostCookie = cookies[HOST_COOKIE_NAME];
+    if (hostCookie && isValidSessionToken(hostCookie)) {
+      return { token: hostCookie, transport: 'cookie' };
+    }
+    const devCookie = cookies[DEV_COOKIE_NAME];
+    if (devCookie && isValidSessionToken(devCookie)) {
+      return { token: devCookie, transport: 'cookie' };
+    }
+    return { token: '', transport: null };
+  }
+
+  function setSessionCookies(req: IncomingMessage, res: express.Response, rawToken: string): void {
+    const secure = isSecureRequest(req);
+    const maxAgeSec = Math.floor(SESSION_LIFETIME_MS / 1000);
+    if (secure) {
+      res.setHeader('Set-Cookie', [
+        `${HOST_COOKIE_NAME}=${rawToken}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`,
+      ]);
+    } else {
+      res.setHeader('Set-Cookie', [
+        `${DEV_COOKIE_NAME}=${rawToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`,
+      ]);
+    }
+  }
+
+  function clearSessionCookies(req: IncomingMessage, res: express.Response): void {
+    const secure = isSecureRequest(req);
+    const cookiesToClear = [
+      `${DEV_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+    ];
+    if (secure) {
+      cookiesToClear.unshift(
+        `${HOST_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+      );
+    }
+    res.setHeader('Set-Cookie', cookiesToClear);
+  }
+
+  function limited(req: IncomingMessage, kind: string, max: number): boolean {
+    const id = kind + ':' + (req.socket.remoteAddress || 'unknown');
     const now = Date.now();
     let b = buckets.get(id);
     if (!b || b.until <= now) {
       if (buckets.size >= 4096) {
-        for (const [k,v] of buckets) if (v.until <= now) buckets.delete(k);
+        for (const [k, v] of buckets) if (v.until <= now) buckets.delete(k);
         if (buckets.size >= 4096) return true;
       }
-      b = { until: now + 60000, count: 0 };
+      b = { until: now + 60_000, count: 0 };
       buckets.set(id, b);
     }
     return ++b.count > max;
   }
-  function same(req: IncomingMessage) {
-    const host = req.headers.host;
-    if (!host) return false;
-    const expected = env.OPERATOR_ORIGIN?.trim() ||
-      (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) ? 'http://' : 'https://') + host;
-    return req.headers.origin === expected;
+
+  function isSameOrigin(req: IncomingMessage): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return false;
+    const allowed = extractAllowedOrigins(req, env);
+    return allowed.has(origin);
   }
-  function session(req: IncomingMessage) {
-    const id = req.headers.cookie?.split(/;\s*/).find(x => x.startsWith(cookie + '='))?.slice(cookie.length + 1);
-    return id && (sessions.get(id) || 0) > Date.now() ? id : '';
+
+  function isAllowedMutationOrigin(req: IncomingMessage, hasValidBearer: boolean): boolean {
+    // Requests authenticated with an explicit Authorization: Bearer token are not vulnerable
+    // to ambient cookie CSRF, provided any supplied Origin isn't actively cross-origin malicious.
+    if (req.headers.origin) {
+      return isSameOrigin(req);
+    }
+    if (hasValidBearer) return true;
+    const requestedWith = String(req.headers['x-requested-with'] || '').trim();
+    return requestedWith === 'Bastilla-UI' || requestedWith === 'XMLHttpRequest';
   }
+
   app.disable('x-powered-by');
-  app.use((req,res,next) => {
-    res.set('X-Content-Type-Options','nosniff').set('Referrer-Policy','no-referrer');
-    if (limited(req,'all',2400)) return res.sendStatus(429);
-    if (req.path.startsWith('/api/') || req.path === '/login') res.set('Cache-Control','no-store');
+  app.set('trust proxy', 1);
+
+  // Security headers + rate limiting + auth boundary
+  app.use((req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff').set('Referrer-Policy', 'no-referrer');
+    if (limited(req, 'all', 2400)) return res.sendStatus(429);
+    if (req.path.startsWith('/api/') || req.path === '/login' || req.path === '/logout') {
+      res.set('Cache-Control', 'no-store');
+    }
+
+    // 1. GitHub Webhook (dedicated HMAC-SHA256 verification before JSON parsing)
     if (req.method === 'POST' && req.path === '/api/github/webhook') {
-      if (limited(req,'hook',60)) return res.sendStatus(429);
-      return next(); // Dedicated HMAC verification before JSON parsing.
-    }
-    if (req.method === 'POST' && req.path === '/api/mcp' && !req.headers.origin &&
-        matches(req.headers.authorization?.replace(/^Bearer /,''),mcp) &&
-        req.headers.authorization?.startsWith('Bearer ')) {
-      if (limited(req,'mcp',120)) return res.sendStatus(429);
+      if (limited(req, 'hook', 60)) return res.sendStatus(429);
       return next();
     }
-    if (req.headers['sec-fetch-site'] === 'cross-site' && req.headers['sec-fetch-mode'] !== 'navigate')
-      return res.sendStatus(403);
-    if ((req.headers.origin || !['HEAD','GET'].includes(req.method)) && !same(req))
-      return res.sendStatus(403);
-    if (req.path === '/login' && req.method === 'POST') {
-      if (limited(req,'login',10)) return res.sendStatus(429);
+
+    // 2. Machine-to-machine MCP endpoint via MCP_WRITE_TOKEN Bearer
+    if (
+      req.method === 'POST' &&
+      req.path === '/api/mcp' &&
+      !req.headers.origin &&
+      matchesSecret(extractBearerToken(req), mcpToken)
+    ) {
+      if (limited(req, 'mcp', 120)) return res.sendStatus(429);
       return next();
     }
-    if (!session(req)) {
-      if (req.method === 'GET' && req.path === '/api/health') return res.json({ok:true});
-      if (req.method !== 'GET' || req.path !== '/') return res.sendStatus(401);
-      res.set('Cache-Control','no-store').set('Content-Security-Policy',"default-src 'none'; form-action 'self'; base-uri 'none'");
-      if (key.length < 32) return res.send('Ustaw OPERATOR_TOKEN w Secrets (minimum 32 znaki) i uruchom ponownie.');
-      return res.send('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>System 2810</title><h1>System 2810</h1><form action="/login" method="post"><label>Token operatora <input type=password name=token required autocomplete=current-password></label> <button>Zaloguj</button></form>');
+
+    // 3. Public health & auth endpoints
+    if (req.method === 'GET' && req.path === '/api/health') {
+      const auth = resolveAuthenticatedToken(req);
+      if (!auth.transport) {
+        return res.json({ ok: true });
+      }
+      return next();
     }
-    if (req.method === 'POST' && req.path === '/logout') {
-      sessions.delete(session(req));
-      res.set('Set-Cookie',cookie+'=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0');
-      return res.redirect(303,'/');
+
+    if (req.method === 'GET' && req.path === '/api/auth/status') {
+      const auth = resolveAuthenticatedToken(req);
+      const mode = getAuthMode();
+      return res.json({
+        authenticated: Boolean(auth.transport),
+        transport: auth.transport,
+        mode,
+        configured: mode !== 'setup_required',
+        minLength: mode === 'env_token' ? 32 : MIN_SETUP_PASSCODE_LENGTH,
+      });
     }
-    if (req.path.toLowerCase().startsWith('/api/') && limited(req,'api',360)) return res.sendStatus(429);
-    if (req.method !== 'GET' && limited(req,'write',90)) return res.sendStatus(429);
-    next();
+
+    if (
+      req.method === 'POST' &&
+      (req.path === '/login' || req.path === '/api/auth/login' || req.path === '/api/auth/setup')
+    ) {
+      if (limited(req, 'login', 10)) {
+        if (req.path.startsWith('/api/')) {
+          return res.status(429).json({
+            ok: false,
+            error: 'Zbyt wiele prób logowania. Odczekaj minutę i spróbuj ponownie.',
+          });
+        }
+        return res.sendStatus(429);
+      }
+      if (!isAllowedMutationOrigin(req, false)) {
+        return res.sendStatus(403);
+      }
+      return next();
+    }
+
+    if (req.method === 'POST' && (req.path === '/logout' || req.path === '/api/auth/logout')) {
+      const auth = resolveAuthenticatedToken(req);
+      if (!isAllowedMutationOrigin(req, auth.transport === 'bearer')) {
+        return res.sendStatus(403);
+      }
+      if (auth.token) {
+        revokeSessionToken(auth.token);
+      }
+      clearSessionCookies(req, res);
+      if (req.path.startsWith('/api/')) {
+        return res.json({ ok: true });
+      }
+      return res.redirect(303, '/');
+    }
+
+    // 4. All /api/* endpoints strictly require an authenticated operator session
+    if (req.path.toLowerCase().startsWith('/api/')) {
+      const auth = resolveAuthenticatedToken(req);
+      if (
+        (req.headers.origin || !['HEAD', 'GET'].includes(req.method)) &&
+        !isAllowedMutationOrigin(req, auth.transport === 'bearer')
+      ) {
+        return res.sendStatus(403);
+      }
+      if (!auth.transport) {
+        return res.status(401).json({
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: 'Wymagane uwierzytelnienie operatora SYSTEM 2810.',
+        });
+      }
+      if (limited(req, 'api', 360)) return res.sendStatus(429);
+      if (req.method !== 'GET' && limited(req, 'write', 90)) return res.sendStatus(429);
+      return next();
+    }
+
+    // 5. Non-API paths (SPA static bundle, Vite dev modules, assets):
+    // Only public client code is served here; zero secrets or backend data are ever exposed
+    // without passing the /api/* auth gate above.
+    if (req.headers.origin && !isSameOrigin(req)) {
+      return res.sendStatus(403);
+    }
+    return next();
   });
-  app.post('/login',express.urlencoded({extended:false,limit:'2kb'}),(req,res) => {
-    if (!matches(req.body?.token,key)) return res.sendStatus(401);
-    const id = randomBytes(32).toString('hex');
-    if (sessions.size >= 32) sessions.delete(sessions.keys().next().value!);
-    sessions.set(id,Date.now()+lifetime);
-    res.set('Set-Cookie',cookie+'='+id+'; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=28800');
-    res.redirect(303,'/');
+
+  // Legacy form POST /login (kept compatible with tests & direct form clients)
+  app.post('/login', express.urlencoded({ extended: false, limit: '2kb' }), (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!verifyOperatorCredential(token)) {
+      return res.sendStatus(401);
+    }
+    const { rawToken } = createSession();
+    setSessionCookies(req, res, rawToken);
+    return res.redirect(303, '/');
   });
+
+  // Modern JSON Auth API (100% iframe & third-party-cookie-blocking safe via memory Bearer + cookie)
+  app.post('/api/auth/login', express.json({ limit: '4kb' }), (req, res) => {
+    const mode = getAuthMode();
+    if (mode === 'setup_required') {
+      return res.status(409).json({
+        ok: false,
+        code: 'SETUP_REQUIRED',
+        error: 'Najpierw ustaw początkowe hasło operatora lub skonfiguruj OPERATOR_TOKEN w Secrets.',
+      });
+    }
+    const rawCandidate = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!rawCandidate) {
+      return res.status(400).json({
+        ok: false,
+        code: 'EMPTY_TOKEN',
+        error: 'Wpisz token lub hasło operatora.',
+      });
+    }
+    if (!verifyOperatorCredential(rawCandidate)) {
+      return res.status(401).json({
+        ok: false,
+        code: 'INVALID_TOKEN',
+        error:
+          mode === 'env_token'
+            ? 'Nieprawidłowy OPERATOR_TOKEN. Sprawdź dokładną wartość w AI Studio Secrets (bez dodatkowych znaków).'
+            : 'Nieprawidłowe hasło operatora. Spróbuj ponownie.',
+      });
+    }
+
+    const { rawToken, expiresAt } = createSession();
+    setSessionCookies(req, res, rawToken);
+    return res.json({
+      ok: true,
+      sessionToken: rawToken,
+      expiresAt,
+      mode,
+    });
+  });
+
+  // One-time atomic first-run operator passcode claim when OPERATOR_TOKEN env var is not configured
+  app.post('/api/auth/setup', express.json({ limit: '4kb' }), (req, res) => {
+    const mode = getAuthMode();
+    if (mode !== 'setup_required') {
+      return res.status(409).json({
+        ok: false,
+        code: 'ALREADY_CONFIGURED',
+        error:
+          mode === 'env_token'
+            ? 'OPERATOR_TOKEN jest już ustawiony w zmiennych środowiskowych serwera — zaloguj się nim.'
+            : 'Hasło operatora zostało już skonfigurowane — użyj formularza logowania.',
+      });
+    }
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (passcode.length < MIN_SETUP_PASSCODE_LENGTH || passcode.length > 256) {
+      return res.status(400).json({
+        ok: false,
+        code: 'WEAK_PASSCODE',
+        error: `Hasło operatora musi mieć co najmniej ${MIN_SETUP_PASSCODE_LENGTH} znaków.`,
+      });
+    }
+
+    const hashed = hashPasscode(passcode);
+    let claimed = false;
+    if (useEphemeral) {
+      if (!ephemeralClaimedHash) {
+        ephemeralClaimedHash = hashed;
+        claimed = true;
+      }
+    } else {
+      claimed = claimOperatorHashOnce(hashed);
+    }
+
+    if (!claimed) {
+      return res.status(409).json({
+        ok: false,
+        code: 'ALREADY_CLAIMED',
+        error: 'Hasło operatora zostało już wcześniej ustawione.',
+      });
+    }
+
+    const { rawToken, expiresAt } = createSession();
+    setSessionCookies(req, res, rawToken);
+    return res.status(201).json({
+      ok: true,
+      sessionToken: rawToken,
+      expiresAt,
+      mode: 'claimed_passcode' as const,
+    });
+  });
+
+  // Single-use short-lived ticket for authenticated WebSocket terminal connections in cookie-blocked iframes
+  app.post('/api/auth/ws-ticket', (req, res) => {
+    const auth = resolveAuthenticatedToken(req);
+    if (!auth.token) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized' });
+    }
+    const now = Date.now();
+    for (const [k, v] of wsTickets) {
+      if (v.expiresAt <= now) wsTickets.delete(k);
+    }
+    const ticket = randomBytes(24).toString('hex');
+    const sessionHash = sha256Hex(auth.token);
+    wsTickets.set(ticket, { sessionHash, expiresAt: now + WS_TICKET_LIFETIME_MS });
+    return res.json({ ok: true, ticket, expiresInMs: WS_TICKET_LIFETIME_MS });
+  });
+
+  // WebSocket upgrade authorization (supports valid cookie OR single-use ?ticket= from Bearer session)
   return (req: IncomingMessage) => {
-    if (!same(req) || limited(req,'ws',20)) return null;
-    const id = session(req);
-    return id ? () => (sessions.get(id) || 0) > Date.now() : null;
+    if (!isSameOrigin(req) || limited(req, 'ws', 20)) return null;
+
+    const auth = resolveAuthenticatedToken(req);
+    if (auth.token) {
+      const tokenCopy = auth.token;
+      return () => isValidSessionToken(tokenCopy);
+    }
+
+    try {
+      const parsed = new URL(req.url || '/', 'http://localhost');
+      const ticket = parsed.searchParams.get('ticket') || '';
+      if (ticket) {
+        const entry = wsTickets.get(ticket);
+        wsTickets.delete(ticket); // strictly single-use
+        if (entry && entry.expiresAt > Date.now()) {
+          const sessionHash = entry.sessionHash;
+          return () => {
+            const now = Date.now();
+            const memExp = memorySessions.get(sessionHash);
+            if (typeof memExp === 'number' && memExp > now) return true;
+            return !useEphemeral && hasValidOperatorSession(sessionHash, now);
+          };
+        }
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
   };
 }

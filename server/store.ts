@@ -57,10 +57,60 @@ db.exec(`
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS operator_auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS operator_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 export function getDatabasePath(): string {
   return DB_PATH;
+}
+
+export function getClaimedOperatorHash(): string | null {
+  const row = db
+    .prepare('SELECT password_hash FROM operator_auth WHERE id = 1')
+    .get() as { password_hash?: string } | undefined;
+  return row?.password_hash ? String(row.password_hash) : null;
+}
+
+export function claimOperatorHashOnce(passwordHash: string): boolean {
+  const res = db
+    .prepare('INSERT OR IGNORE INTO operator_auth (id, password_hash, created_at) VALUES (1, ?, ?)')
+    .run(passwordHash, new Date().toISOString());
+  return Number(res.changes) > 0;
+}
+
+export function saveOperatorSession(tokenHash: string, expiresAt: number): void {
+  db.prepare(
+    'INSERT OR REPLACE INTO operator_sessions (token_hash, expires_at, created_at) VALUES (?, ?, ?)'
+  ).run(tokenHash, expiresAt, new Date().toISOString());
+}
+
+export function hasValidOperatorSession(tokenHash: string, now = Date.now()): boolean {
+  const row = db
+    .prepare('SELECT expires_at FROM operator_sessions WHERE token_hash = ?')
+    .get(tokenHash) as { expires_at?: number } | undefined;
+  if (!row || typeof row.expires_at !== 'number') return false;
+  if (row.expires_at <= now) {
+    db.prepare('DELETE FROM operator_sessions WHERE token_hash = ?').run(tokenHash);
+    return false;
+  }
+  return true;
+}
+
+export function deleteOperatorSession(tokenHash: string): void {
+  db.prepare('DELETE FROM operator_sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+export function pruneExpiredOperatorSessions(now = Date.now()): void {
+  db.prepare('DELETE FROM operator_sessions WHERE expires_at <= ?').run(now);
 }
 
 const INVALID_CHAT_STUBS = new Set(['Brak odpowiedzi tekstowej z modelu Gemini.']);
