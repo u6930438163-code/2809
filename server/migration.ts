@@ -187,13 +187,15 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
     detail: `Przesłano paczkę (${Math.round(archiveBuffer.length / 1024)} KB) oraz zrzut SQLite na ebon_hawk_28 (${cfg.vesselHost})`,
   });
 
-  // 3. Extract, build, import state, and verify systemd / graphics services on ebon_hawk_28
+  // 3. Extract, build, configure dynamic CPU/GPU/RAM & 16K 120Hz graphics, import state, and verify services on ebon_hawk_28
   const remoteInstallCmd = [
     'mkdir -p /opt/bastilla/current /var/lib/bastilla &&',
     'tar -xzf /tmp/bastilla-system2810.tar.gz -C /opt/bastilla/current &&',
     'cd /opt/bastilla/current &&',
     'npm ci --no-audit --no-fund && npm run build &&',
-    '(sudo -n systemctl restart bastilla-backend bastilla-vnc bastilla-novnc 2>/dev/null || true) &&',
+    '(sudo -n bash /opt/bastilla/current/deploy/ebon-hawk-28-dynamic-resources.sh 2>/dev/null || true) &&',
+    '(sudo -n bash /opt/bastilla/current/deploy/graphics/ebon-hawk-28-16k-120hz.sh 2>/dev/null || true) &&',
+    '(sudo -n systemctl restart bastilla-backend bastilla-graphics-16k bastilla-vnc bastilla-novnc 2>/dev/null || true) &&',
     'sleep 2 &&',
     '(curl -fsS http://127.0.0.1:3000/api/health || echo "NO_HTTP_HEALTH") &&',
     '(curl -fsS -X POST http://127.0.0.1:3000/api/migration/import -H "Content-Type: application/json" --data-binary @/tmp/bastilla-state-export.json || true)',

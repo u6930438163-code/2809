@@ -21,6 +21,39 @@ function readDeployFile(relPath: string, fallback: string): string {
 export function getProvisioningArtifacts(): ProvisioningArtifact[] {
   return [
     {
+      id: 'migrate-host-ebon-hawk-28',
+      filename: 'migrate-host-to-ebon-hawk-28.sh',
+      title: 'Migracja hostingu na ebon_hawk_28 (Full Cutover)',
+      description:
+        'Przenosi hosting SYSTEM 2810 bezpośrednio na zasoby VM ebon_hawk_28 (Debian 13): klonuje repozytorium, buduje aplikację, aktywuje dynamiczną alokację CPU/GPU/RAM oraz potok grafiki 16K 120Hz.',
+      content: readDeployFile(
+        'migrate-host-to-ebon-hawk-28.sh',
+        '# Brak deploy/migrate-host-to-ebon-hawk-28.sh'
+      ),
+    },
+    {
+      id: 'ebon-hawk-28-dynamic-resources',
+      filename: 'ebon-hawk-28-dynamic-resources.sh',
+      title: 'Dynamiczna alokacja zasobów CPU/GPU/RAM (bastilla.slice)',
+      description:
+        'Konfiguruje cgroups v2 (bastilla.slice) oraz timer systemd (co 30s) na ebon_hawk_28: dynamicznie przydziela CPU, RAM, IO i pamięć GPU pomiędzy vLLM, grafikę 16K i backend z zachowaniem rezerwy bezpieczeństwa OS.',
+      content: readDeployFile(
+        'ebon-hawk-28-dynamic-resources.sh',
+        '# Brak deploy/ebon-hawk-28-dynamic-resources.sh'
+      ),
+    },
+    {
+      id: 'ebon-hawk-28-graphics-16k',
+      filename: 'graphics/ebon-hawk-28-16k-120hz.sh',
+      title: 'Grafika 16K (15360x8640) 120FPS / 120Hz (ebon_hawk_28)',
+      description:
+        'Konfiguruje sprzętowy potok graficzny i streaming 15360x8640 @ 120Hz/120FPS (NVENC AV1/HEVC + Xorg/Vulkan/Sunshine/noVNC) z automatycznym bezpiecznym zejściem do 8K/4K/1080p gdy VRAM GPU jest mniejszy.',
+      content: readDeployFile(
+        'graphics/ebon-hawk-28-16k-120hz.sh',
+        '# Brak deploy/graphics/ebon-hawk-28-16k-120hz.sh'
+      ),
+    },
+    {
       id: 'install-script',
       filename: 'install.sh',
       title: 'Instalator statku ebon_hawk_28 (Debian 13 Trixie)',
