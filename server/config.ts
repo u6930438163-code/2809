@@ -24,6 +24,8 @@ export interface ServerConfig {
   vesselSshPrivateKey: string;
   vesselMcpUrl: string;
   vesselMcpToken: string;
+  vesselAgentUrl: string;
+  vesselAgentToken: string;
   vesselNovncUrl: string;
   relayEnabled: boolean;
   previewRelayEdgeUrl: string;
@@ -126,6 +128,8 @@ export function loadServerConfig(): ServerConfig {
     ).trim(),
     vesselMcpUrl,
     vesselMcpToken,
+    vesselAgentUrl: (process.env.EBON_HAWK_28_AGENT_URL || '').trim().replace(/\/+$/, ''),
+    vesselAgentToken: (process.env.EBON_HAWK_28_AGENT_TOKEN || '').trim(),
     vesselNovncUrl: (
       process.env.EBON_HAWK_28_NOVNC_URL ||
       process.env.ALEX_1_NOVNC_URL ||
@@ -199,6 +203,11 @@ export function getSecretsInventory(cfg: ServerConfig = loadServerConfig()): Sec
       requiredFor: 'Token uwierzytelniania MCP dla ebon_hawk_28',
     },
     {
+      name: 'EBON_HAWK_28_AGENT_URL / AGENT_TOKEN',
+      configured: Boolean(cfg.vesselAgentUrl && cfg.vesselAgentToken),
+      requiredFor: 'Suwerenny, prywatny runtime subagenta na ebon_hawk_28 (poza repozytorium GitHub)',
+    },
+    {
       name: 'EBON_HAWK_28_NOVNC_URL',
       configured: cfg.vesselNovncUrl.length > 0,
       requiredFor: 'Zdalny pulpit graficzny XFCE / noVNC na ebon_hawk_28',
@@ -239,6 +248,7 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
     cfg.vesselMcpToken,
+    cfg.vesselAgentToken,
     cfg.relayAgentToken,
     cfg.mcpAuthToken,
     cfg.cfEdgeMcpToken,

@@ -127,7 +127,7 @@ export interface GitHubAutoSyncOptions {
 }
 
 const PROTECTED_PATH_REGEX =
-  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.env(?:\..+)?$)/i;
+  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|private(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.env(?:\..+)?$|[^/]*(?:bastilla[_-]?mitek)[^/]*$)/i;
 
 const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm|tar\.gz|log|tmp|swp|swo|bak)$/i;
 
@@ -138,6 +138,7 @@ const IGNORED_WATCH_DIRS = new Set([
   'build',
   'coverage',
   'data',
+  'private',
   '.playwright-cli',
   '.aistudio',
   'workspace_uploads',
@@ -188,6 +189,7 @@ export function containsSecretPatterns(
     cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
     cfg.vesselMcpToken,
+    cfg.vesselAgentToken,
     cfg.relayAgentToken,
     cfg.mcpAuthToken,
     cfg.cfEdgeMcpToken,
@@ -425,18 +427,18 @@ export class BastillaGitHubAutoSync {
     if (!this.hasLocalGitRepo()) {
       freshlyInitialized = true;
       await this.runGit(['init', '-b', branch]);
-      await this.runGit(['config', 'user.name', 'Bastilla Mitek (SYSTEM 2810)']);
-      await this.runGit(['config', 'user.email', 'bastilla-mitek@system2810.local']);
+      await this.runGit(['config', 'user.name', 'SYSTEM 2810 AutoSync']);
+      await this.runGit(['config', 'user.email', 'sync@system2810.local']);
       await this.runGit(['remote', 'add', 'origin', remoteUrl]);
       this.pushLog(`Zainicjalizowano .git na gałęzi ${branch} (${remoteUrl})`);
     } else {
       const existingName = await this.runGit(['config', 'user.name']).catch(() => '');
       if (!existingName) {
-        await this.runGit(['config', 'user.name', 'Bastilla Mitek (SYSTEM 2810)']);
+        await this.runGit(['config', 'user.name', 'SYSTEM 2810 AutoSync']);
       }
       const existingEmail = await this.runGit(['config', 'user.email']).catch(() => '');
       if (!existingEmail) {
-        await this.runGit(['config', 'user.email', 'bastilla-mitek@system2810.local']);
+        await this.runGit(['config', 'user.email', 'sync@system2810.local']);
       }
       const existingRemote = await this.runGit(['remote', 'get-url', 'origin']).catch(() => '');
       if (!existingRemote) {
@@ -623,9 +625,9 @@ export class BastillaGitHubAutoSync {
     const stagedCount = staged.split('\n').filter(Boolean).length;
     await this.runGit([
       '-c',
-      'user.name=Bastilla Mitek (SYSTEM 2810)',
+      'user.name=SYSTEM 2810 AutoSync',
       '-c',
-      'user.email=bastilla-mitek@system2810.local',
+      'user.email=sync@system2810.local',
       'commit',
       '-m',
       `chore(sync): bidirectional SYSTEM 2810 sync (${new Date().toISOString()})`,

@@ -8,6 +8,10 @@ coverage/
 .env*
 !.env.example
 data/
+private/
+*bastillaMitek*
+*bastilla_mitek*
+*bastilla-mitek*
 .playwright-cli/
 .aistudio/
 workspace_uploads/
