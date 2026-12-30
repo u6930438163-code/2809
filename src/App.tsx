@@ -5,6 +5,7 @@ import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../server/migration';
 import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
+import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
@@ -58,6 +59,8 @@ export default function App() {
   const [infra, setInfra] = useState<InfrastructureProfile | null>(null);
   const [audit2809, setAudit2809] = useState<Audit2809Report | null>(null);
   const [resourcePlan, setResourcePlan] = useState<EbonHawk28ResourcePlan | null>(null);
+  const [vesselBridge, setVesselBridge] = useState<VesselBridgeStatus | null>(null);
+  const [testingBridge, setTestingBridge] = useState(false);
   const [acceptanceSuite, setAcceptanceSuite] = useState<AcceptanceSuiteResult | null>(null);
   const [arsReport, setArsReport] = useState<Ars360Report | null>(null);
   const [artifacts, setArtifacts] = useState<ProvisioningArtifact[]>([]);
@@ -142,6 +145,7 @@ export default function App() {
         if (resp.ok) {
           const data = await resp.json();
           if (data.verification) setVerification(data.verification);
+          if (data.vesselBridge) setVesselBridge(data.vesselBridge as VesselBridgeStatus);
           if (data.subagent) setSubagentStatus(data.subagent);
           if (data.infra) setInfra(data.infra);
           if (data.audit2809) setAudit2809(data.audit2809);
@@ -217,6 +221,13 @@ export default function App() {
       })
       .catch(() => {});
 
+    const bridgeTask = apiFetch(`/api/ebon-hawk-28/bridge/status${refreshVerify ? '?refresh=1' : ''}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((br) => {
+        if (br) setVesselBridge(br as VesselBridgeStatus);
+      })
+      .catch(() => {});
+
     const verTask = apiFetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((v) => {
@@ -233,9 +244,52 @@ export default function App() {
       audit2809Task,
       subagentTask,
       resourceTask,
+      bridgeTask,
       verTask,
     ]);
   }, [loadAudit2809]);
+
+  const handleTestVesselBridge = useCallback(async () => {
+    setTestingBridge(true);
+    try {
+      const resp = await apiFetch('/api/ebon-hawk-28/bridge/test', { method: 'POST' });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          bridge?: VesselBridgeStatus;
+          verification?: Priorytet0Verification;
+        };
+        if (data.bridge) setVesselBridge(data.bridge);
+        if (data.verification) setVerification(data.verification);
+      }
+    } catch {
+      // Keep previous bridge snapshot
+    } finally {
+      setTestingBridge(false);
+    }
+  }, []);
+
+  const handleChangeVesselBridgeMode = useCallback(async (mode: VesselBridgeMode) => {
+    setTestingBridge(true);
+    try {
+      const resp = await apiFetch('/api/ebon-hawk-28/bridge/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          bridge?: VesselBridgeStatus;
+          verification?: Priorytet0Verification;
+        };
+        if (data.bridge) setVesselBridge(data.bridge);
+        if (data.verification) setVerification(data.verification);
+      }
+    } catch {
+      // Keep previous bridge snapshot
+    } finally {
+      setTestingBridge(false);
+    }
+  }, []);
 
   const checkAuthStatus = useCallback(async () => {
     setAuthChecking(true);
@@ -614,10 +668,14 @@ export default function App() {
       <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className={vesselConnected ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-              {vesselConnected
-                ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (DEBIAN 13 SSH/MCP)'
-                : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · EBON_HAWK_28: BRAK POŚWIADCZEŃ`}
+            <span className={vesselConnected || vesselBridge?.allOperational ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+              {vesselBridge?.effectiveState === 'HYBRID_DUAL_ACTIVE'
+                ? '● HYBRYDA SSH+MCP (DUAL-ACTIVE) · EBON_HAWK_28 POŁĄCZONY'
+                : vesselBridge?.effectiveState === 'HYBRID_SSH_TUNNEL_MCP'
+                ? '● HYBRYDA SSH→MCP (TUNEL) · EBON_HAWK_28 POŁĄCZONY'
+                : vesselConnected || vesselBridge?.allOperational
+                ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (SSH / MCP AKTYWNY)'
+                : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · MOST EBON_HAWK_28 (${(vesselBridge?.preferredMode || 'hybrid').toUpperCase()}): OCZEKUJE NA SEKRETY`}
             </span>
             <span className="hidden sm:inline text-cyan-300">
               {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
@@ -670,9 +728,14 @@ export default function App() {
             verification={verification}
             resourcePlan={resourcePlan}
             subagentStatus={subagentStatus}
+            vesselBridge={vesselBridge}
+            testingBridge={testingBridge}
             loading={loadingAudit}
+            onTestBridge={() => void handleTestVesselBridge()}
+            onChangeBridgeMode={(mode) => void handleChangeVesselBridgeMode(mode)}
             onRefreshAudit={() => {
               void loadAudit2809();
+              void handleTestVesselBridge();
               apiFetch('/api/ebon-hawk-28/resources')
                 .then((r) => (r.ok ? r.json() : null))
                 .then((plan) => {

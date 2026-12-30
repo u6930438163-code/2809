@@ -1,6 +1,24 @@
-import { AlertTriangle, Cpu, GitBranch, HardDrive, Lock, Monitor, Network, RefreshCw, Server, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Cpu,
+  GitBranch,
+  HardDrive,
+  Link2,
+  Lock,
+  Monitor,
+  Network,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+  Terminal,
+  Zap,
+} from 'lucide-react';
+import { useState } from 'react';
 import type { EbonHawk28ResourcePlan } from '../../server/resourcePlanner';
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
+import type { VesselBridgeMode, VesselBridgeStatus } from '../../server/vesselBridge';
 import type { Audit2809Report, InfrastructureProfile, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -10,7 +28,11 @@ interface Alex1AuditPanelProps {
   verification: Priorytet0Verification | null;
   resourcePlan: EbonHawk28ResourcePlan | null;
   subagentStatus: SubagentStatusSnapshot | null;
+  vesselBridge: VesselBridgeStatus | null;
+  testingBridge: boolean;
   loading: boolean;
+  onTestBridge: () => void;
+  onChangeBridgeMode: (mode: VesselBridgeMode) => void;
   onRefreshAudit: () => void;
   onNavigateTab: (tab: 'mcp' | 'verification' | 'terminal') => void;
 }
@@ -40,15 +62,220 @@ export function Alex1AuditPanel({
   verification,
   resourcePlan,
   subagentStatus,
+  vesselBridge,
+  testingBridge,
   loading,
+  onTestBridge,
+  onChangeBridgeMode,
   onRefreshAudit,
   onNavigateTab,
 }: Alex1AuditPanelProps) {
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const configuredSecrets = (audit?.secrets ?? []).filter((s) => s.configured);
   const missingSecrets = (audit?.secrets ?? []).filter((s) => !s.configured);
+  const hybridSetupCmd = 'sudo bash deploy/setup-ebon-hawk-28-ssh-mcp-hybrid.sh';
+
+  const copyHybridCmd = () => {
+    navigator.clipboard?.writeText(hybridSetupCmd).catch(() => {});
+    setCopiedCmd(true);
+    setTimeout(() => setCopiedCmd(false), 1800);
+  };
 
   return (
     <div className="space-y-6">
+      {/* Live SSH · MCP · Hybrid SSH+MCP Bridge Control Deck */}
+      <section className="border border-cyan-800/70 bg-[#0d1118] p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-800">
+          <div>
+            <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-cyan-400">
+              MOST POŁĄCZEŃ · SSH · MCP JSON-RPC 2.0 · HYBRYDA SSH+MCP
+            </div>
+            <h2 className="font-display text-xl font-bold text-white mt-1">
+              Konfiguracja Połączenia SSH, MCP i Hybrydy z {vesselBridge?.targetHost || 'ebon_hawk_28'}
+            </h2>
+            <p className="text-xs text-slate-400 mt-1 max-w-3xl">
+              Hybryda automatycznie łączy bezpośredni JSON-RPC 2.0 MCP z kanałem SSH (w tym szyfrowany tunel{' '}
+              <span className="font-mono text-cyan-300">SSH→127.0.0.1:{vesselBridge?.hybrid.remoteMcpPort || 3000}/api/mcp</span>{' '}
+              oraz failover). Wszystkie klucze pozostają wyłącznie w AI Studio Secrets po stronie serwera.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span
+              className={`px-2.5 py-1 border font-mono text-[11px] font-semibold ${
+                vesselBridge?.allOperational
+                  ? 'border-emerald-700 bg-emerald-950/40 text-emerald-300'
+                  : vesselBridge?.effectiveState === 'UNREACHABLE'
+                  ? 'border-rose-700 bg-rose-950/40 text-rose-300'
+                  : 'border-amber-700 bg-amber-950/30 text-amber-300'
+              }`}
+            >
+              {vesselBridge?.effectiveState || 'AWAITING_SECRETS'}
+            </span>
+            <button
+              type="button"
+              onClick={onTestBridge}
+              disabled={testingBridge}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${testingBridge ? 'animate-spin' : ''}`} />
+              <span>{testingBridge ? 'Testowanie...' : 'Testuj SSH + MCP + Hybrydę'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Bridge Mode Selector */}
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0a0e16] border border-slate-800 px-4 py-3">
+          <div className="text-xs text-slate-300">
+            <span className="font-mono text-cyan-300 mr-2">AKTYWNY TRYB MOSTU:</span>
+            <span>{vesselBridge?.hybrid.routingPolicy || 'Hybryda SSH + MCP (Dual-Active lub tunel SSH→MCP)'}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label="Tryb połączenia ze statkiem">
+            {(
+              [
+                { id: 'hybrid', label: 'Hybryda SSH+MCP' },
+                { id: 'ssh', label: 'Tylko SSH' },
+                { id: 'mcp', label: 'Tylko MCP' },
+              ] as const
+            ).map((opt) => {
+              const active = (vesselBridge?.preferredMode || 'hybrid') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={testingBridge}
+                  aria-pressed={active}
+                  onClick={() => onChangeBridgeMode(opt.id)}
+                  className={`px-3 py-1.5 text-xs font-mono border cursor-pointer transition-colors disabled:opacity-50 ${
+                    active
+                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                      : 'border-slate-700 bg-[#0d1118] text-slate-400 hover:text-white hover:border-slate-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3 Live Channel Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div
+            className={`border p-4 space-y-2 ${
+              vesselBridge?.ssh.connected
+                ? 'border-emerald-700/70 bg-emerald-950/15'
+                : 'border-slate-800 bg-[#0a0e16]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-mono">
+              <span className="flex items-center gap-1.5 text-cyan-300">
+                <Terminal className="w-3.5 h-3.5" />
+                <span>KANAŁ 1 · SSH DIRECT</span>
+              </span>
+              <span className={vesselBridge?.ssh.connected ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
+                {vesselBridge?.ssh.connected
+                  ? `ONLINE · ${vesselBridge.ssh.latencyMs ?? 0}ms`
+                  : vesselBridge?.ssh.configured
+                  ? 'NIEOSIĄGALNY'
+                  : 'OCZEKUJE'}
+              </span>
+            </div>
+            <div className="text-xs font-mono text-slate-200 truncate">
+              {vesselBridge?.ssh.endpoint || 'ssh://bastilla-agent@ebon_hawk_28:22'}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {vesselBridge?.ssh.detail || 'Oczekuje na poświadczenia SSH w AI Studio Secrets.'}
+            </p>
+          </div>
+
+          <div
+            className={`border p-4 space-y-2 ${
+              vesselBridge?.mcp.connected
+                ? 'border-emerald-700/70 bg-emerald-950/15'
+                : 'border-slate-800 bg-[#0a0e16]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-mono">
+              <span className="flex items-center gap-1.5 text-cyan-300">
+                <Link2 className="w-3.5 h-3.5" />
+                <span>KANAŁ 2 · MCP JSON-RPC 2.0</span>
+              </span>
+              <span className={vesselBridge?.mcp.connected ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
+                {vesselBridge?.mcp.connected
+                  ? `ONLINE (${vesselBridge.mcp.transport === 'ssh_tunnel' ? 'TUNEL SSH' : 'DIRECT'}) · ${vesselBridge.mcp.toolsCount} narz.`
+                  : vesselBridge?.mcp.configured
+                  ? 'NIEOSIĄGALNY'
+                  : 'OCZEKUJE'}
+              </span>
+            </div>
+            <div className="text-xs font-mono text-slate-200 truncate">
+              {vesselBridge?.mcp.endpoint || 'https://<ebon_hawk_28>/api/mcp (lub tunel SSH)'}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {vesselBridge?.mcp.detail || 'Obsługuje bezpośredni endpoint MCP oraz tunelowany JSON-RPC przez SSH.'}
+            </p>
+          </div>
+
+          <div
+            className={`border p-4 space-y-2 ${
+              vesselBridge?.hybrid.active
+                ? 'border-emerald-700/70 bg-emerald-950/15'
+                : 'border-slate-800 bg-[#0a0e16]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-mono">
+              <span className="flex items-center gap-1.5 text-cyan-300">
+                <Zap className="w-3.5 h-3.5" />
+                <span>KANAŁ 3 · HYBRYDA SSH+MCP</span>
+              </span>
+              <span className={vesselBridge?.hybrid.active ? 'text-emerald-400 font-semibold' : 'text-cyan-300'}>
+                {vesselBridge?.hybrid.active ? 'AKTYWNA' : 'GOTOWA'}
+              </span>
+            </div>
+            <div className="text-xs font-mono text-slate-200">
+              {vesselBridge?.effectiveState === 'HYBRID_DUAL_ACTIVE'
+                ? 'Dual-Active (HTTPS MCP + SSH + Failover)'
+                : vesselBridge?.effectiveState === 'HYBRID_SSH_TUNNEL_MCP'
+                ? `Tunel SSH→MCP (127.0.0.1:${vesselBridge.hybrid.remoteMcpPort})`
+                : 'Auto: Dual-Active lub Tunel SSH→MCP'}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {vesselBridge?.hybrid.failoverPolicy ||
+                'Automatyczny failover między bezpośrednim MCP a szyfrowanym tunelem SSH→MCP.'}
+            </p>
+          </div>
+        </div>
+
+        {/* One-Step Activation Strip (auto-hides once bridge is live!) */}
+        {!vesselBridge?.allOperational && (
+          <div className="border border-amber-800/60 bg-amber-950/15 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-1 min-w-0">
+              <div className="font-mono text-[11px] text-amber-300 font-semibold">
+                AKTYWACJA POŁĄCZENIA ZE STATKIEM (PO DODANIU SEKRETÓW OSTRZEŻENIA ZNIKAJĄ AUTOMATYCZNIE)
+              </div>
+              <p className="text-slate-300">
+                1) Uruchom na <span className="font-mono text-cyan-300">ebon_hawk_28</span>:{' '}
+                <code className="px-1.5 py-0.5 bg-[#0a0e16] border border-slate-700 text-cyan-200">
+                  {hybridSetupCmd}
+                </code>{' '}
+                · 2) Wklej wygenerowane zmienne ({(vesselBridge?.missingMinimalSecrets || ['EBON_HAWK_28_HOST', 'EBON_HAWK_28_SSH_USER', 'EBON_HAWK_28_SSH_PRIVATE_KEY']).join(', ')}, opcjonalnie EBON_HAWK_28_MCP_URL + EBON_HAWK_28_MCP_TOKEN) w{' '}
+                <span className="text-white font-medium">AI Studio → Settings → Secrets</span> i kliknij{' '}
+                <span className="text-cyan-300">Testuj SSH + MCP + Hybrydę</span>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={copyHybridCmd}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border border-cyan-700 bg-cyan-950/40 text-cyan-200 hover:border-cyan-400 cursor-pointer shrink-0"
+            >
+              {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedCmd ? 'Skopiowano komendę' : 'Kopiuj komendę'}</span>
+            </button>
+          </div>
+        )}
+      </section>
+
       {/* Top Hero Strip: Real Host vs Legacy Alex_1 Simulation Verdict */}
       <section className="border border-slate-800 bg-[#0d1118] p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-800">
