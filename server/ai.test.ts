@@ -28,6 +28,7 @@ test('shouldAttachSystemTools distinguishes casual conversation from engineering
   assert.equal(shouldAttachSystemTools('Wywołaj host_inspect oraz ars360_diagnose.'), true);
   assert.equal(shouldAttachSystemTools('Jaki jest status połączenia SSH z ebon_hawk_28?'), true);
   assert.equal(shouldAttachSystemTools('Sprawdź serwer vLLM i wdróż go przez ebon_hawk_28_deploy_vllm.'), true);
+  assert.equal(shouldAttachSystemTools('Stwórz statek bastilla_1 przenies tam ten projekt jako vm.'), true);
 });
 
 test('buildGeminiStepListInput formats multi-turn step_list and removes broken stubs and trailing duplicates', () => {

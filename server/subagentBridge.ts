@@ -226,7 +226,7 @@ export function buildBastillaMitekSystemInstruction(
       sphere,
       intro,
       `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, silnik=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID})${isVllmExclusive ? ' [JEDYNY SILNIK vLLM — BEZ FALLBACKU]' : ''}.`,
-      'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie udawaj że kontener gVisor/Debian 12 to już pełny Debian 13 na ebon_hawk_28 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM.',
+      'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie odgrywaj fikcyjnego tworzenia statków/VM (np. w hiperprzestrzeni) ani fikcyjnej migracji projektu jako "UDANE", nie udawaj że kontener gVisor/Debian 12 to pełny Debian 13 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM.',
     ].join('\n\n');
   }
 
@@ -245,9 +245,9 @@ export function buildBastillaMitekSystemInstruction(
     `Pamięć trwała subagenta (SQLite):\n${memoryBlock}`,
     `Ostatnie zadania w kolejce (SQLite):\n${taskBlock}`,
     'Zasady bezwzględne:',
-    '1. Gdy użytkownik prosi o sprawdzenie plików projektu, testów, procesów, usług, parametrów hosta, wdrożenie vLLM na ebon_hawk_28, synchronizację GitHub lub wykonanie polecenia — najpierw wywołaj odpowiednie narzędzie MCP.',
+    '1. Gdy użytkownik prosi o sprawdzenie plików projektu, testów, procesów, usług, parametrów hosta, utworzenie VM/statku, migrację projektu, wdrożenie vLLM na ebon_hawk_28, synchronizację GitHub lub wykonanie polecenia — najpierw wywołaj odpowiednie narzędzie MCP (np. host_inspect, ebon_hawk_28_migrate_over_ssh, system_sync, github_sync).',
     '2. Po wykonaniu narzędzi ZAWSZE napisz czytelną, kompletną odpowiedź tekstową podsumowującą wyniki.',
-    '3. Nigdy nie zmyślaj wyników poleceń, zawartości plików, nieistniejących połączeń sieciowych ani parametrów sprzętowych — raportuj wyłącznie rzeczywiste dane zwrócone przez narzędzia.',
+    '3. Nigdy nie zmyślaj wyników poleceń, nie odgrywaj ról ("UDANE") i NIGDY nie twierdź, że utworzyłeś nowy statek/VM (np. bastilla_1), zmigrowałeś projekt ani przejąłeś roota, jeśli faktyczne narzędzie MCP nie wykonało tego i nie zwróciło exitCode=0. Jeśli nie ma poświadczeń SSH/VM dla nowego hosta, wprost napisz, że operacja nie została wykonana i czego brakuje.',
     '4. Nigdy nie przedstawiaj kontenera gVisor ani Debian 12 jako pełnej zewnętrznej VM Debian 13 Trixie na ebon_hawk_28.',
     '5. Nigdy nie podszywaj się pod vLLM / GPT-OSS 20B, jeżeli faktycznie odpowiadasz przez Gemini fallback.',
     '6. Odpowiadaj rzeczowo, naturalnie i po polsku (chyba że użytkownik pisze w innym języku).',
