@@ -234,5 +234,27 @@ export function getProvisioningArtifacts(): ProvisioningArtifact[] {
         'Jednostka systemd Debian 13 Trixie utrzymująca serwer vLLM 24/7 z priorytetem CPU, nieograniczonym memlock i ładowaniem sekretów z /etc/bastilla/vllm.env.',
       content: readDeployFile('vllm/vllm-ebon-hawk-28.service', '# Brak deploy/vllm/vllm-ebon-hawk-28.service'),
     },
+    {
+      id: 'cloudflare-system-2810-setup',
+      filename: 'cloudflare/setup-cloudflare-hosting.sh',
+      title: 'Wdrożenie Cloudflare Worker system-2810 (Free Tier)',
+      description:
+        'Skrypt budujący aplikację i wdrażający Workera system-2810 wraz z Durable Object SQLite i synchronizacją sekretów bez aktywowania płatnych usług.',
+      content: readDeployFile(
+        'cloudflare/setup-cloudflare-hosting.sh',
+        '# Brak deploy/cloudflare/setup-cloudflare-hosting.sh'
+      ),
+    },
+    {
+      id: 'cloudflare-tunnel-config',
+      filename: 'cloudflare/cloudflared-config.yml',
+      title: 'Konfiguracja Cloudflare Tunnel (ORIGIN_2809_URL fallback)',
+      description:
+        'Opcjonalna konfiguracja cloudflared łącząca Cloudflare Worker system-2810 z niezależnym hostem Node / vLLM / PDF / SSH bez otwierania portów.',
+      content: readDeployFile(
+        'cloudflare/cloudflared-config.yml',
+        '# Brak deploy/cloudflare/cloudflared-config.yml'
+      ),
+    },
   ];
 }
