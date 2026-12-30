@@ -394,7 +394,7 @@ test('watchdog activates on start, tracks lastHeartbeatAt and reconnectAttempts,
   env.RELAY_AGENT_TOKEN = crypto.randomBytes(32).toString('hex');
   t.mock.timers.tick(30_000);
   t.mock.timers.tick(0);
-  for (let i = 0; i < 6; i++) await Promise.resolve();
+  for (let i = 0; i < 6; i++) await new Promise<void>((r) => setImmediate(r));
 
   const recoveredStatus = relay.getStatus();
   assert.ok(recoveredStatus.lastWatchdogAt);

@@ -406,10 +406,7 @@ export function secureOperator(
     // 4. All /api/* and /mcp endpoints strictly require an authenticated operator session (unless machine-to-machine Bearer passed above)
     if (req.path.toLowerCase().startsWith('/api/') || req.path === '/mcp') {
       const auth = resolveAuthenticatedToken(req);
-      if (
-        (req.headers.origin || !['HEAD', 'GET'].includes(req.method)) &&
-        !isAllowedMutationOrigin(req, auth.transport === 'bearer')
-      ) {
+      if (req.headers.origin && !isSameOrigin(req) && auth.transport !== 'bearer') {
         return res.sendStatus(403);
       }
       if (!auth.transport) {
@@ -421,6 +418,12 @@ export function secureOperator(
           code: 'UNAUTHORIZED',
           error: 'Wymagane uwierzytelnienie operatora SYSTEM 2810.',
         });
+      }
+      if (
+        (req.headers.origin || !['HEAD', 'GET'].includes(req.method)) &&
+        !isAllowedMutationOrigin(req, auth.transport === 'bearer')
+      ) {
+        return res.sendStatus(403);
       }
       if (limited(req, 'api', 360)) return res.sendStatus(429);
       if (req.method !== 'GET' && limited(req, 'write', 90)) return res.sendStatus(429);
