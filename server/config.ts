@@ -10,7 +10,13 @@ export interface ServerConfig {
   vllmExclusiveMode: VllmExclusiveMode;
   cloudflareAccountId: string;
   cloudflareApiToken: string;
+  cloudflareWorkerName: string;
   cloudflareWorkerUrl: string;
+  system2810WorkerUrl: string;
+  cloudflareMcpUrl: string;
+  legacyWorkerUrl: string;
+  origin2809Url: string;
+  origin2809Token: string;
   vpnEndpoint: string;
   githubToken: string;
   githubRepo: string;
@@ -100,7 +106,28 @@ export function loadServerConfig(): ServerConfig {
     vllmExclusiveMode,
     cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || '').trim(),
+    cloudflareWorkerName: (process.env.CLOUDFLARE_WORKER_NAME || 'system-2810').trim(),
     cloudflareWorkerUrl: (process.env.CLOUDFLARE_WORKER_URL || '').trim().replace(/\/+$/, ''),
+    system2810WorkerUrl: (
+      process.env.SYSTEM_2810_WORKER_URL ||
+      process.env.CLOUDFLARE_WORKER_URL ||
+      'https://system-2810.bastilla-u6930438163.workers.dev'
+    )
+      .trim()
+      .replace(/\/+$/, ''),
+    cloudflareMcpUrl: (
+      process.env.SYSTEM_2810_MCP_URL ||
+      `${(
+        process.env.SYSTEM_2810_WORKER_URL ||
+        process.env.CLOUDFLARE_WORKER_URL ||
+        'https://system-2810.bastilla-u6930438163.workers.dev'
+      )
+        .trim()
+        .replace(/\/+$/, '')}/mcp`
+    ).trim(),
+    legacyWorkerUrl: 'https://ship-2809-edge.bastilla-u6930438163.workers.dev',
+    origin2809Url: (process.env.ORIGIN_2809_URL || '').trim().replace(/\/+$/, ''),
+    origin2809Token: (process.env.ORIGIN_2809_TOKEN || '').trim(),
     vpnEndpoint: (
       process.env.SHIP_2809_VPN_ENDPOINT ||
       process.env.SHIP_2809_WG_ENDPOINT ||
@@ -186,7 +213,7 @@ export function getSecretsInventory(cfg: ServerConfig = loadServerConfig()): Sec
     {
       name: 'CLOUDFLARE_ACCOUNT_ID + API_TOKEN',
       configured: Boolean(cfg.cloudflareAccountId && cfg.cloudflareApiToken),
-      requiredFor: 'Cloudflare Workers AI (@cf/openai/gpt-oss-20b) z projektu 2809',
+      requiredFor: 'Automatyczne wdrażanie Cloudflare Worker system-2810 oraz Workers AI (Free Tier)',
     },
     {
       name: 'EBON_HAWK_28_HOST',
@@ -256,6 +283,8 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.geminiApiKey,
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
+    cfg.origin2809Token,
+    process.env.CF_ORIGIN_ACCESS_CLIENT_SECRET?.trim() || '',
     cfg.githubToken,
     cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,

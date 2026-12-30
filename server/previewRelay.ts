@@ -1,20 +1,34 @@
 import { sanitizeOutput } from './config';
 
 export const PREVIEW_EDGE = 'https://ship-2809-edge.bastilla-u6930438163.workers.dev';
+export const SYSTEM_2810_EDGE = 'https://system-2810.bastilla-u6930438163.workers.dev';
 
 const PRIVATE_OR_LOOPBACK_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|169\.254\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?fe80:.*\]?)$/i;
 
-export function resolvePreviewEdgeUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = (env.PREVIEW_RELAY_EDGE_URL || PREVIEW_EDGE).trim().replace(/\/+$/, '');
+function sanitizeEdgeCandidate(raw: string, fallback: string): string {
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:') return PREVIEW_EDGE;
-    if (PRIVATE_OR_LOOPBACK_HOST.test(parsed.hostname)) return PREVIEW_EDGE;
+    if (parsed.protocol !== 'https:') return fallback;
+    if (PRIVATE_OR_LOOPBACK_HOST.test(parsed.hostname)) return fallback;
     return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
   } catch {
-    return PREVIEW_EDGE;
+    return fallback;
   }
+}
+
+export function resolveSystem2810WorkerUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = (env.SYSTEM_2810_WORKER_URL || env.CLOUDFLARE_WORKER_URL || SYSTEM_2810_EDGE)
+    .trim()
+    .replace(/\/+$/, '');
+  return sanitizeEdgeCandidate(raw, SYSTEM_2810_EDGE);
+}
+
+export function resolvePreviewEdgeUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = (env.PREVIEW_RELAY_EDGE_URL || env.CLOUDFLARE_WORKER_URL || PREVIEW_EDGE)
+    .trim()
+    .replace(/\/+$/, '');
+  return sanitizeEdgeCandidate(raw, PREVIEW_EDGE);
 }
 
 export interface PreviewRelayCredentials {
