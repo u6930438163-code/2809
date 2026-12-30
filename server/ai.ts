@@ -119,12 +119,12 @@ function buildVllmAuthHeaders(apiKey: string): Record<string, string> {
   return headers;
 }
 
-function createGeminiClient(apiKey: string) {
+function createGeminiClient(apiKey: string, timeout = 20000) {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: { 'User-Agent': 'aistudio-build' },
-      timeout: 20000,
+      timeout,
     },
   });
 }
@@ -433,24 +433,25 @@ export async function getVllmEngineStatus(forceProbe = false): Promise<VllmEngin
     (cfg.vllmExclusiveMode === 'strict' && configured) ||
     (cfg.vllmExclusiveMode === 'auto' && lockMatchesCurrent);
 
+  const healthy = lockMatchesCurrent && !lastVllmProbeError;
   return {
     configured,
     mode: cfg.vllmExclusiveMode,
-    verifiedWorking: lockMatchesCurrent,
+    verifiedWorking: healthy,
     exclusiveEngineActive,
     fallbackDisabled: exclusiveEngineActive || cfg.vllmExclusiveMode === 'strict',
     baseUrl: endpoints ? `${endpoints.normalizedBaseUrl}` : null,
     configuredModel: cfg.gptOssModel,
-    activeModelId: lockMatchesCurrent ? verifiedVllmLock!.modelId : null,
+    activeModelId: healthy ? verifiedVllmLock!.modelId : null,
     availableModels: lockMatchesCurrent ? verifiedVllmLock!.availableModels : [],
     latencyMs: lockMatchesCurrent ? verifiedVllmLock!.latencyMs : null,
-    lastError: lockMatchesCurrent
+    lastError: healthy
       ? null
       : lastVllmProbeError ||
         (configured
           ? null
           : 'Brak VLLM_BASE_URL (oraz VLLM_API_KEY dla zdalnego hosta) w panelu Google AI Studio Secrets.'),
-    checkedAt: lockMatchesCurrent ? verifiedVllmLock!.verifiedAt : lastVllmProbeAt,
+    checkedAt: healthy ? verifiedVllmLock!.verifiedAt : lastVllmProbeAt,
     ebonHawk28SshConfigured: isSshConfigured(),
   };
 }
@@ -711,7 +712,7 @@ export async function runPriorytet0Verification(
         isVllmEndpointConfigured(cfg) || (cfg.cloudflareAccountId && cfg.cloudflareApiToken)
       ),
       primaryAgentError: gptProbe.error,
-      fallbackActive: true,
+      fallbackActive: gemProbe.ok,
       environmentClass: infra.environmentClass,
       sshConnected,
       mcpConnected,
@@ -765,6 +766,14 @@ export async function runAgentChatTurn(params: {
     );
   }
 
+  const localSummary = (executionDetails: ExecutionDetail[], started: number) => ({
+    content: sanitizeOutput(buildFallbackToolSummary(executionDetails), cfg),
+    provider: 'Bastilla Mitek (lokalne podsumowanie)', modelId: 'bez modelu',
+    requestedAgent: 'Bastilla Mitek', fallbackUsed: false, fallbackReason: null,
+    needsContinuation: false, exclusiveEngine: enforceExclusiveVllm,
+    latencyMs: Date.now() - started, executionDetails,
+  });
+  let fallbackCause = '';
   // Primary & Exclusive Engine: vLLM OpenAI-compatible server on ebon_hawk_28
   if (vllmConfigured && vllmEndpoints && (params.preferPrimary !== false || enforceExclusiveVllm)) {
     const started = Date.now();
@@ -796,6 +805,7 @@ export async function runAgentChatTurn(params: {
 
       try {
         let openAiText = '';
+        let needsContinuation = false;
         let modelUsed = activeModelName;
         let roundFailed = false;
 
@@ -813,7 +823,7 @@ export async function runAgentChatTurn(params: {
             method: 'POST',
             headers,
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.timeout(120000),
           });
 
           if (!resp.ok) {
@@ -875,6 +885,7 @@ export async function runAgentChatTurn(params: {
 
           if (msg.content && msg.content.trim()) {
             openAiText = msg.content.trim();
+            needsContinuation = hitOutputLimit(data.choices?.[0]);
           }
           break;
         }
@@ -894,16 +905,17 @@ export async function runAgentChatTurn(params: {
                 },
               ],
             }),
-            signal: AbortSignal.timeout(25000),
+            signal: AbortSignal.timeout(120000),
           });
           if (synthResp.ok) {
             const synthData = (await synthResp.json()) as {
               choices?: Array<{ message?: { content?: string | null } }>;
             };
+            needsContinuation = hitOutputLimit(synthData.choices?.[0]);
             openAiText = synthData.choices?.[0]?.message?.content?.trim() || '';
           }
           if (!openAiText) {
-            openAiText = buildFallbackToolSummary(executionDetails);
+            return localSummary(executionDetails, started);
           }
         }
 
@@ -936,6 +948,7 @@ export async function runAgentChatTurn(params: {
           });
           return {
             content: sanitizeOutput(openAiText, cfg),
+            needsContinuation,
             provider: providerLabel,
             modelId: modelUsed,
             requestedAgent: isExclusive
@@ -956,6 +969,7 @@ export async function runAgentChatTurn(params: {
       }
     }
 
+    fallbackCause = 'vLLM nie ukończył tej odpowiedzi.';
     lastVllmProbeError = lastVllmError;
     if (enforceExclusiveVllm) {
       throw new Error(
@@ -989,7 +1003,7 @@ export async function runAgentChatTurn(params: {
               { role: 'user', content: params.message },
             ],
           }),
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(120000),
         }
       );
       if (resp.ok) {
@@ -997,7 +1011,7 @@ export async function runAgentChatTurn(params: {
           result?: { response?: string };
           choices?: Array<{ message?: { content?: string } }>;
         };
-        const content = data.result?.response || data.choices?.[0]?.message?.content;
+        const content = cloudText(data);
         if (content && content.trim()) {
           recordSubagentTurnTelemetry({
             provider: 'Cloudflare Workers AI',
@@ -1006,6 +1020,7 @@ export async function runAgentChatTurn(params: {
           });
           return {
             content: sanitizeOutput(content.trim(), cfg),
+            needsContinuation: hitOutputLimit(data),
             provider: 'Cloudflare Workers AI',
             modelId: '@cf/openai/gpt-oss-20b',
             requestedAgent: 'Bastilla Mitek (PROJECT_LEAD · GPT-OSS 20B)',
@@ -1020,6 +1035,7 @@ export async function runAgentChatTurn(params: {
     } catch {
       // Fall through cleanly to Gemini fallback
     }
+    fallbackCause = 'Cloudflare nie ukończył tej odpowiedzi.';
   }
 
   // Gemini fallback via @google/genai Interactions API (multi-turn step_list + adaptive tools)
@@ -1027,7 +1043,7 @@ export async function runAgentChatTurn(params: {
     throw new Error('Brak klucza GEMINI_API_KEY po stronie serwera.');
   }
 
-  const ai = createGeminiClient(cfg.geminiApiKey);
+  const ai = createGeminiClient(cfg.geminiApiKey, 120000);
   const started = Date.now();
   const modelId =
     verification.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none' && verification.fallbackActive
@@ -1089,6 +1105,8 @@ export async function runAgentChatTurn(params: {
     }
   }
 
+  let needsContinuation = hitOutputLimit(interaction);
+  let responseModel = interaction.model || modelId;
   let finalText = extractInteractionText(interaction);
 
   // Guarantee non-empty synthesis if tool rounds ended without a final text block
@@ -1113,6 +1131,8 @@ export async function runAgentChatTurn(params: {
         store: false,
       });
       finalText = extractInteractionText(synthesis);
+      responseModel = synthesis.model || modelId;
+      needsContinuation = hitOutputLimit(synthesis);
     } catch {
       finalText = '';
     }
@@ -1127,30 +1147,32 @@ export async function runAgentChatTurn(params: {
         store: false,
       });
       finalText = extractInteractionText(directRetry);
+      responseModel = directRetry.model || modelId;
+      needsContinuation = hitOutputLimit(directRetry);
     } catch {
       finalText = '';
     }
   }
 
   if (!finalText) {
-    finalText = buildFallbackToolSummary(executionDetails);
+    return localSummary(executionDetails, started);
   }
 
   recordSubagentTurnTelemetry({
     provider: 'Google Gemini API (Fallback)',
-    modelId,
+    modelId: responseModel,
     toolsUsed: executionDetails,
   });
 
   return {
     content: sanitizeOutput(finalText, cfg),
+    needsContinuation,
     provider: 'Google Gemini API (Fallback)',
-    modelId,
+    modelId: responseModel,
     requestedAgent: 'Bastilla Mitek (PROJECT_LEAD · Gemini Fallback)',
     fallbackUsed: true,
-    fallbackReason:
-      verification.primaryAgentError ||
-      'Serwer vLLM na ebon_hawk_28 nie jest jeszcze podłączony (VLLM_BASE_URL / VLLM_API_KEY); Bastilla Mitek działa na zweryfikowanym fallbacku Gemini.',
+    fallbackReason: fallbackCause || (params.preferPrimary===false ? 'Wybrano silnik zapasowy.' :
+      verification.primaryAgentError || 'Podstawowy silnik nie był dostępny dla tej wiadomości.'),
     exclusiveEngine: false,
     latencyMs: Date.now() - started,
     executionDetails,
@@ -1161,4 +1183,61 @@ export function recentModelObservation() {
   const v=cachedVerification;
   if (!v || !Number.isFinite(Date.parse(v.checkedAt)) || Date.now()-Date.parse(v.checkedAt)>300_000) return 'STALE';
   return v.AGENT_CONNECTION_STATUS;
+}
+
+type Finish = {finish_reason?:string; finishReason?:string; status?:string; incomplete_details?:{reason?:string}};
+export function hitOutputLimit(raw:unknown):boolean {
+  const x = raw as Finish & {result?:Finish & {choices?:Finish[]}; choices?:Finish[]};
+  const item = x?.result?.choices?.[0] ?? x?.choices?.[0] ?? x?.result ?? x;
+  const reason = item?.finish_reason ?? item?.finishReason ?? item?.incomplete_details?.reason ?? item?.status;
+  return typeof reason==='string' && ['length','max_tokens','max_output_tokens','requires_continuation'].includes(reason.toLowerCase());
+}
+function cloudText(raw:unknown) {
+  type Choice = {message?:{content?:string}};
+  const x=raw as {result?:{response?:string;choices?:Choice[]};choices?:Choice[]};
+  return x.result?.response || x.result?.choices?.[0]?.message?.content || x.choices?.[0]?.message?.content;
+}
+
+export function novelPart(previous:string, text:string) {
+  if (!text.trim() || previous.includes(text.trim())) return '';
+  // Only strip a substantial exact overlap. Short repeated tokens are common in code.
+  for(let n=Math.min(2048,previous.length,text.length);n>=32;n--) {
+    if (previous.endsWith(text.slice(0,n))) return text.slice(n);
+  }
+  return text;
+}
+
+// Continue text on the original engine only. No tool dispatch or replay of side effects.
+export async function continueText(turn:{provider:string;model:string;question:string;answer:string},signal:AbortSignal) {
+  const cfg=loadServerConfig();
+  const instruction='Dokończ poprzednią odpowiedź w jej języku i stylu, dokładnie od miejsca przerwania. Zwróć tylko dalszy tekst. Nie powtarzaj treści ani operacji. Zachowaj formatowanie i numerację.';
+  const history:ChatHistoryTurn[]=[
+    {role:'user',content:turn.question.slice(0,6000)},
+    {role:'assistant',content:turn.answer.slice(-14000)}
+  ];
+  const endpoint=resolveVllmEndpoints(cfg.gptOssBaseUrl);
+  const local=turn.provider.startsWith('vLLM (');
+  const exclusive=cfg.vllmExclusiveMode==='strict'||(cfg.vllmExclusiveMode==='auto'&&verifiedVllmLock?.endpoint===endpoint?.normalizedBaseUrl&&!!endpoint);
+  if (!local && exclusive) throw Error('Aktywna wyłączność vLLM');
+  let raw:unknown, text:string;
+  if (turn.provider==='Google Gemini API (Fallback)' && cfg.geminiApiKey) {
+    const response=await createGeminiClient(cfg.geminiApiKey,120000).interactions.create({
+      model:turn.model,input:buildGeminiStepListInput(history,instruction),store:false
+    },{signal});
+    raw=response;
+    text=extractInteractionText(response);
+  } else {
+    const cloud=turn.provider==='Cloudflare Workers AI' && cfg.cloudflareAccountId && cfg.cloudflareApiToken;
+    const sameHost=endpoint && [`vLLM (${endpoint.hostLabel})`,`vLLM (${endpoint.hostLabel} · Exclusive)`].includes(turn.provider);
+    if (!cloud && !(local && sameHost && isVllmEndpointConfigured(cfg))) throw Error('Silnik niedostępny');
+    const url=cloud?'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(cfg.cloudflareAccountId)+'/ai/run/@cf/openai/gpt-oss-20b':endpoint!.chatCompletionsUrl;
+    const resp=await fetch(url,{method:'POST',headers:buildVllmAuthHeaders(cloud?cfg.cloudflareApiToken:cfg.gptOssApiKey),
+      body:JSON.stringify({model:cloud?undefined:turn.model,messages:[...history,{role:'user',content:instruction}]}),
+      signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),redirect:'error'});
+    if (!resp.ok) throw Error('Silnik nie zwrócił kontynuacji');
+    raw=await resp.json();
+    text=cloudText(raw)||'';
+  }
+  const delta=novelPart(turn.answer,sanitizeOutput(text,cfg));
+  return {delta,needsContinuation:!!delta.trim() && hitOutputLimit(raw)};
 }

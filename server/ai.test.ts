@@ -6,6 +6,7 @@ import {
   buildGeminiStepListInput,
   extractInteractionText,
   getVllmEngineStatus,
+  hitOutputLimit, novelPart, continueText,
   probeVllmServer,
   resetVllmExclusiveLockForTests,
   resolveVllmEndpoints,
@@ -172,6 +173,15 @@ test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + too
         return;
       }
 
+      if (lastMsg?.content === 'test limitu' || lastMsg?.content?.startsWith('Dokończ poprzednią')) {
+        const first=lastMsg.content==='test limitu';
+        res.writeHead(200,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({model:'openai/gpt-oss-20b',choices:[{
+          finish_reason:first?'length':'stop', message:{content:body.tools?'unexpected tools':first?'Rozdział pierwszy.':' Rozdział drugi.'}
+        }]}));
+        return;
+      }
+
       if (lastMsg?.role === 'tool') {
         sawToolRoundTrip = true;
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -284,9 +294,19 @@ test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + too
     assert.equal(techReply.executionDetails[0].tool, 'host_inspect');
     assert.ok(requestsReceived >= 4);
 
+    const long=await runAgentChatTurn({message:'test limitu',history:[]});
+    assert.equal(long.needsContinuation,true);
+    assert.equal(long.content,'Rozdział pierwszy.');
+    const continuation=await continueText({provider:long.provider,model:long.modelId,question:'test limitu',answer:long.content},new AbortController().signal);
+    assert.deepEqual(continuation,{delta:' Rozdział drugi.',needsContinuation:false});
+
     // 4. Shut down vLLM server -> verified auto lock MUST fail closed (zero fallback to Gemini!)
     await new Promise<void>((resolve) => mockVllm.close(() => resolve()));
 
+    const unavailable=await getVllmEngineStatus(true);
+    assert.equal(unavailable.verifiedWorking,false);
+    assert.equal(unavailable.activeModelId,null);
+    assert.equal(unavailable.fallbackDisabled,true);
     await assert.rejects(
       () =>
         runAgentChatTurn({
@@ -303,4 +323,13 @@ test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + too
       else process.env[k] = v;
     }
   }
+});
+
+test('only length stops request continuation and repeated text makes no progress',()=>{
+  assert.equal(hitOutputLimit({result:{choices:[{finish_reason:'length'}]}}),true);
+  assert.equal(hitOutputLimit({status:'incomplete',incomplete_details:{reason:'max_output_tokens'}}),true);
+  for(const reason of ['stop','content_filter','safety','tool_calls','budget_exceeded'])
+    assert.equal(hitOutputLimit({finish_reason:reason}),false);
+  assert.equal(novelPart('abcdefgh','abcdefgh'),'');
+  assert.equal(novelPart('x'.repeat(100),'x'.repeat(80)+'END'),'END');
 });

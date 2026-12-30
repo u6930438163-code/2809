@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { continueText } from './server/ai';
+import { appendReply, linkChatTurn, readChatTurn } from './server/store';
 import { statfsSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { recentModelObservation } from './server/ai';
@@ -326,6 +328,7 @@ async function bootstrap() {
         timestamp: new Date().toISOString(),
       };
       saveChatMessage(aiMsg);
+      linkChatTurn(aiMsg.id, userId);
       upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
       bastillaGitHubAutoSync.notifyWorkspaceChange('ai-chat');
 
@@ -337,6 +340,29 @@ async function bootstrap() {
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'AI request failed' });
     }
+  });
+
+  const continuing = new Set<string>();
+  app.post('/api/chat/continue', async (req,res) => {
+    const {id,length}=req.body||{};
+    if(typeof id!=='string'||!Number.isSafeInteger(length)) { res.sendStatus(400);return; }
+    const turn=readChatTurn(id);
+    if(!turn) { res.status(404).json({error:'Nie znaleziono tury czatu.'});return; }
+    if(continuing.has(id)||turn.answer.length!==length) { res.sendStatus(409);return; }
+    const controller=new AbortController();
+    res.once('close',()=>controller.abort());
+    continuing.add(id);
+    const start=Date.now();
+    try {
+      const result=await continueText(turn,controller.signal);
+      if(controller.signal.aborted) return;
+      if (!result.delta.trim()) { res.json({delta:'',needsContinuation:false});return; }
+      const elapsed=Date.now()-start;
+      if (!appendReply(id,turn.answer,result.delta,elapsed)) { res.sendStatus(409);return; }
+      res.json({...result,elapsed});
+    } catch {
+      if(!controller.signal.aborted) res.status(502).json({error:'Kontynuacja niedostępna. Zachowano dotychczasową odpowiedź.'});
+    } finally { continuing.delete(id); }
   });
 
   app.delete('/api/chat', (_req, res) => {

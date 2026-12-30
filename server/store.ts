@@ -400,3 +400,19 @@ export function sphereHistory() {
   const events=db.prepare('SELECT seq,payload FROM sphere_events ORDER BY seq DESC LIMIT 12').all();
   return events.map(r=>({seq:Number(r.seq),...JSON.parse(String(r.payload))}));
 }
+
+// Link a generated reply to its prompt. No client-supplied provider or chat history on resume.
+db.exec('CREATE TABLE IF NOT EXISTS chat_turns (answer_id TEXT PRIMARY KEY, question_id TEXT NOT NULL)');
+export function linkChatTurn(answerId:string, questionId:string) {
+  db.prepare('INSERT OR REPLACE INTO chat_turns VALUES (?,?)').run(answerId,questionId);
+}
+export function readChatTurn(id:string) {
+  return db.prepare(`SELECT a.content AS answer, q.content AS question, a.provider, a.model_id AS model
+    FROM chat_turns t JOIN chat_messages a ON a.id=t.answer_id JOIN chat_messages q ON q.id=t.question_id
+    WHERE a.role='assistant' AND q.role='user' AND t.answer_id=?`).get(id) as
+    {answer:string;question:string;provider:string;model:string}|undefined;
+}
+export function appendReply(id:string, previous:string, delta:string, elapsed:number) {
+  return db.prepare(`UPDATE chat_messages SET content=content || ?, latency_ms=COALESCE(latency_ms,0)+?
+    WHERE id=? AND role='assistant' AND content=?`).run(delta,elapsed,id,previous).changes===1;
+}

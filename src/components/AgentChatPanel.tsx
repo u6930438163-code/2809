@@ -11,6 +11,10 @@ interface AgentChatPanelProps {
   verification: Priorytet0Verification | null;
   subagentStatus?: SubagentStatusSnapshot | null;
   sending: boolean;
+  expanding: boolean;
+  note:string;
+  onContinue:(msg:ChatMessage)=>void;
+  onStop:()=>void;
   onSendMessage: (text: string) => void;
   onClearHistory: () => void;
 }
@@ -77,10 +81,24 @@ export function AgentChatPanel({
   messages,
   verification,
   subagentStatus,
-  sending,
+  sending, expanding, note, onContinue, onStop,
   onSendMessage,
   onClearHistory,
 }: AgentChatPanelProps) {
+  const lastReply=[...messages].reverse().find(m=>m.role==='assistant' && m.provider && m.provider!=='System Error');
+  const [probe,setProbe]=useState('');
+  const [checking,setChecking]=useState(false);
+  async function checkEngine(){
+    setChecking(true);
+    try {
+      const r=await apiFetch('/api/vllm/status?refresh=1');
+      if(!r.ok) throw Error();
+      const x=await r.json();
+      const time=new Date().toLocaleTimeString('pl-PL');
+      setProbe(time+' · '+(x.verifiedWorking?'vLLM odpowiedział · '+x.activeModelId+' · '+x.latencyMs+' ms':x.configured?'Brak odpowiedzi vLLM':'Brak konfiguracji vLLM'));
+    } catch {setProbe('Nie udało się odczytać statusu vLLM.');}
+    finally {setChecking(false);}
+  }
   const [draft, setDraft] = useState('');
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [showSphere,setShowSphere]=useState(false);
@@ -135,12 +153,11 @@ export function AgentChatPanel({
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-0.5 font-mono">
-            Silnik wykonawczy:{' '}
-            <span className="text-cyan-300">
-              {subagentStatus?.actualModelId || verification?.ACTUAL_MODEL_ID || 'oczekiwanie'}
-            </span>{' '}
-            · Dostawca: {subagentStatus?.actualProvider || verification?.ACTUAL_PROVIDER || '...'} ·{' '}
-            Narzędzia: {subagentStatus?.toolsCount ?? 13} MCP/SQLite
+            {lastReply ? 'Ostatnia odpowiedź' : 'Ostatni test'} · <span className="text-cyan-300">
+              {lastReply ? lastReply.modelId : subagentStatus?.actualModelId || verification?.ACTUAL_MODEL_ID || 'oczekiwanie'}
+            </span> · {lastReply ? lastReply.provider : subagentStatus?.actualProvider || verification?.ACTUAL_PROVIDER || '…'}
+            {' · '}<button type="button" className="text-sky-300 underline" disabled={checking} onClick={checkEngine}>{checking?'Sprawdzam…':'Sprawdź vLLM'}</button>
+            {probe && <span className="block text-sky-200" role="status">{probe}</span>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -158,7 +175,7 @@ export function AgentChatPanel({
           <button type="button" aria-expanded={showSphere} onClick={()=>setShowSphere(v=>!v)} className="text-xs font-mono text-cyan-200 border border-cyan-800 px-2 py-1 rounded">
             Sfera 0D · {background ? (background.paused ? 'pauza' : background.running ? 'aktywna' : 'wyłączona') : 'bez danych'}
           </button>
-          {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
+          {!lastReply && verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
           <button
             type="button"
             onClick={onClearHistory}
@@ -263,11 +280,14 @@ export function AgentChatPanel({
                   <span className="tabular-nums">
                     {new Date(msg.timestamp).toLocaleTimeString('pl-PL')}
                     {msg.latencyMs ? ` · ${msg.latencyMs} ms` : ''}
-                    {msg.fallbackUsed ? ' · Fallback aktywny' : ''}
+                    {msg.fallbackUsed ? ' · użyto fallbacku' : ''}
                   </span>
                 </div>
 
                 <FormattedMessage content={msg.content} />
+                {lastReply?.id===msg.id && msg.id.startsWith('a-') && msg.modelId!=='bez modelu' && !sending && (
+                  <button type="button" onClick={()=>onContinue(msg)} className="mt-3 text-xs text-cyan-300 underline">Kontynuuj odpowiedź</button>
+                )}
 
                 {/* Mandatory Execution Details Disclosure under every AI reply */}
                 {msg.role === 'assistant' && (
@@ -329,11 +349,12 @@ export function AgentChatPanel({
           ))
         )}
 
+        {note && <p role="status" className="text-xs text-amber-300">{note}</p>}
         {sending && (
           <div className="flex flex-col items-start" role="status" aria-live="polite">
             <div className="max-w-md rounded-lg px-4 py-3 border border-cyan-900/60 bg-[#0B0F17] text-xs font-mono text-cyan-300 flex items-center gap-2.5">
               <span className="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-              <span>Bastilla Mitek myśli...</span>
+              <span>{expanding?'Bastilla Mitek dopisuje kolejną część…':'Bastilla Mitek myśli...'}</span>
             </div>
           </div>
         )}
@@ -359,14 +380,14 @@ export function AgentChatPanel({
           placeholder="Napisz swobodnie do Bastilli Mitek lub wydaj polecenie (Enter wysyła, Shift+Enter nowa linia)..."
           className="flex-1 px-3.5 py-2.5 text-sm rounded-md bg-[#0B0F17] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none min-h-[42px] max-h-32 leading-snug"
         />
-        <button
-          type="submit"
+        {expanding ? <button type="button" onClick={onStop} className="rounded border border-amber-600 p-2 text-sm text-amber-200">Zatrzymaj</button> : <button
+          type="submit" 
           disabled={sending || !draft.trim()}
           className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
         >
           <Send className="w-3.5 h-3.5" />
           {sending ? 'Przetwarzanie...' : 'Wyślij'}
-        </button>
+        </button>}
       </form>
     </div>
   );

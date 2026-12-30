@@ -72,6 +72,10 @@ export default function App() {
   const [runningArs, setRunningArs] = useState(false);
   const [sendingChat, setSendingChat] = useState(false);
   const sendingChatRef = useRef(false);
+  const continuing = useRef<AbortController|null>(null);
+  const [expanding,setExpanding]=useState(false);
+  const [continuationNote,setContinuationNote]=useState('');
+  useEffect(()=>()=>continuing.current?.abort(),[]);
 
   const [terminalTested, setTerminalTested] = useState(false);
   const [mcpTested, setMcpTested] = useState(false);
@@ -275,6 +279,7 @@ export default function App() {
   }, [authenticated, loadInitialState]);
 
   const handleLogout = async () => {
+    continuing.current?.abort();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -315,9 +320,35 @@ export default function App() {
     }
   };
 
+  const extendReply = async (msg:ChatMessage) => {
+    if (continuing.current) return;
+    const controller=new AbortController();
+    continuing.current=controller;
+    setExpanding(true);
+    setContinuationNote('');
+    let length=msg.content.length;
+    try {
+      while(!controller.signal.aborted) {
+        const response=await apiFetch('/api/chat/continue',{
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({id:msg.id,length}), signal:controller.signal
+        });
+        if (!response.ok) throw Error(response.status===409?'Treść zmieniła się. Odśwież czat.':'Nie udało się dokończyć odpowiedzi. Dotychczasowy tekst jest zapisany.');
+        const part=await response.json();
+        if (!part.delta) { setContinuationNote('Model nie zwrócił nowej treści.'); break; }
+        length+=part.delta.length;
+        setMessages(prev=>prev.map(m=>m.id===msg.id ? {...m,content:m.content+part.delta,latencyMs:(m.latencyMs||0)+part.elapsed}:m));
+        if(!part.needsContinuation) break;
+      }
+    } catch (e) {
+      setContinuationNote(controller.signal.aborted?'Zatrzymano kontynuację.':e instanceof Error?e.message:'Błąd kontynuacji');
+    } finally { continuing.current=null;setExpanding(false); }
+  };
+
   const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || sendingChatRef.current) return;
+    if (!trimmed || sendingChatRef.current || continuing.current) return;
+    setContinuationNote('');
     sendingChatRef.current = true;
 
     const userMsg: ChatMessage = {
@@ -334,7 +365,7 @@ export default function App() {
           !m.content.trim().startsWith('Błąd wykonania:')
       )
       .slice(-14)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role, content: m.content.slice(-16000) }));
 
     setMessages((prev) => [...prev, userMsg]);
     setSendingChat(true);
@@ -368,6 +399,7 @@ export default function App() {
         executionDetails: data.executionDetails || [],
       };
       setMessages((prev) => [...prev, aiMsg]);
+      if(data.needsContinuation) await extendReply(aiMsg);
 
       // Refresh background telemetry only if session is still active
       if (getOperatorSessionToken()) {
@@ -411,6 +443,7 @@ export default function App() {
   };
 
   const handleClearChat = async () => {
+    continuing.current?.abort();
     setMessages([]);
     await apiFetch('/api/chat', { method: 'DELETE' }).catch(() => {});
   };
@@ -623,7 +656,7 @@ export default function App() {
               {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
             </span>
             <span className="hidden lg:inline text-slate-400">
-              Silnik: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
+              Ostatni test: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
             </span>
           </div>
 
@@ -657,7 +690,11 @@ export default function App() {
             messages={messages}
             verification={verification}
             subagentStatus={subagentStatus}
-            sending={sendingChat}
+            sending={sendingChat || expanding}
+            expanding={expanding}
+            note={continuationNote}
+            onContinue={msg=>void extendReply(msg)}
+            onStop={()=>continuing.current?.abort()}
             onSendMessage={(txt) => void handleSendMessage(txt)}
             onClearHistory={() => void handleClearChat()}
           />
