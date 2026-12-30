@@ -8,7 +8,7 @@ import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
 import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
-import { getSubagentStatusSnapshot } from './server/bastillaMitek';
+import { getSubagentStatusSnapshot } from './server/subagentBridge';
 import { loadServerConfig } from './server/config';
 import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync';
 import {
@@ -822,6 +822,7 @@ async function bootstrap() {
             '**/*.{crt,pem,key,sqlite,db}',
             '**/.git/**',
             '**/data/**',
+            '**/private/**',
             '**/workspace_uploads/**',
           ],
         },

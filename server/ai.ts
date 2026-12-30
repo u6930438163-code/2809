@@ -8,7 +8,7 @@ import {
   buildBastillaMitekSystemInstruction,
   executeSubagentToolCall,
   recordSubagentTurnTelemetry,
-} from './bastillaMitek';
+} from './subagentBridge';
 import { getSecretsInventory, loadServerConfig, sanitizeOutput } from './config';
 import { collectInfrastructureProfile, isSshConfigured, execSshCommand } from './infra';
 import { MCP_TOOLS } from './mcp';
