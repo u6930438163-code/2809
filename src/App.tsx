@@ -1,4 +1,4 @@
-import { Menu, Orbit, RefreshCw, X } from 'lucide-react';
+import { LogOut, Menu, Orbit, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../server/bastillaMitek';
 import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
@@ -8,10 +8,12 @@ import { AgentChatPanel } from './components/AgentChatPanel';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
 import { McpProvisioningPanel } from './components/McpProvisioningPanel';
+import { type AuthMode, OperatorAuthGate } from './components/OperatorAuthGate';
 import { OverviewPanel } from './components/OverviewPanel';
 import { StatusBadge } from './components/StatusBadge';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { evaluateAcceptanceMatrix } from './lib/ars360';
+import { onOperatorUnauthorized, setOperatorSessionToken } from './lib/authClient';
 import type {
   AcceptanceReportItem,
   AcceptanceSuiteResult,
@@ -36,6 +38,11 @@ const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
 ];
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>('env_token');
+  const [authMinLength, setAuthMinLength] = useState(12);
+
   // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
   const [section, setSection] = useState<ActiveSection>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -192,9 +199,54 @@ export default function App() {
     await Promise.all([infraTask, provTask, stateTask, auditTask, audit2809Task, subagentTask, verTask]);
   }, [loadAudit2809]);
 
+  const checkAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    try {
+      const resp = await fetch('/api/auth/status');
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          authenticated?: boolean;
+          mode?: AuthMode;
+          minLength?: number;
+        };
+        setAuthMode(data.mode || 'env_token');
+        setAuthMinLength(typeof data.minLength === 'number' ? data.minLength : 12);
+        setAuthenticated(Boolean(data.authenticated));
+      } else {
+        setAuthenticated(false);
+      }
+    } catch {
+      setAuthenticated(false);
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
-    void loadInitialState(false);
-  }, [loadInitialState]);
+    void checkAuthStatus();
+    return onOperatorUnauthorized(() => {
+      setAuthenticated(false);
+      void checkAuthStatus();
+    });
+  }, [checkAuthStatus]);
+
+  useEffect(() => {
+    if (authenticated) {
+      void loadInitialState(false);
+    }
+  }, [authenticated, loadInitialState]);
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore transient network errors on logout
+    } finally {
+      setOperatorSessionToken(null);
+      setAuthenticated(false);
+      void checkAuthStatus();
+    }
+  };
 
   const handleRunAcceptance = async () => {
     setRunningAcceptance(true);
@@ -396,6 +448,20 @@ export default function App() {
     verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH_AND_MCP' ||
     verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_LOCAL_VM';
 
+  if (authChecking || !authenticated) {
+    return (
+      <OperatorAuthGate
+        mode={authMode}
+        minLength={authMinLength}
+        checking={authChecking}
+        onAuthenticated={(nextMode) => {
+          setAuthMode(nextMode);
+          setAuthenticated(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
       {/* Bastilla OS 3-Zone Top Bar */}
@@ -457,6 +523,17 @@ export default function App() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingVerification ? 'animate-spin' : ''}`} />
               <span>Odśwież stan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              aria-label="Wyloguj operatora"
+              title="Wyloguj"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-700 bg-[#0d1118] text-slate-300 hover:border-rose-500/70 hover:text-rose-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Wyloguj</span>
             </button>
 
             <button

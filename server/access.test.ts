@@ -40,3 +40,161 @@ test('operator session, CSRF, MCP scope, logout and throttling', async t => {
   for(let i=0;i<9;i++) assert.equal((await post('/login',{origin})).status,401);
   assert.equal((await post('/login',{origin})).status,429);
 });
+
+test('Bearer JSON login works without cookies (iframe-safe), trims pasted whitespace, honors X-Forwarded-Host, and issues single-use WS tickets', async (t) => {
+  const app = express();
+  const token = randomBytes(32).toString('hex');
+  const authorizeSocket = secureOperator(
+    app,
+    { OPERATOR_TOKEN: token, APP_URL: 'https://ais-dev-demo.run.app' },
+    { ephemeralStore: true }
+  );
+  app.get('/api/protected', (_req, res) => res.json({ ok: true }));
+  app.post('/api/protected', (_req, res) => res.json({ mutated: true }));
+
+  const s = app.listen(0, '127.0.0.1');
+  t.after(() => {
+    s.close();
+  });
+  await once(s, 'listening');
+  const a = s.address();
+  assert.ok(a && typeof a !== 'string');
+  const baseUrl = 'http://127.0.0.1:' + a.port;
+
+  // Unauthenticated /api/protected returns 401
+  assert.equal((await fetch(baseUrl + '/api/protected')).status, 401);
+
+  // Login behind reverse proxy with pasted whitespace around OPERATOR_TOKEN
+  const loginResp = await fetch(baseUrl + '/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'https://ais-dev-demo.run.app',
+      'X-Forwarded-Host': 'ais-dev-demo.run.app',
+      'X-Forwarded-Proto': 'https',
+    },
+    body: JSON.stringify({ token: `  ${token}\n` }),
+  });
+  assert.equal(loginResp.status, 200);
+  const loginData = (await loginResp.json()) as { ok: boolean; sessionToken: string; mode: string };
+  assert.equal(loginData.ok, true);
+  assert.equal(loginData.mode, 'env_token');
+  assert.ok(loginData.sessionToken.length >= 64);
+
+  // Cookie-less Bearer access succeeds (iframe third-party cookie blocking immunity!)
+  const authHeaders = {
+    Authorization: `Bearer ${loginData.sessionToken}`,
+    'X-Requested-With': 'Bastilla-UI',
+    Origin: 'https://ais-dev-demo.run.app',
+    'X-Forwarded-Host': 'ais-dev-demo.run.app',
+    'X-Forwarded-Proto': 'https',
+  };
+  assert.equal((await fetch(baseUrl + '/api/protected', { headers: authHeaders })).status, 200);
+  assert.equal(
+    (await fetch(baseUrl + '/api/protected', { method: 'POST', headers: authHeaders })).status,
+    200
+  );
+
+  // Single-use WebSocket ticket works once and rejects reuse
+  const ticketResp = await fetch(baseUrl + '/api/auth/ws-ticket', {
+    method: 'POST',
+    headers: authHeaders,
+  });
+  assert.equal(ticketResp.status, 200);
+  const { ticket } = (await ticketResp.json()) as { ticket: string };
+  assert.ok(ticket.length >= 32);
+
+  const mockReq = {
+    url: `/ws/terminal?cols=80&rows=24&ticket=${ticket}`,
+    headers: {
+      host: '127.0.0.1:' + a.port,
+      origin: 'https://ais-dev-demo.run.app',
+      'x-forwarded-host': 'ais-dev-demo.run.app',
+      'x-forwarded-proto': 'https',
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('node:http').IncomingMessage;
+
+  const validFn = authorizeSocket(mockReq);
+  assert.ok(validFn && validFn());
+  // Reusing the same single-use ticket must fail
+  assert.equal(authorizeSocket(mockReq), null);
+
+  // Logout revokes the Bearer session immediately
+  assert.equal(
+    (await fetch(baseUrl + '/api/auth/logout', { method: 'POST', headers: authHeaders })).status,
+    200
+  );
+  assert.equal((await fetch(baseUrl + '/api/protected', { headers: authHeaders })).status, 401);
+});
+
+test('first-run operator passcode claim works once, locks out second claim, and logs operator in', async (t) => {
+  const app = express();
+  secureOperator(app, {}, { ephemeralStore: true });
+  app.get('/api/protected', (_req, res) => res.json({ ok: true }));
+
+  const s = app.listen(0, '127.0.0.1');
+  t.after(() => {
+    s.close();
+  });
+  await once(s, 'listening');
+  const a = s.address();
+  assert.ok(a && typeof a !== 'string');
+  const origin = 'http://127.0.0.1:' + a.port;
+
+  // Initially setup_required
+  const status1 = (await (await fetch(origin + '/api/auth/status')).json()) as { mode: string };
+  assert.equal(status1.mode, 'setup_required');
+
+  // Short passcode rejected
+  const weak = await fetch(origin + '/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ passcode: 'short' }),
+  });
+  assert.equal(weak.status, 400);
+
+  // Valid first-run claim succeeds and issues session token
+  const setup = await fetch(origin + '/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ passcode: 'Bastilla2810StrongPass!' }),
+  });
+  assert.equal(setup.status, 201);
+  const setupData = (await setup.json()) as { ok: boolean; sessionToken: string };
+  assert.equal(setupData.ok, true);
+  assert.ok(setupData.sessionToken.length >= 64);
+
+  // Second claim is locked (409)
+  const secondClaim = await fetch(origin + '/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ passcode: 'AttackerSecondClaim99!' }),
+  });
+  assert.equal(secondClaim.status, 409);
+
+  // Protected API works with claimed session token
+  assert.equal(
+    (
+      await fetch(origin + '/api/protected', {
+        headers: { Authorization: `Bearer ${setupData.sessionToken}` },
+      })
+    ).status,
+    200
+  );
+
+  // Logging in with claimed passcode works; wrong passcode returns 401
+  const badLogin = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ token: 'WrongPasscode123!' }),
+  });
+  assert.equal(badLogin.status, 401);
+
+  const goodLogin = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ token: 'Bastilla2810StrongPass!' }),
+  });
+  assert.equal(goodLogin.status, 200);
+});
