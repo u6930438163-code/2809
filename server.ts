@@ -27,6 +27,7 @@ import {
   probePreviewRelayEdgeStatus,
 } from './server/previewRelay';
 import { getProvisioningArtifacts } from './server/provisioning';
+import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import {
   checkpointDatabase,
   clearChatMessages,
@@ -769,6 +770,18 @@ async function bootstrap() {
       novncConfigured: Boolean(cfg.vesselNovncUrl),
       novncUrl: cfg.vesselNovncUrl || null,
     });
+  });
+
+  // Live ebon_hawk_28 dynamic CPU/GPU/RAM resource allocation & 16K 120Hz/120FPS graphics negotiator
+  app.get('/api/ebon-hawk-28/resources', async (_req, res) => {
+    try {
+      const plan = await probeLocalEbonHawk28ResourcePlan();
+      res.json(plan);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Resource plan probe failed',
+      });
+    }
   });
 
   // Mount Vite middleware in dev or serve static dist in production
