@@ -1222,13 +1222,14 @@ export class BastillaGitHubAutoSync {
       return { status: resp.status, ok: resp.ok, data };
     };
 
+    const emptyResp = (): Promise<{ status: number; ok: boolean; data: Record<string, unknown> }> =>
+      Promise.resolve({ status: 401, ok: false, data: {} as Record<string, unknown> });
+
     const [repoRes, userRes, branchesRes, secretsRes, runRes, jobsRes, v5SysRes, v5MainRes] = await Promise.all([
       fetchJson(`https://api.github.com/repos/${repository}`),
-      tokenConfigured ? fetchJson('https://api.github.com/user') : Promise.resolve({ status: 401, ok: false, data: {} }),
+      tokenConfigured ? fetchJson('https://api.github.com/user') : emptyResp(),
       fetchJson(`https://api.github.com/repos/${repository}/branches`),
-      tokenConfigured
-        ? fetchJson(`https://api.github.com/repos/${repository}/actions/secrets`)
-        : Promise.resolve({ status: 401, ok: false, data: {} }),
+      tokenConfigured ? fetchJson(`https://api.github.com/repos/${repository}/actions/secrets`) : emptyResp(),
       fetchJson(`https://api.github.com/repos/${repository}/actions/runs/52391721182`),
       fetchJson(`https://api.github.com/repos/${repository}/actions/runs/52391721182/jobs`),
       fetchJson(`https://api.github.com/repos/${repository}/contents/ars360_xy_engine_v5.py?ref=system-2810`),
