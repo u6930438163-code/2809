@@ -1,6 +1,6 @@
 import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { SubagentStatusSnapshot } from '../../server/bastillaMitek';
+import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 

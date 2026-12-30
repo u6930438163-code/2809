@@ -466,7 +466,7 @@ export async function listServices(): Promise<ServiceInfo[]> {
 
 const WORKSPACE_ROOT = path.resolve(process.cwd());
 
-const PROTECTED_SEGMENTS = new Set(['.git', 'data', 'node_modules']);
+const PROTECTED_SEGMENTS = new Set(['.git', 'data', 'private', 'node_modules']);
 const PROTECTED_EXTENSIONS = /\.(?:pem|key|crt|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm)$/i;
 
 export function resolveSafeWorkspacePath(relPath: string): string {
@@ -497,7 +497,7 @@ export async function listWorkspaceFiles(relDir = '.'): Promise<FileEntry[]> {
   const targetDir = resolveSafeWorkspacePath(relDir);
   const entries = await fs.readdir(targetDir, { withFileTypes: true });
   const visible = entries.filter(
-    (e) => !['node_modules', '.git', '.playwright-cli'].includes(e.name)
+    (e) => !['node_modules', '.git', '.playwright-cli', 'private'].includes(e.name)
   );
   const results = await Promise.all(
     visible.map(async (entry) => {

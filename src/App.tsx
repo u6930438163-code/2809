@@ -1,6 +1,6 @@
 import { LogOut, Menu, Orbit, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SubagentStatusSnapshot } from '../server/bastillaMitek';
+import type { SubagentStatusSnapshot } from '../server/subagentBridge';
 import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../server/migration';
 import type { ProvisioningArtifact } from '../server/provisioning';
