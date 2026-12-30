@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface ProvisioningArtifact {
+  id: string;
+  filename: string;
+  title: string;
+  description: string;
+  content: string;
+}
+
+function readDeployFile(relPath: string, fallback: string): string {
+  try {
+    const full = path.resolve(process.cwd(), 'deploy', relPath);
+    return fs.readFileSync(full, 'utf8');
+  } catch {
+    return fallback;
+  }
+}
+
+export function getProvisioningArtifacts(): ProvisioningArtifact[] {
+  return [
+    {
+      id: 'install-script',
+      filename: 'install.sh',
+      title: 'Instalator statku ebon_hawk_28 (Debian 13 Trixie)',
+      description:
+        'Tworzy katalogi /opt/bastilla/*, /var/lib/bastilla, konto bastilla-agent oraz instaluje Debian 13, Node.js LTS, Python 3, Docker, Nginx, PostgreSQL, SQLite, XFCE i noVNC.',
+      content: readDeployFile('install.sh', '# Brak deploy/install.sh'),
+    },
+    {
+      id: 'setup-credentials-script',
+      filename: 'setup-ebon-hawk-28-credentials.sh',
+      title: 'Generator poświadczeń SSH + MCP na ebon_hawk_28',
+      description:
+        'Uruchamiany na zewnętrznej maszynie Debian 13 ebon_hawk_28: tworzy parę kluczy Ed25519, konfiguruje authorized_keys + sshd i drukuje zmienne EBON_HAWK_28_* do panelu Google AI Studio Secrets.',
+      content: readDeployFile(
+        'setup-ebon-hawk-28-credentials.sh',
+        '# Brak deploy/setup-ebon-hawk-28-credentials.sh'
+      ),
+    },
+    {
+      id: 'deploy-script',
+      filename: 'deploy.sh',
+      title: 'Synchronizacja GitHub (u6930438163-code/2809) i Deploy',
+      description:
+        'Pobiera gałąź main, skanuje sekrety, uruchamia testy jednostkowe i lint, robi snapshot SQLite i przełącza wydanie z automatycznym rollbackiem.',
+      content: readDeployFile('deploy.sh', '# Brak deploy/deploy.sh'),
+    },
+    {
+      id: 'rollback-script',
+      filename: 'rollback.sh',
+      title: 'Skrypt awaryjnego rollbacku wydania',
+      description:
+        'Przywraca poprzednie zweryfikowane wydanie z /opt/bastilla/releases i restartuje usługi systemd.',
+      content: readDeployFile('rollback.sh', '# Brak deploy/rollback.sh'),
+    },
+    {
+      id: 'cloud-init',
+      filename: 'cloud-init.yaml',
+      title: 'Cloud-Init — Debian 13 Trixie (ebon-hawk-28)',
+      description:
+        'Konfiguracja początkowa VM amd64: hostname ebon-hawk-28, konto bastilla-agent, hardening OpenSSH, trwały journald i katalogi SYSTEM 2810.',
+      content: readDeployFile('cloud-init.yaml', '# Brak deploy/cloud-init.yaml'),
+    },
+    {
+      id: 'systemd-units',
+      filename: 'bastilla-units.conf',
+      title: 'Usługi systemd 24/7 (systemd + XFCE/noVNC)',
+      description:
+        'Definicje bastilla-backend, bastilla-agent, bastilla-mcp, bastilla-scheduler, bastilla-monitor, bastilla-vnc i bastilla-novnc na ebon_hawk_28.',
+      content: readDeployFile('systemd/bastilla-units.conf', '# Brak deploy/systemd/bastilla-units.conf'),
+    },
+    {
+      id: 'docker-compose',
+      filename: 'docker-compose.yml',
+      title: 'Docker Compose (App + Reverse Proxy + opcjonalny local-llm)',
+      description:
+        'Niezależny stos kontenerowy umożliwiający uruchomienie aplikacji oraz opcjonalnego lokalnego runtime GPT-OSS poza AI Studio i Cloudflare.',
+      content: readDeployFile('docker-compose.yml', '# Brak deploy/docker-compose.yml'),
+    },
+    {
+      id: 'nginx-proxy',
+      filename: 'nginx-bastilla.conf',
+      title: 'Prywatny Reverse Proxy HTTPS + WebSocket + noVNC',
+      description:
+        'Konfiguracja Nginx z TLS, obsługą /ws/terminal, /novnc/ oraz opcjonalną listą dozwolonych adresów VPN (Tailscale / WireGuard).',
+      content: readDeployFile('nginx-bastilla.conf', '# Brak deploy/nginx-bastilla.conf'),
+    },
+    {
+      id: 'readme-migration',
+      filename: 'README_MIGRATION.md',
+      title: 'Dokumentacja migracji i lista sekretów (ebon_hawk_28)',
+      description:
+        'Pełna instrukcja przeniesienia SYSTEM 2810 na ebon_hawk_28 wraz z listą wymaganych sekretów i procedurą eksportu danych.',
+      content: readDeployFile('README_MIGRATION.md', '# Brak deploy/README_MIGRATION.md'),
+    },
+    {
+      id: 'vllm-setup-script',
+      filename: 'vllm/setup-ebon-hawk-28-vllm.sh',
+      title: 'Instalator vLLM GPU+CPU MAX (ebon_hawk_28)',
+      description:
+        'Jednopoleceniowy instalator serwera vLLM (model abliterated/uncensored) na ebon_hawk_28: generuje klucz API, uruchamia Docker/systemd na wszystkich GPU i rdzeniach CPU oraz wykonuje test /v1/models i /v1/chat/completions.',
+      content: readDeployFile('vllm/setup-ebon-hawk-28-vllm.sh', '# Brak deploy/vllm/setup-ebon-hawk-28-vllm.sh'),
+    },
+    {
+      id: 'vllm-entrypoint',
+      filename: 'vllm/entrypoint-vllm-max.sh',
+      title: 'Launcher vLLM Auto-Quantization (BF16/FP8/AWQ) + Max GPU/CPU',
+      description:
+        'Wykrywa wszystkie GPU NVIDIA i wszystkie rdzenie CPU, dobiera najlepszą kwantyzację (BF16 lossless -> FP8 -> AWQ/GPTQ Marlin), ustawia Tensor Parallelism, 95% VRAM i swap KV-cache w RAM.',
+      content: readDeployFile('vllm/entrypoint-vllm-max.sh', '# Brak deploy/vllm/entrypoint-vllm-max.sh'),
+    },
+    {
+      id: 'vllm-dockerfile',
+      filename: 'vllm/Dockerfile.ebon-hawk-28',
+      title: 'Dockerfile vLLM ebon_hawk_28 (vllm-openai:v0.10.2)',
+      description:
+        'Obraz kontenerowy vLLM OpenAI-compatible dla modelu abliterated z wbudowanym launcherem maksymalizującym zasoby GPU i CPU.',
+      content: readDeployFile('vllm/Dockerfile.ebon-hawk-28', '# Brak deploy/vllm/Dockerfile.ebon-hawk-28'),
+    },
+    {
+      id: 'vllm-compose',
+      filename: 'vllm/docker-compose.ebon-hawk-28.yml',
+      title: 'Docker Compose vLLM (All GPUs + 32GB SHM + memlock)',
+      description:
+        'Stos Docker Compose dla ebon_hawk_28 z pełną rezerwacją GPU NVIDIA, wspólną pamięcią IPC/SHM, trwałym cache Hugging Face i healthcheckiem /v1/models.',
+      content: readDeployFile('vllm/docker-compose.ebon-hawk-28.yml', '# Brak deploy/vllm/docker-compose.ebon-hawk-28.yml'),
+    },
+    {
+      id: 'vllm-systemd',
+      filename: 'vllm/vllm-ebon-hawk-28.service',
+      title: 'Usługa systemd vLLM (ebon_hawk_28 · Nice=-10)',
+      description:
+        'Jednostka systemd Debian 13 Trixie utrzymująca serwer vLLM 24/7 z priorytetem CPU, nieograniczonym memlock i ładowaniem sekretów z /etc/bastilla/vllm.env.',
+      content: readDeployFile('vllm/vllm-ebon-hawk-28.service', '# Brak deploy/vllm/vllm-ebon-hawk-28.service'),
+    },
+  ];
+}

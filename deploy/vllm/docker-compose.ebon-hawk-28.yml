@@ -1,0 +1,51 @@
+services:
+  vllm-ebon-hawk-28:
+    build:
+      context: .
+      dockerfile: Dockerfile.ebon-hawk-28
+    container_name: ebon-hawk-28-vllm-bastilla
+    restart: unless-stopped
+    ipc: host
+    shm_size: "32gb"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      stack:
+        soft: 67108864
+        hard: 67108864
+    ports:
+      - "127.0.0.1:8100:8100"
+    environment:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      # Default abliterated open-weights model; for 2x+ 80GB GPUs override with e.g. huihui-ai/Llama-3.3-70B-Instruct-abliterated
+      VLLM_HF_WEIGHTS: "${VLLM_HF_WEIGHTS:-huihui-ai/Huihui-gpt-oss-20b-abliterated}"
+      VLLM_MODEL: "${VLLM_MODEL:-openai/gpt-oss-20b}"
+      VLLM_HOST: "0.0.0.0"
+      VLLM_PORT: "8100"
+      VLLM_MAX_MODEL_LEN: "${VLLM_MAX_MODEL_LEN:-32768}"
+      VLLM_GPU_MEMORY_UTILIZATION: "${VLLM_GPU_MEMORY_UTILIZATION:-0.95}"
+      # auto -> BF16 (lossless) when VRAM allows, else FP8 (SM>=8.9) or AWQ/GPTQ Marlin
+      VLLM_QUANTIZATION: "${VLLM_QUANTIZATION:-auto}"
+      VLLM_TOOL_PARSER: "${VLLM_TOOL_PARSER:-harmony}"
+      VLLM_API_KEY: "${VLLM_API_KEY:?Set VLLM_API_KEY in /etc/bastilla/vllm.env}"
+      HUGGING_FACE_HUB_TOKEN: "${HUGGING_FACE_HUB_TOKEN:-}"
+    volumes:
+      - vllm_hf_cache_ebon_hawk_28:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -H \"Authorization: Bearer ${VLLM_API_KEY}\" http://127.0.0.1:8100/v1/models >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 180s
+
+volumes:
+  vllm_hf_cache_ebon_hawk_28:

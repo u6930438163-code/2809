@@ -4,15 +4,10 @@ dist/
 coverage/
 .DS_Store
 *.log
+*.tar.gz
 .env*
 !.env.example
-.dev.vars
-.dev.vars.*
-*.remote-conflict-*
-*.pem
-*.key
-.wrangler/
 data/
 .playwright-cli/
 .aistudio/
-public/assets/aistudio/
+workspace_uploads/

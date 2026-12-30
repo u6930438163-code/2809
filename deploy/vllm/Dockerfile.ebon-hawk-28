@@ -1,0 +1,19 @@
+FROM vllm/vllm-openai:v0.10.2
+
+ENV HF_HUB_DISABLE_TELEMETRY=1 \
+    DO_NOT_TRACK=1 \
+    VLLM_HF_WEIGHTS=huihui-ai/Huihui-gpt-oss-20b-abliterated \
+    VLLM_MODEL=openai/gpt-oss-20b \
+    VLLM_HOST=0.0.0.0 \
+    VLLM_PORT=8100 \
+    VLLM_MAX_MODEL_LEN=32768 \
+    VLLM_GPU_MEMORY_UTILIZATION=0.95 \
+    VLLM_QUANTIZATION=auto \
+    VLLM_TOOL_PARSER=harmony
+
+COPY entrypoint-vllm-max.sh /usr/local/bin/entrypoint-vllm-max.sh
+RUN chmod +x /usr/local/bin/entrypoint-vllm-max.sh
+
+EXPOSE 8100
+
+ENTRYPOINT ["/usr/local/bin/entrypoint-vllm-max.sh"]

@@ -1,10 +1,20 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "@xterm/xterm/css/xterm.css";
 
 @layer base {
   :root {
-    color-scheme: dark;
-    font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    --font-display: "Chakra Petch", "IBM Plex Sans", sans-serif;
+    --font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
     --system-2810-bg: #07090e;
+  }
+
+  html {
+    color-scheme: dark;
+    font-family: var(--font-sans);
+    background-color: var(--system-2810-bg);
+    color: #e2e8f0;
   }
 
   body {
@@ -13,53 +23,41 @@
     margin: 0;
   }
 
-  #root {
-    min-height: 100vh;
-  }
-
-  ::selection {
-    background: rgb(34 211 238 / 25%);
-    color: #ecfeff;
-  }
-
-  h1, h2, .font-display {
-    font-family: 'Chakra Petch', 'IBM Plex Sans', sans-serif;
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
   }
 
   code, pre, .font-mono {
-    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 }
 
-@layer components {
-  .katex {
-    color: #e2e8f0;
-    font-size: 1.03em;
-  }
-
-  .katex-display {
-    margin: 0.75rem 0;
-    padding: 0.75rem 1rem;
-    overflow-x: auto;
-    overflow-y: hidden;
-    background-color: #05070b;
-    border: 1px solid #1e293b;
-    border-left: 2px solid #06b6d4;
-    max-width: 100%;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .katex-display > .katex {
-    color: #ecfeff;
-    white-space: nowrap;
-  }
-
-  .bh-lattice-grid {
-    background-image:
-      linear-gradient(to right, rgb(34 211 238 / 5%) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(34 211 238 / 5%) 1px, transparent 1px);
-    background-size: 24px 24px;
-  }
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
+.bh-lattice-grid {
+  background-image:
+    linear-gradient(to right, rgb(34 211 238 / 5%) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(34 211 238 / 5%) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07090e;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}

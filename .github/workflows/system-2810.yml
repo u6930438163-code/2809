@@ -1,0 +1,30 @@
+name: SYSTEM 2810 checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '21 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: node --import tsx --test server/*.test.ts arsdns/*.test.ts src/lib/*.test.ts
+      - run: bun run build
+      - name: Audit locked dependencies
+        if: always()
+        run: bun audit

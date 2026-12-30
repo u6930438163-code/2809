@@ -1,272 +1,336 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createInitialAlgorithmState } from './communicationAlgorithm.ts';
-import type {
-  ChatTarget,
-  LocalAlgorithmState,
-  ShipMessage,
-  ShipPersistedState,
-  ShipTelemetry,
-  VpnPacketLogEntry,
-} from './types.ts';
-import { isSealedVmVaultEnvelope, shipVmEncryption } from './vmEncryptionEngine.ts';
+import { DatabaseSync } from 'node:sqlite';
+import type { ChatMessage } from '../src/lib/types';
 
-const MAX_MESSAGES = 1000;
-const MAX_AUDIT_LOG = 200;
-
-export function createInitialTelemetry(nowIso = new Date().toISOString()): ShipTelemetry {
-  return {
-    shipId: '2809',
-    shipName: 'Statek Kosmiczny 2809',
-    hullIntegrityPct: 100,
-    shieldStrengthPct: 96,
-    reactorOutputMw: 480,
-    propulsionMode: 'ION_CRUISE',
-    cabinPressureKpa: 101.3,
-    cabinTempC: 21.4,
-    orbitVector: 'LEO-2809 · INC 51.6° · ALT 418 km',
-    activeDirectives: [
-      'Wyłączny kanał łączności: VPN End-to-End (ECDH-P256 + HKDF-SHA256 + AES-256-GCM) + warstwa SSP/1.0',
-      'Blokada wszystkich połączeń nieszyfrowanych oraz zewnętrznych bez tunelu (HTTP 403)',
-      'Aktywny silnik czatu: Bastilla Mitek · GPT-OSS 20B (openai/gpt-oss-20b przez vLLM Statku 2809) + lokalne komendy SQLite WAL',
-      'Sferyczny Silnik 1-Krokowy O(N)->O(1) + rendering 360° SH',
-      'Silnik Uniwersalny ARS-360 (R = 0 · 360°÷24h=15) + Pierścień Honeypota BHR 4π sr + Dual-AEAD v2 (rotacja 15 min)',
-      'Bastilla Mitek Worker (5 s) + Bastilla Spherical Daemon (30 s) + SQLite WAL',
-    ],
-    updatedAt: nowIso,
-  };
+export interface BackgroundTask {
+  id: string;
+  name: string;
+  command: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  retries: number;
+  maxRetries: number;
+  lastOutput: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
-export function createInitialMessages(nowIso = new Date().toISOString()): ShipMessage[] {
-  return [
-    {
-      id: `init-gptoss-${crypto.randomBytes(4).toString('hex')}`,
-      target: 'chan_gpt_oss',
-      role: 'ship',
-      senderName: 'GPT-OSS 20B (vLLM ONLY)',
-      content:
-        '**Kanał Zabezpieczony GPT-OSS 20B (`chan_gpt_oss` · `STRICT_VLLM_ONLY`):** Wyłączny kanał swobodnej rozmowy i poleceń Statku 2809 podłączony wyłącznie pod silnik **GPT-OSS 20B (`openai/gpt-oss-20b` / `@cf/openai/gpt-oss-20b`)**. Dostęp możliwy tylko przez szyfrowany tunel VPN E2E — Gemini oraz wszystkie inne kanały i fallbacki zostały trwale wyłączone.',
-      ts: nowIso,
-      vpnSeq: 0,
-      tunnelId: 'system-init',
-      engine: 'vLLM · openai/gpt-oss-20b (LOCKED)',
-    },
-    {
-      id: `init-bastilla-${crypto.randomBytes(4).toString('hex')}`,
-      target: 'chan_bastilla_mitek',
-      role: 'ship',
-      senderName: 'Bastilla Mitek (Subagent ARS-360)',
-      content:
-        '**Kanał Bastilla Mitek (`chan_bastilla_mitek` · SUBAGENT ARS-360):** Dedykowany kanał subagenta Bastilla Mitek do samooptymalizacji dowolnych systemów według algorytmu ARS-360, ekspansji i suwerennej analizy wieloaspektowej w pełnym szyfrowaniu VPN E2E. Silnik rzeczywisty: **`openai/gpt-oss-20b`** (Cloudflare Workers AI `@cf/openai/gpt-oss-20b` przez lokalny most vLLM na `http://127.0.0.1:8100/v1`).',
-      ts: nowIso,
-      vpnSeq: 0,
-      tunnelId: 'system-init',
-      engine: 'Bastilla Mitek · openai/gpt-oss-20b (Cloudflare Workers AI)',
-    },
-  ];
+export interface AgentMemoryEntry {
+  key: string;
+  value: string;
+  updatedAt: string;
 }
 
-export function createEmptyShipState(nowIso = new Date().toISOString()): ShipPersistedState {
-  return {
-    version: 1,
-    updatedAt: nowIso,
-    messages: createInitialMessages(nowIso),
-    shipTelemetry: createInitialTelemetry(nowIso),
-    algorithmState: createInitialAlgorithmState(nowIso),
-    vpnAuditLog: [],
-    blockedAttemptsTotal: 0,
-  };
+const DATA_DIR = path.resolve(process.env.BASTILLA_DATA_DIR || path.join(process.cwd(), 'data'));
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = path.join(DATA_DIR, 'bastilla-state.db');
+
+const db = new DatabaseSync(DB_PATH);
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    provider TEXT,
+    model_id TEXT,
+    requested_agent TEXT,
+    fallback_used INTEGER DEFAULT 0,
+    fallback_reason TEXT,
+    latency_ms INTEGER,
+    execution_details TEXT,
+    timestamp TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agent_memory (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS task_queue (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    status TEXT NOT NULL,
+    retries INTEGER DEFAULT 0,
+    max_retries INTEGER DEFAULT 3,
+    last_output TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+`);
+
+export function getDatabasePath(): string {
+  return DB_PATH;
 }
 
-export class ShipStateStore {
-  private readonly filePath: string;
-  private state: ShipPersistedState;
+const INVALID_CHAT_STUBS = new Set(['Brak odpowiedzi tekstowej z modelu Gemini.']);
 
-  constructor(workspaceRoot: string) {
-    this.filePath = path.join(workspaceRoot, 'data', 'ship2809-state.json');
-    this.state = this.load();
+export function isInvalidChatStub(msg: Pick<ChatMessage, 'role' | 'content'>): boolean {
+  const trimmed = String(msg.content || '').trim();
+  if (!trimmed) return true;
+  return msg.role === 'assistant' && INVALID_CHAT_STUBS.has(trimmed);
+}
+
+export function isRapidDuplicateMessage(
+  candidate: Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp'>,
+  existing: Array<Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp'>>,
+  windowMs = 15000
+): boolean {
+  const candidateText = String(candidate.content || '').trim();
+  const candidateTime = Date.parse(candidate.timestamp);
+
+  return existing.some((item) => {
+    if (item.id === candidate.id) return true;
+    if (item.role !== candidate.role) return false;
+    if (String(item.content || '').trim() !== candidateText) return false;
+    const itemTime = Date.parse(item.timestamp);
+    if (Number.isNaN(candidateTime) || Number.isNaN(itemTime)) return false;
+    return Math.abs(candidateTime - itemTime) <= windowMs;
+  });
+}
+
+export function deduplicateChatMessages(messages: ChatMessage[], windowMs = 15000): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  for (const msg of messages) {
+    if (isInvalidChatStub(msg)) continue;
+    if (isRapidDuplicateMessage(msg, result, windowMs)) continue;
+    result.push(msg);
   }
+  return result;
+}
 
-  private ensure0600(): void {
-    try {
-      const dir = path.dirname(this.filePath);
-      if (fs.existsSync(dir)) {
-        fs.chmodSync(dir, 0o700);
-      }
-      if (fs.existsSync(this.filePath)) {
-        fs.chmodSync(this.filePath, 0o600);
-      }
-    } catch {
-      // ignore non-POSIX fs
-    }
-  }
+export function listChatMessages(): ChatMessage[] {
+  const rows = db
+    .prepare(
+      `SELECT id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp
+       FROM chat_messages ORDER BY timestamp ASC, rowid ASC`
+    )
+    .all() as Array<Record<string, unknown>>;
 
-  private load(): ShipPersistedState {
-    try {
-      if (!fs.existsSync(this.filePath)) {
-        const empty = createEmptyShipState();
-        this.state = empty;
-        this.save();
-        return empty;
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as unknown;
-      let raw: Partial<ShipPersistedState>;
-      let migratedFromPlaintext = false;
-      if (isSealedVmVaultEnvelope(parsed)) {
-        raw = shipVmEncryption.unsealJson<Partial<ShipPersistedState>>(parsed);
-      } else if (parsed && typeof parsed === 'object') {
-        raw = parsed as Partial<ShipPersistedState>;
-        migratedFromPlaintext = true;
-      } else {
-        throw new Error('Invalid state file format');
-      }
+  const mapped: ChatMessage[] = rows.map((r) => ({
+    id: String(r.id),
+    role: r.role === 'user' ? 'user' : 'assistant',
+    content: String(r.content),
+    provider: r.provider ? String(r.provider) : undefined,
+    modelId: r.model_id ? String(r.model_id) : undefined,
+    requestedAgent: r.requested_agent ? String(r.requested_agent) : undefined,
+    fallbackUsed: Boolean(r.fallback_used),
+    fallbackReason: r.fallback_reason ? String(r.fallback_reason) : null,
+    latencyMs: typeof r.latency_ms === 'number' ? r.latency_ms : undefined,
+    executionDetails: r.execution_details
+      ? JSON.parse(String(r.execution_details))
+      : undefined,
+    timestamp: String(r.timestamp),
+  }));
 
-      const base = createEmptyShipState();
-      const rawMessages =
-        Array.isArray(raw.messages) && raw.messages.length > 0 ? raw.messages.slice(-MAX_MESSAGES) : base.messages;
-      const normalizedMessages = rawMessages
-        .filter((m) => m && typeof m === 'object' && (m.target === 'chan_gpt_oss' || m.target === 'chan_bastilla_mitek'))
-        .map((m) => {
-          const target: ChatTarget = m.target === 'chan_bastilla_mitek' ? 'chan_bastilla_mitek' : 'chan_gpt_oss';
-          const defaultSender = target === 'chan_bastilla_mitek' ? 'Bastilla Mitek (Orbital Frontier Apex)' : 'GPT-OSS 20B (vLLM ONLY)';
-          return {
-            ...m,
-            target,
-            senderName: m.role === 'user' ? (m.senderName || 'Ty') : (m.senderName || defaultSender),
-          };
-        });
+  return deduplicateChatMessages(mapped);
+}
 
-      // Ensure at least one welcome message for chan_bastilla_mitek if none loaded
-      const hasBastillaMsg = normalizedMessages.some((m) => m.target === 'chan_bastilla_mitek');
-      const messagesWithBastilla = hasBastillaMsg
-        ? normalizedMessages
-        : [...normalizedMessages, ...base.messages.filter((m) => m.target === 'chan_bastilla_mitek')];
+export function saveChatMessage(msg: ChatMessage) {
+  if (isInvalidChatStub(msg)) return;
+  db.prepare(
+    `INSERT OR REPLACE INTO chat_messages
+      (id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    msg.id,
+    msg.role,
+    msg.content,
+    msg.provider ?? null,
+    msg.modelId ?? null,
+    msg.requestedAgent ?? null,
+    msg.fallbackUsed ? 1 : 0,
+    msg.fallbackReason ?? null,
+    msg.latencyMs ?? null,
+    msg.executionDetails ? JSON.stringify(msg.executionDetails) : null,
+    msg.timestamp
+  );
+}
 
-      const loaded: ShipPersistedState = {
-        version: 1,
-        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
-        messages: messagesWithBastilla.length > 0 ? messagesWithBastilla : base.messages,
-        shipTelemetry: raw.shipTelemetry ? { ...base.shipTelemetry, ...raw.shipTelemetry } : base.shipTelemetry,
-        algorithmState: raw.algorithmState ? { ...base.algorithmState, ...raw.algorithmState } : base.algorithmState,
-        vpnAuditLog: Array.isArray(raw.vpnAuditLog) ? raw.vpnAuditLog.slice(0, MAX_AUDIT_LOG) : [],
-        blockedAttemptsTotal: typeof raw.blockedAttemptsTotal === 'number' ? raw.blockedAttemptsTotal : 0,
-      };
-      this.state = loaded;
-      if (migratedFromPlaintext) {
-        this.save();
-      } else {
-        this.ensure0600();
-      }
-      return loaded;
-    } catch (err) {
-      let backupInfo = 'brak';
-      try {
-        if (fs.existsSync(this.filePath)) {
-          const backupDir = path.join(path.dirname(this.filePath), 'backups');
-          fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const backupPath = path.join(backupDir, `ship2809-state-unreadable-${stamp}.json`);
-          fs.copyFileSync(this.filePath, backupPath);
-          fs.chmodSync(backupPath, 0o600);
-          backupInfo = backupPath;
-        }
-      } catch {
-        // ignore backup failure
-      }
-      console.warn(
-        `[Ship 2809 Vault] Could not decrypt/load persisted state (backup saved: ${backupInfo}):`,
-        err instanceof Error ? err.message : String(err)
+export function syncClientChatMessages(clientMessages: ChatMessage[]): {
+  inserted: number;
+  messages: ChatMessage[];
+} {
+  let inserted = 0;
+  if (Array.isArray(clientMessages)) {
+    const existing = listChatMessages();
+    const stmt = db.prepare(
+      `INSERT OR IGNORE INTO chat_messages
+        (id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const msg of clientMessages) {
+      if (!msg || !msg.id || !msg.content || !msg.timestamp) continue;
+      if (isInvalidChatStub(msg)) continue;
+      if (isRapidDuplicateMessage(msg, existing)) continue;
+
+      const res = stmt.run(
+        msg.id,
+        msg.role === 'user' ? 'user' : 'assistant',
+        msg.content,
+        msg.provider ?? null,
+        msg.modelId ?? null,
+        msg.requestedAgent ?? null,
+        msg.fallbackUsed ? 1 : 0,
+        msg.fallbackReason ?? null,
+        msg.latencyMs ?? null,
+        msg.executionDetails ? JSON.stringify(msg.executionDetails) : null,
+        msg.timestamp
       );
-      const empty = createEmptyShipState();
-      this.state = empty;
-      this.save();
-      return empty;
+      if (res.changes > 0) {
+        inserted++;
+        existing.push(msg);
+      }
     }
   }
-
-  private save(): void {
-    try {
-      const dir = path.dirname(this.filePath);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      this.state.updatedAt = new Date().toISOString();
-      const sealed = shipVmEncryption.sealJson(this.state, 'ship-2809-vm-state-vault');
-      const tmp = `${this.filePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(sealed, null, 2), { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, this.filePath);
-      this.ensure0600();
-    } catch {
-      // Keep running in memory if FS is read-only
-    }
-  }
-
-  resealVault(): void {
-    this.save();
-  }
-
-  getState(): ShipPersistedState {
-    return this.state;
-  }
-
-  getMessages(target?: ChatTarget): ShipMessage[] {
-    if (!target) return this.state.messages;
-    return this.state.messages.filter((m) => m.target === target);
-  }
-
-  appendMessage(msg: ShipMessage): ShipMessage {
-    this.state.messages = [...this.state.messages.slice(-(MAX_MESSAGES - 1)), msg];
-    this.save();
-    return msg;
-  }
-
-  clearMessages(target: ChatTarget): ShipMessage[] {
-    this.state.messages = this.state.messages.filter((m) => m.target !== target);
-    this.save();
-    return this.state.messages;
-  }
-
-  updateShipTelemetry(patch: Partial<ShipTelemetry>): ShipTelemetry {
-    this.state.shipTelemetry = {
-      ...this.state.shipTelemetry,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    };
-    this.save();
-    return this.state.shipTelemetry;
-  }
-
-  addDirective(directive: string): ShipTelemetry {
-    const clean = directive.trim();
-    if (!clean) return this.state.shipTelemetry;
-    const existing = this.state.shipTelemetry.activeDirectives.filter((d) => d !== clean);
-    this.state.shipTelemetry = {
-      ...this.state.shipTelemetry,
-      activeDirectives: [...existing.slice(-7), clean],
-      updatedAt: new Date().toISOString(),
-    };
-    this.save();
-    return this.state.shipTelemetry;
-  }
-
-  updateAlgorithmState(nextState: LocalAlgorithmState): LocalAlgorithmState {
-    this.state.algorithmState = nextState;
-    this.save();
-    return this.state.algorithmState;
-  }
-
-  appendAudit(entry: VpnPacketLogEntry): void {
-    if (entry.direction === 'blocked') {
-      this.state.blockedAttemptsTotal += 1;
-    }
-    this.state.vpnAuditLog = [entry, ...this.state.vpnAuditLog].slice(0, MAX_AUDIT_LOG);
-    this.save();
-  }
-
-  public resetToFactory(): ShipPersistedState {
-    const fresh = createEmptyShipState();
-    this.state = fresh;
-    this.save();
-    return fresh;
-  }
+  return { inserted, messages: listChatMessages() };
 }
 
+export function checkpointDatabase() {
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  return {
+    walCheckpointed: true,
+    dbPath: DB_PATH,
+    messagesCount: listChatMessages().length,
+    memoryCount: listAgentMemory().length,
+    tasksCount: listBackgroundTasks().length,
+  };
+}
+
+export function clearChatMessages() {
+  db.exec('DELETE FROM chat_messages');
+}
+
+export function listAgentMemory(): AgentMemoryEntry[] {
+  const rows = db
+    .prepare('SELECT key, value, updated_at FROM agent_memory ORDER BY updated_at DESC')
+    .all() as Array<{ key: string; value: string; updated_at: string }>;
+  return rows.map((r) => ({ key: r.key, value: r.value, updatedAt: r.updated_at }));
+}
+
+export function upsertAgentMemory(key: string, value: string) {
+  db.prepare(
+    'INSERT OR REPLACE INTO agent_memory (key, value, updated_at) VALUES (?, ?, ?)'
+  ).run(key, value, new Date().toISOString());
+}
+
+export function listBackgroundTasks(): BackgroundTask[] {
+  const rows = db
+    .prepare('SELECT * FROM task_queue ORDER BY created_at DESC LIMIT 50')
+    .all() as Array<Record<string, unknown>>;
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    command: String(r.command),
+    status: (String(r.status) as BackgroundTask['status']) || 'pending',
+    retries: Number(r.retries) || 0,
+    maxRetries: Number(r.max_retries) || 3,
+    lastOutput: String(r.last_output || ''),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  }));
+}
+
+export function enqueueTask(name: string, command: string, maxRetries = 3): BackgroundTask {
+  const now = new Date().toISOString();
+  const task: BackgroundTask = {
+    id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    command,
+    status: 'pending',
+    retries: 0,
+    maxRetries,
+    lastOutput: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.prepare(
+    `INSERT INTO task_queue (id, name, command, status, retries, max_retries, last_output, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    task.id,
+    task.name,
+    task.command,
+    task.status,
+    task.retries,
+    task.maxRetries,
+    task.lastOutput,
+    task.createdAt,
+    task.updatedAt
+  );
+  return task;
+}
+
+export function updateTaskResult(
+  id: string,
+  status: BackgroundTask['status'],
+  lastOutput: string,
+  retries: number
+) {
+  db.prepare(
+    'UPDATE task_queue SET status = ?, last_output = ?, retries = ?, updated_at = ? WHERE id = ?'
+  ).run(status, lastOutput, retries, new Date().toISOString(), id);
+}
+
+export function exportFullState(clientStorage?: Record<string, unknown>) {
+  return {
+    exportedAt: new Date().toISOString(),
+    project: 'SYSTEM_2810',
+    databaseEngine: 'node:sqlite',
+    databasePath: DB_PATH,
+    chatMessages: listChatMessages(),
+    agentMemory: listAgentMemory(),
+    taskQueue: listBackgroundTasks(),
+    clientStorage: clientStorage || {},
+  };
+}
+
+export function importFullState(payload: {
+  chatMessages?: ChatMessage[];
+  agentMemory?: AgentMemoryEntry[];
+  taskQueue?: BackgroundTask[];
+}) {
+  let importedChats = 0;
+  let importedMemory = 0;
+  let importedTasks = 0;
+
+  if (Array.isArray(payload.chatMessages)) {
+    for (const msg of payload.chatMessages) {
+      if (msg && msg.id && msg.content && msg.timestamp) {
+        saveChatMessage(msg);
+        importedChats++;
+      }
+    }
+  }
+  if (Array.isArray(payload.agentMemory)) {
+    for (const mem of payload.agentMemory) {
+      if (mem && mem.key && typeof mem.value === 'string') {
+        upsertAgentMemory(mem.key, mem.value);
+        importedMemory++;
+      }
+    }
+  }
+  if (Array.isArray(payload.taskQueue)) {
+    for (const t of payload.taskQueue) {
+      if (t && t.id && t.name && t.command) {
+        db.prepare(
+          `INSERT OR IGNORE INTO task_queue (id, name, command, status, retries, max_retries, last_output, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          t.id,
+          t.name,
+          t.command,
+          t.status || 'pending',
+          t.retries || 0,
+          t.maxRetries || 3,
+          t.lastOutput || '',
+          t.createdAt || new Date().toISOString(),
+          t.updatedAt || new Date().toISOString()
+        );
+        importedTasks++;
+      }
+    }
+  }
+
+  return { importedChats, importedMemory, importedTasks };
+}

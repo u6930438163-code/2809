@@ -1,0 +1,817 @@
+import fs from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { runArs360Evaluation } from '../src/lib/ars360';
+import { loadServerConfig, sanitizeOutput } from './config';
+import {
+  collectInfrastructureProfile,
+  execOnActiveHost,
+  listProcesses,
+  listServices,
+  listWorkspaceFiles,
+  resolveSafeWorkspacePath,
+} from './infra';
+import { getProvisioningArtifacts } from './provisioning';
+import { bastillaGitHubAutoSync } from './githubAutoSync';
+import { executeEbonHawk28SshMigration } from './migration';
+import { getActivePreviewRelayAgent, getActivePreviewRelayStatus } from './previewRelay';
+import {
+  checkpointDatabase,
+  enqueueTask,
+  listAgentMemory,
+  updateTaskResult,
+  upsertAgentMemory,
+} from './store';
+
+const execFileAsync = promisify(execFile);
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  requiresRole: 'bastilla-agent';
+}
+
+export const MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: 'host_inspect',
+    description: 'Pobiera rzeczywiste parametry CPU, RAM, dysku, OS, jądra oraz wirtualizacji aktywnego hosta.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'exec_diagnostic_command',
+    description: 'Wykonuje bezpieczne polecenie diagnostyczne na aktywnym hoście (lokalny sandbox lub zdalny SSH ebon_hawk_28).',
+    inputSchema: {
+      type: 'object',
+      properties: { command: { type: 'string' } },
+      required: ['command'],
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'ars360_diagnose',
+    description: 'Uruchamia pełny 8-etapowy silnik ARS-360 Kobayashi Maru V4 na rzeczywistych danych hosta.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'project_list_files',
+    description: 'Listuje pliki projektu SYSTEM 2810 w bezpiecznym zakresie katalogu roboczego.',
+    inputSchema: {
+      type: 'object',
+      properties: { dir: { type: 'string' } },
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'project_read_file',
+    description: 'Odczytuje zawartość wybranego pliku projektu (z redakcją sekretów).',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'run_unit_tests',
+    description: 'Uruchamia testy jednostkowe node:test dla silnika ARS-360.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'process_list',
+    description: 'Zwraca aktualną listę procesów (ps) z aktywnego hosta.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'service_status',
+    description: 'Zwraca stan usług systemd lub aktywnych procesów zaplecza.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'subagent_memory_save',
+    description: 'Zapisuje trwały wpis w pamięci SQLite subagenta Bastilla Mitek (klucz -> wartość).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        value: { type: 'string' },
+      },
+      required: ['key', 'value'],
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'subagent_enqueue_task',
+    description: 'Kolejkuje i wykonuje zadanie diagnostyczne na aktywnym hoście, zapisując wynik w task_queue SQLite.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        command: { type: 'string' },
+      },
+      required: ['name', 'command'],
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'ebon_hawk_28_migrate_over_ssh',
+    description:
+      'Sprawdza poświadczenia SSH/MCP/noVNC i wykonuje pełną migrację projektu SYSTEM 2810 (kod, SQLite, usługi systemd oraz pulpit XFCE/noVNC) na statek ebon_hawk_28.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'system_sync',
+    description:
+      'Synchronizuje stan SQLite (WAL checkpoint), pamięć agenta, profil infrastruktury oraz macierz ARS-360 po zmianach wprowadzonych przez czat.',
+    inputSchema: { type: 'object', properties: {} },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'si_ask',
+    description:
+      'Przekazuje zapytanie tekstowe (question + opcjonalny context) do aktywnego modelu SI subagenta Bastilla Mitek (GPT-OSS 20B / Cloudflare Workers AI / Gemini fallback) i zwraca rzeczywistą odpowiedź.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        context: { type: 'string' },
+      },
+      required: ['question'],
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'github_sync',
+    description:
+      'Wykonuje lub odczytuje status dwukierunkowej automatycznej synchronizacji GitHub (pull, merge, bezpieczny commit z wykluczeniem sekretów i push bez --force).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['sync', 'status', 'enable', 'disable'] },
+        intervalSec: { type: 'number' },
+      },
+    },
+    requiresRole: 'bastilla-agent',
+  },
+];
+
+export const MCP_RESOURCES = [
+  {
+    uri: 'bastilla://infra/profile',
+    name: 'Active Host Infrastructure Profile',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://provisioning/cloud-init.yaml',
+    name: 'Debian 13 Trixie Cloud-Init (ebon-hawk-28)',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'bastilla://provisioning/install-bastilla-os.sh',
+    name: 'Bastilla OS Installer Script',
+    mimeType: 'text/x-shellscript',
+  },
+  {
+    uri: 'bastilla://provisioning/bastilla-systemd-units.conf',
+    name: 'Bastilla OS Systemd Services',
+    mimeType: 'text/plain',
+  },
+  {
+    uri: 'bastilla://sync/status',
+    name: 'SYSTEM 2810 Bidirectional GitHub Auto-Sync Status',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://mcp/bridge',
+    name: 'Bridge 2809 Outbound-Preview Relay Status',
+    mimeType: 'application/json',
+  },
+];
+
+const BLOCKED_COMMAND_PATTERNS = [
+  /\brm\s+-rf\s+\//i,
+  /\bmkfs\b/i,
+  /\bdd\s+if=/i,
+  /\bshutdown\b/i,
+  /\breboot\b/i,
+  /\bprintenv\b/i,
+  /env\s*$/i,
+  /GEMINI_API_KEY|GPT_OSS_API_KEY|EBON_HAWK_28_SSH_PRIVATE_KEY|EBON_HAWK_28_MCP_TOKEN|ALEX_1_SSH_PRIVATE_KEY|ALEX_1_MCP_TOKEN|RELAY_AGENT_TOKEN|MCP_AUTH_TOKEN|CF_EDGE_MCP_TOKEN|BACKEND_AUTH_TOKEN|MCP_WRITE_TOKEN|RELAY_CHATGPT_TOKEN/i,
+];
+
+export async function callMcpTool(
+  name: string,
+  args: Record<string, unknown> = {},
+  timeoutMs = 8000
+): Promise<{
+  ok: boolean;
+  output: unknown;
+  durationMs: number;
+  hostId: string;
+  exitCode: number;
+  command: string;
+}> {
+  const started = Date.now();
+  const cfg = loadServerConfig();
+
+  // If remote ebon_hawk_28 MCP is configured, forward JSON-RPC tools/call with timeout & auth token
+  if (cfg.vesselMcpUrl && cfg.vesselMcpToken) {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), timeoutMs);
+      const resp = await fetch(`${cfg.vesselMcpUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.vesselMcpToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Date.now(),
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(t);
+      if (resp.ok) {
+        const json = await resp.json();
+        return {
+          ok: !json.error,
+          output: json.result ?? json.error,
+          durationMs: Date.now() - started,
+          hostId: `ebon-hawk-28-mcp (${cfg.vesselMcpUrl})`,
+          exitCode: json.error ? 1 : 0,
+          command: `mcp:tools/call:${name}`,
+        };
+      }
+    } catch {
+      // Fall through to local MCP server if remote MCP is unreachable
+    }
+  }
+
+  switch (name) {
+    case 'host_inspect': {
+      const profile = await collectInfrastructureProfile();
+      return {
+        ok: true,
+        output: profile,
+        durationMs: Date.now() - started,
+        hostId: profile.hostname,
+        exitCode: 0,
+        command: 'host_inspect (uname, os-release, free, df, lscpu)',
+      };
+    }
+
+    case 'exec_diagnostic_command': {
+      const command = String(args.command || '').trim();
+      if (!command) {
+        return {
+          ok: false,
+          output: { error: 'Brak parametru command' },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-policy',
+          exitCode: 1,
+          command: 'exec_diagnostic_command',
+        };
+      }
+      if (BLOCKED_COMMAND_PATTERNS.some((p) => p.test(command))) {
+        return {
+          ok: false,
+          output: {
+            error:
+              'Polecenie zablokowane przez politykę bezpieczeństwa bastilla-agent (ochrona sekretów i operacji destrukcyjnych).',
+          },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-policy',
+          exitCode: 126,
+          command,
+        };
+      }
+      const res = await execOnActiveHost(command);
+      return {
+        ok: res.exitCode === 0,
+        output: {
+          stdout: sanitizeOutput(res.stdout, cfg),
+          stderr: sanitizeOutput(res.stderr, cfg),
+          exitCode: res.exitCode,
+        },
+        durationMs: res.durationMs,
+        hostId: res.hostId,
+        exitCode: res.exitCode,
+        command,
+      };
+    }
+
+    case 'ars360_diagnose': {
+      const infra = await collectInfrastructureProfile();
+      const verificationPlaceholder = {
+        API_CONNECTION_STATUS: cfg.geminiApiKey ? ('FALLBACK_CONNECTED' as const) : ('UNCONFIGURED' as const),
+        AUTHENTICATION_STATUS: cfg.geminiApiKey ? ('AUTHENTICATED' as const) : ('MISSING_KEY' as const),
+        ACTUAL_PROVIDER: cfg.gptOssApiKey && cfg.gptOssBaseUrl ? 'GPT-OSS Endpoint' : 'Google Gemini API',
+        ACTUAL_MODEL_ID: cfg.gptOssApiKey && cfg.gptOssBaseUrl ? cfg.gptOssModel : 'gemini-4-hydrogen',
+        AGENT_CONNECTION_STATUS: cfg.gptOssApiKey && cfg.gptOssBaseUrl ? ('GPT_OSS_ACTIVE' as const) : ('GEMINI_FALLBACK_ACTIVE' as const),
+        MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
+        EBON_HAWK_28_CONNECTION_STATUS:
+          infra.target === 'EBON_HAWK_28_REMOTE'
+            ? ('CONNECTED_SSH' as const)
+            : infra.target === 'EBON_HAWK_28_LOCAL_VM'
+            ? ('CONNECTED_LOCAL_VM' as const)
+            : ('BLOCKED_MISSING_CREDENTIALS' as const),
+        EXECUTION_ENVIRONMENT: `${infra.environmentClass} (${infra.virtualization})`,
+        REAL_RESPONSE_LATENCY: 'measured-on-demand',
+        latencyMs: null,
+        primaryAgentConfigured: Boolean(cfg.gptOssApiKey && cfg.gptOssBaseUrl),
+        primaryAgentError:
+          cfg.gptOssApiKey && cfg.gptOssBaseUrl
+            ? null
+            : 'Brak GPT_OSS_API_KEY lub GPT_OSS_BASE_URL',
+        fallbackActive: !(cfg.gptOssApiKey && cfg.gptOssBaseUrl),
+        environmentClass: infra.environmentClass,
+        secrets: [],
+        checkedAt: new Date().toISOString(),
+      };
+      const report = runArs360Evaluation(infra, verificationPlaceholder);
+      return {
+        ok: true,
+        output: report,
+        durationMs: Date.now() - started,
+        hostId: infra.hostname,
+        exitCode: 0,
+        command: 'ars360_diagnose',
+      };
+    }
+
+    case 'project_list_files': {
+      const files = await listWorkspaceFiles(String(args.dir || '.'));
+      return {
+        ok: true,
+        output: files,
+        durationMs: Date.now() - started,
+        hostId: 'workspace',
+        exitCode: 0,
+        command: `ls ${String(args.dir || '.')}`,
+      };
+    }
+
+    case 'project_read_file': {
+      const rel = String(args.path || '');
+      const full = resolveSafeWorkspacePath(rel);
+      const raw = await fs.readFile(full, 'utf8');
+      return {
+        ok: true,
+        output: {
+          path: rel,
+          content: sanitizeOutput(raw.slice(0, 12000), cfg),
+          truncated: raw.length > 12000,
+        },
+        durationMs: Date.now() - started,
+        hostId: 'workspace',
+        exitCode: 0,
+        command: `read ${rel}`,
+      };
+    }
+
+    case 'run_unit_tests': {
+      try {
+        const { stdout, stderr } = await execFileAsync(
+          process.execPath,
+          [
+            '--import',
+            'tsx',
+            '--test',
+            'src/lib/ars360.test.ts',
+            'server/store.test.ts',
+            'server/access.test.ts',
+            'server/previewRelay.test.ts',
+            'server/ai.test.ts',
+            'server/githubAutoSync.test.ts',
+            'arsdns/arsdns.test.ts',
+          ],
+          { timeout: 30000, env: { PATH: process.env.PATH, LANG: 'C.UTF-8' } }
+        );
+        return {
+          ok: true,
+          output: { stdout: stdout.trim(), stderr: stderr.trim() },
+          durationMs: Date.now() - started,
+          hostId: 'workspace',
+          exitCode: 0,
+          command:
+            'npx --yes tsx --test src/lib/ars360.test.ts server/store.test.ts server/previewRelay.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+        };
+      } catch (err: unknown) {
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        return {
+          ok: false,
+          output: { stdout: e.stdout || '', stderr: e.stderr || e.message || '' },
+          durationMs: Date.now() - started,
+          hostId: 'workspace',
+          exitCode: 1,
+          command:
+            'npx --yes tsx --test src/lib/ars360.test.ts server/store.test.ts server/previewRelay.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+        };
+      }
+    }
+
+    case 'process_list': {
+      const procs = await listProcesses();
+      return {
+        ok: true,
+        output: procs,
+        durationMs: Date.now() - started,
+        hostId: 'active-host',
+        exitCode: 0,
+        command: 'ps -eo pid,user,pcpu,pmem,stat,comm --sort=-pcpu',
+      };
+    }
+
+    case 'service_status': {
+      const services = await listServices();
+      return {
+        ok: true,
+        output: services,
+        durationMs: Date.now() - started,
+        hostId: 'active-host',
+        exitCode: 0,
+        command: 'systemctl list-units --type=service',
+      };
+    }
+
+    case 'subagent_memory_save': {
+      const key = String(args.key || '').trim().slice(0, 120);
+      const value = sanitizeOutput(String(args.value || '').trim().slice(0, 2000), cfg);
+      if (!key || !value) {
+        return {
+          ok: false,
+          output: { error: 'Wymagane pola: key oraz value' },
+          durationMs: Date.now() - started,
+          hostId: 'sqlite-store',
+          exitCode: 1,
+          command: 'subagent_memory_save',
+        };
+      }
+      upsertAgentMemory(key, value);
+      return {
+        ok: true,
+        output: { saved: true, key, totalEntries: listAgentMemory().length },
+        durationMs: Date.now() - started,
+        hostId: 'sqlite-store',
+        exitCode: 0,
+        command: `memory.set(${key})`,
+      };
+    }
+
+    case 'subagent_enqueue_task': {
+      const taskName = String(args.name || 'subagent-task').trim().slice(0, 120);
+      const command = String(args.command || '').trim();
+      if (!command) {
+        return {
+          ok: false,
+          output: { error: 'Brak parametru command' },
+          durationMs: Date.now() - started,
+          hostId: 'sqlite-store',
+          exitCode: 1,
+          command: 'subagent_enqueue_task',
+        };
+      }
+      if (BLOCKED_COMMAND_PATTERNS.some((p) => p.test(command))) {
+        return {
+          ok: false,
+          output: { error: 'Polecenie zablokowane przez politykę bezpieczeństwa bastilla-agent.' },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-policy',
+          exitCode: 126,
+          command,
+        };
+      }
+      const task = enqueueTask(taskName, command);
+      const res = await execOnActiveHost(command);
+      const cleanOut = sanitizeOutput((res.stdout || res.stderr || '').slice(0, 4000), cfg);
+      updateTaskResult(
+        task.id,
+        res.exitCode === 0 ? 'completed' : 'failed',
+        cleanOut,
+        res.exitCode === 0 ? 0 : 1
+      );
+      return {
+        ok: res.exitCode === 0,
+        output: {
+          taskId: task.id,
+          name: taskName,
+          status: res.exitCode === 0 ? 'completed' : 'failed',
+          exitCode: res.exitCode,
+          output: cleanOut,
+        },
+        durationMs: res.durationMs,
+        hostId: res.hostId,
+        exitCode: res.exitCode,
+        command,
+      };
+    }
+
+    case 'ebon_hawk_28_migrate_over_ssh':
+    case 'alex1_migrate_over_ssh': {
+      const migration = await executeEbonHawk28SshMigration();
+      return {
+        ok: migration.status === 'DEPLOYED_VERIFIED',
+        output: migration,
+        durationMs: Date.now() - started,
+        hostId: migration.targetHost || 'ebon-hawk-28-unconfigured',
+        exitCode: migration.status === 'DEPLOYED_VERIFIED' ? 0 : 126,
+        command: 'ebon_hawk_28_migrate_over_ssh (SFTP + build + systemd + MCP + noVNC)',
+      };
+    }
+
+    case 'system_sync': {
+      const syncedAt = new Date().toISOString();
+      upsertAgentMemory('last_system_sync', syncedAt);
+      const dbStats = checkpointDatabase();
+      const infra = await collectInfrastructureProfile();
+      return {
+        ok: true,
+        output: {
+          syncedAt,
+          database: dbStats,
+          hostname: infra.hostname,
+          environmentClass: infra.environmentClass,
+          osName: infra.osName,
+        },
+        durationMs: Date.now() - started,
+        hostId: infra.hostname,
+        exitCode: 0,
+        command: 'system_sync (SQLite WAL checkpoint + infra refresh)',
+      };
+    }
+
+    case 'si_ask': {
+      const question = String(args.question || '').trim().slice(0, 2000);
+      const context = String(args.context || '').trim().slice(0, 8000);
+      if (!question) {
+        return {
+          ok: false,
+          output: { error: 'Wymagany niepusty parametr question' },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-mitek',
+          exitCode: 1,
+          command: 'si_ask',
+        };
+      }
+      if (/^\/2809(?:\s|$)/i.test(question)) {
+        return {
+          ok: false,
+          output: { error: 'TEXT_ONLY_RELAY: starsze polecenia /2809 nie są przyjmowane.' },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-policy',
+          exitCode: 1,
+          command: 'si_ask',
+        };
+      }
+      const { runAgentChatTurn } = await import('./ai');
+      const prompt = context ? `Kontekst z mostu MCP:\n${context}\n\nZapytanie:\n${question}` : question;
+      const reply = await runAgentChatTurn({ message: prompt, history: [] });
+      return {
+        ok: true,
+        output: {
+          reply: sanitizeOutput(reply.content, cfg),
+          model: reply.modelId,
+          provider: reply.provider,
+          fallbackUsed: reply.fallbackUsed,
+          latencyMs: reply.latencyMs,
+          toolsInvoked: reply.executionDetails.map((d) => ({
+            name: d.tool,
+            ok: d.exitCode === 0,
+          })),
+        },
+        durationMs: Date.now() - started,
+        hostId: 'bastilla-mitek',
+        exitCode: 0,
+        command: 'si_ask (Bastilla Mitek)',
+      };
+    }
+
+    case 'github_sync': {
+      const action = String(args.action || 'sync').toLowerCase();
+      const intervalSec = typeof args.intervalSec === 'number' ? args.intervalSec : undefined;
+      let status;
+      if (action === 'status') {
+        status = bastillaGitHubAutoSync.getStatus();
+      } else if (action === 'enable') {
+        status = bastillaGitHubAutoSync.setEnabled(true, intervalSec);
+      } else if (action === 'disable') {
+        status = bastillaGitHubAutoSync.setEnabled(false, intervalSec);
+      } else {
+        status = await bastillaGitHubAutoSync.runNow();
+      }
+      const ok = status.lastStatus !== 'ERROR' && status.lastStatus !== 'CONFLICT_DIVERGED';
+      return {
+        ok,
+        output: status,
+        durationMs: Date.now() - started,
+        hostId: 'github-sync',
+        exitCode: ok ? 0 : 1,
+        command: `github_sync (${action})`,
+      };
+    }
+
+    default:
+      return {
+        ok: false,
+        output: { error: `Nieznane narzędzie MCP: ${name}` },
+        durationMs: Date.now() - started,
+        hostId: 'mcp-server',
+        exitCode: 1,
+        command: name,
+      };
+  }
+}
+
+export async function handleMcpJsonRpc(body: {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}) {
+  const id = body.id ?? 1;
+  const method = body.method || '';
+  const params = body.params || {};
+
+  switch (method) {
+    case 'initialize':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2025-03-26',
+          serverInfo: {
+            name: 'bastilla-os-mcp-bridge',
+            version: '1.1.0',
+          },
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+          },
+          agentAccount: 'bastilla-agent',
+        },
+      };
+
+    case 'notifications/initialized':
+      return {
+        jsonrpc: '2.0',
+        id: body.id ?? null,
+        result: {
+          acknowledged: true,
+          initialized: true,
+          protocolVersion: '2025-03-26',
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+    case 'ping':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          pong: true,
+          timestamp: new Date().toISOString(),
+        },
+      };
+
+    case 'tools/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { tools: MCP_TOOLS },
+      };
+
+    case 'tools/call': {
+      const toolName = String(params.name || '');
+      const toolArgs = (params.arguments as Record<string, unknown>) || {};
+      const res = await callMcpTool(toolName, toolArgs);
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(res.output, null, 2),
+            },
+          ],
+          isError: !res.ok,
+          meta: {
+            durationMs: res.durationMs,
+            hostId: res.hostId,
+            exitCode: res.exitCode,
+          },
+        },
+      };
+    }
+
+    case 'resources/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { resources: MCP_RESOURCES },
+      };
+
+    case 'resources/read': {
+      const uri = String(params.uri || '');
+      if (uri === 'bastilla://infra/profile') {
+        const infra = await collectInfrastructureProfile();
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(infra, null, 2) }],
+          },
+        };
+      }
+      if (uri === 'bastilla://sync/status') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(bastillaGitHubAutoSync.getStatus(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      if (uri === 'bastilla://mcp/bridge') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(getActivePreviewRelayStatus(), null, 2),
+              },
+            ],
+          },
+        };
+      }
+      const artifacts = getProvisioningArtifacts();
+      const match = artifacts.find((a) => `bastilla://provisioning/${a.filename}` === uri);
+      if (match) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'text/plain', text: match.content }],
+          },
+        };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Nieznany zasób MCP: ${uri}` },
+      };
+    }
+
+    case 'heartbeat':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          status: 'alive',
+          timestamp: new Date().toISOString(),
+          agent: 'bastilla-agent',
+          relay: getActivePreviewRelayStatus(),
+        },
+      };
+
+    case 'reconnect': {
+      const relayAgent = getActivePreviewRelayAgent();
+      const relayReconnected = relayAgent ? relayAgent.reconnect() : false;
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          reconnected: true,
+          relayReconnected,
+          relay: getActivePreviewRelayStatus(),
+          timestamp: new Date().toISOString(),
+        },
+      };
+    }
+
+    default:
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Nieobsługiwana metoda MCP: ${method}` },
+      };
+  }
+}

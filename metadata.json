@@ -1,6 +1,6 @@
 {
-  "name": "Gpt20B",
-  "description": "System linux ",
+  "name": "Bastilla OS — SYSTEM 2810",
+  "description": "SYSTEM 2810 infrastructure control plane for Alex_1 Debian 13 Trixie orchestration, MCP bridge, interactive PTY terminal, ARS-360 Kobayashi Maru V4 diagnostics, and GPT-OSS 20B / Gemini AI operations.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
