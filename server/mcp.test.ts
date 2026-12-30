@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { callMcpTool, handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './mcp';
+
+test('handleMcpJsonRpc supports initialize, protocol negotiation, ping, notifications, resources, and JSON-RPC error codes', async () => {
+  // Default latest protocol + numeric id 0 preservation
+  const initLatest = await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 0,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26' },
+  });
+  assert.equal(initLatest.id, 0);
+  assert.ok('result' in initLatest);
+  assert.equal(initLatest.result.protocolVersion, '2025-03-26');
+  assert.deepEqual(initLatest.result.supportedProtocolVersions, SUPPORTED_MCP_PROTOCOLS);
+
+  // Negotiates older supported protocol version cleanly
+  const initLegacy = await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'init-2',
+    method: 'initialize',
+    params: { protocolVersion: '2024-11-05' },
+  });
+  assert.equal(initLegacy.id, 'init-2');
+  assert.ok('result' in initLegacy);
+  assert.equal(initLegacy.result.protocolVersion, '2024-11-05');
+
+  // Ping & notifications
+  const ping = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'p1', method: 'ping' });
+  assert.ok('result' in ping && ping.result.pong === true);
+
+  const notifInit = await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.ok('result' in notifInit && notifInit.result.acknowledged === true);
+
+  const notifCancel = await handleMcpJsonRpc({ jsonrpc: '2.0', method: 'notifications/cancelled' });
+  assert.ok('result' in notifCancel && notifCancel.result.cancelled === true);
+
+  // tools/list includes pdf_generate and si2809_* tools
+  const toolsList = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'tl', method: 'tools/list' });
+  assert.ok('result' in toolsList);
+  const names = new Set((toolsList.result.tools as Array<{ name: string }>).map((t) => t.name));
+  for (const requiredTool of ['pdf_generate', 'si2809_status', 'si2809_ask', 'si2809_result']) {
+    assert.equal(names.has(requiredTool), true, `Missing MCP tool: ${requiredTool}`);
+  }
+  assert.equal((toolsList.result.tools as unknown[]).length, MCP_TOOLS.length);
+
+  // resources/list & resources/read
+  const resList = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'rl', method: 'resources/list' });
+  assert.ok('result' in resList && Array.isArray(resList.result.resources) && resList.result.resources.length > 0);
+  const resRead = await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'rr',
+    method: 'resources/read',
+    params: { uri: 'bastilla://sync/status' },
+  });
+  assert.ok('result' in resRead && Array.isArray(resRead.result.contents));
+
+  // Error handling (-32600, -32601, -32602)
+  const invalidReq = await handleMcpJsonRpc({ jsonrpc: '1.0', id: 'bad', method: 'ping' });
+  assert.ok('error' in invalidReq && invalidReq.error.code === -32600);
+
+  const badParams = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'bp', method: 'tools/call', params: {} });
+  assert.ok('error' in badParams && badParams.error.code === -32602);
+
+  const unknownMethod = await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'um', method: 'unknown/method' });
+  assert.ok('error' in unknownMethod && unknownMethod.error.code === -32601);
+});
+
+test('pdf_generate via MCP tools/call produces a real PDF with Polish diacritics and exact SHA-256', async () => {
+  const rpcResp = await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'pdf-test-1',
+    method: 'tools/call',
+    params: {
+      name: 'pdf_generate',
+      arguments: {
+        title: 'Raport Techniczny SYSTEM 2810 — Zażółć gęślą jaźń',
+        author: 'Bastilla Mitek',
+        theme: 'Raport badawczy',
+        body: '# Weryfikacja znaków polskich\n\nTest UTF-8: **ą ć ę ł ń ó ś ź ż Ą Ć Ę Ł Ń Ó Ś Ź Ż**.\n\n- Moduł MCP: `pdf_generate`\n- Kod weryfikacji: `2809`',
+      },
+    },
+  });
+
+  assert.ok('result' in rpcResp);
+  assert.equal(rpcResp.result.isError, false);
+  const contentText = (rpcResp.result.content as Array<{ text: string }>)[0]?.text;
+  assert.ok(contentText);
+
+  const parsed = JSON.parse(contentText) as {
+    mimeType: string;
+    encoding: string;
+    data: string;
+    bytes: number;
+    sha256: string;
+  };
+  assert.equal(parsed.mimeType, 'application/pdf');
+  assert.equal(parsed.encoding, 'base64');
+  assert.ok(parsed.bytes > 1000);
+  assert.match(parsed.sha256, /^[0-9a-f]{64}$/);
+
+  const rawPdf = Buffer.from(parsed.data, 'base64');
+  assert.equal(rawPdf.length, parsed.bytes);
+  assert.equal(rawPdf.subarray(0, 5).toString('ascii'), '%PDF-');
+  assert.ok(rawPdf.includes(Buffer.from('%%EOF', 'ascii')));
+  assert.equal(createHash('sha256').update(rawPdf).digest('hex'), parsed.sha256);
+
+  // Invalid theme/title must return bounded structured tool error (ok: false)
+  const invalidPdf = await callMcpTool('pdf_generate', {
+    title: '',
+    body: 'Treść',
+    theme: 'NieistniejącySzablon',
+  });
+  assert.equal(invalidPdf.ok, false);
+  assert.equal(invalidPdf.exitCode, 1);
+});
+
+test('si2809_status, si2809_ask and si2809_result enforce strict parameter validation and clean error reporting', async () => {
+  const statusRes = await callMcpTool('si2809_status', {});
+  assert.equal(statusRes.command, 'si2809_status');
+  const out = statusRes.output as Record<string, unknown>;
+  assert.ok('localRelay' in out);
+  assert.ok('edge' in out);
+
+  const badAsk = await callMcpTool('si2809_ask', { question: '   ' });
+  assert.equal(badAsk.ok, false);
+  assert.equal((badAsk.output as { code: string }).code, 'INVALID_QUESTION');
+
+  const badResult = await callMcpTool('si2809_result', { requestId: 'too-short' });
+  assert.equal(badResult.ok, false);
+  assert.equal((badResult.output as { code: string }).code, 'INVALID_REQUEST_ID');
+});
