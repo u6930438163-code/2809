@@ -1,7 +1,17 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+
+const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-ai-test-'));
+process.env.BASTILLA_DATA_DIR = testDataDir;
+test.after(() => {
+  fs.rmSync(testDataDir, { recursive: true, force: true });
+});
+
+const {
   buildFallbackToolSummary,
   buildGeminiStepListInput,
   detectRequiredMcpPreflightCalls,
@@ -13,8 +23,8 @@ import {
   resolveVllmEndpoints,
   runAgentChatTurn,
   shouldAttachSystemTools,
-} from './ai';
-import { callMcpTool } from './mcp';
+} = await import('./ai');
+const { callMcpTool } = await import('./mcp');
 
 test('shouldAttachSystemTools distinguishes casual conversation from engineering/MCP missions', () => {
   assert.equal(shouldAttachSystemTools('Cześć Bastilla, jak się dzisiaj masz?'), false);
