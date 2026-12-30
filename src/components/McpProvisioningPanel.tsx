@@ -51,6 +51,45 @@ export function McpProvisioningPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [migratingVessel, setMigratingVessel] = useState(false);
   const [migrationReport, setMigrationReport] = useState<EbonHawk28MigrationReport | null>(null);
+  const [reverseTestBusy, setReverseTestBusy] = useState(false);
+  const [reverseTestResult, setReverseTestResult] = useState<{
+    ok: boolean;
+    testBranch: string;
+    remoteCommitSha: string | null;
+    localPulledSha: string | null;
+    contentMatched: boolean;
+    latencyMs: number;
+    error?: string;
+  } | null>(null);
+
+  const runReverseSyncTest = async () => {
+    setReverseTestBusy(true);
+    try {
+      const resp = await apiFetch('/api/github/sync/reverse-test', { method: 'POST' });
+      const data = (await resp.json()) as {
+        ok: boolean;
+        testBranch: string;
+        remoteCommitSha: string | null;
+        localPulledSha: string | null;
+        contentMatched: boolean;
+        latencyMs: number;
+        error?: string;
+      };
+      setReverseTestResult(data);
+    } catch (err: unknown) {
+      setReverseTestResult({
+        ok: false,
+        testBranch: '---',
+        remoteCommitSha: null,
+        localPulledSha: null,
+        contentMatched: false,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : 'Błąd testu dwukierunkowego',
+      });
+    } finally {
+      setReverseTestBusy(false);
+    }
+  };
 
   const runVesselMigration = async () => {
     setMigratingVessel(true);
@@ -159,6 +198,15 @@ export function McpProvisioningPanel({
               }`}
             >
               {githubAutoSync?.enabled ? 'Auto-sync: WŁĄCZONY' : 'Auto-sync: WYŁĄCZONY'}
+            </button>
+            <button
+              type="button"
+              disabled={reverseTestBusy || syncingGithub}
+              onClick={() => void runReverseSyncTest()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5 text-sky-400" />
+              {reverseTestBusy ? 'Testowanie...' : 'Test dwukierunkowy (Pull/Push)'}
             </button>
             <button
               type="button"
@@ -273,7 +321,10 @@ export function McpProvisioningPanel({
                 <div className="text-slate-500">HEAD / Origin</div>
                 <div className="text-slate-200">
                   {githubAutoSync.headSha ? githubAutoSync.headSha.slice(0, 8) : '---'} /{' '}
-                  {githubAutoSync.remoteSha ? githubAutoSync.remoteSha.slice(0, 8) : '---'}
+                  {githubAutoSync.remoteSha ? githubAutoSync.remoteSha.slice(0, 8) : '---'}{' '}
+                  <span className={githubAutoSync.shaVerified ? 'text-emerald-300' : 'text-amber-300'}>
+                    {githubAutoSync.shaVerified ? '(SHA OK)' : '(rozbieżność)'}
+                  </span>
                 </div>
               </div>
               <div className="p-2 rounded bg-[#121824] border border-slate-800/80">
@@ -287,6 +338,33 @@ export function McpProvisioningPanel({
                 <div className="text-slate-200">{githubAutoSync.ticksCompleted}</div>
               </div>
             </div>
+
+            {githubAutoSync.conflicts.length > 0 && (
+              <div className="p-2.5 rounded bg-amber-950/40 border border-amber-800/70 space-y-1 text-[11px] text-amber-200">
+                <div className="font-semibold">
+                  Wykryto rozbieżność scalania ({githubAutoSync.conflicts.length} plików) — zachowano obie wersje:
+                </div>
+                {githubAutoSync.conflicts.map((c) => (
+                  <div key={`${c.filePath}-${c.localSha}`} className="text-amber-300/90">
+                    {c.filePath}: lokalna ({c.localSnapshotPath}) · zdalna ({c.remoteSnapshotPath})
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {reverseTestResult && (
+              <div
+                className={`p-2.5 rounded border text-[11px] ${
+                  reverseTestResult.ok
+                    ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
+                    : 'bg-rose-950/30 border-rose-800/60 text-rose-200'
+                }`}
+              >
+                {reverseTestResult.ok
+                  ? `Test dwukierunkowy OK (${reverseTestResult.testBranch} · remote=${reverseTestResult.remoteCommitSha?.slice(0, 8)} == local=${reverseTestResult.localPulledSha?.slice(0, 8)} · ${reverseTestResult.latencyMs}ms)`
+                  : `Test dwukierunkowy nieudany: ${reverseTestResult.error || 'rozbieżność SHA lub treści'}`}
+              </div>
+            )}
 
             {githubAutoSync.lastDetail && (
               <div className="text-slate-300 leading-relaxed">{githubAutoSync.lastDetail}</div>

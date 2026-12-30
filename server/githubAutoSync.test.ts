@@ -389,3 +389,93 @@ test('older snapshot cannot strip pdfmake from an integrated PDF Studio',async()
     assert.equal(fs.readFileSync(file,'utf8'),'{}');
   } finally {sync.stop();fx.cleanup()}
 });
+
+test('BastillaGitHubAutoSync deduplicates conflict snapshots across repeated retries on identical divergence', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.writeFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'line 1\n', 'utf8');
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'main',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    assert.equal((await syncer.runNow()).lastStatus, 'SYNCED');
+
+    runGit(fx.root, ['clone', '-b', 'main', fx.bareDir, fx.peerDir]);
+    runGit(fx.peerDir, ['config', 'user.name', 'Peer']);
+    runGit(fx.peerDir, ['config', 'user.email', 'peer@example.com']);
+    fs.writeFileSync(path.join(fx.peerDir, 'shared.txt'), 'remote diverged line\n', 'utf8');
+    runGit(fx.peerDir, ['add', 'shared.txt']);
+    runGit(fx.peerDir, ['commit', '-m', 'remote diverge']);
+    runGit(fx.peerDir, ['push', 'origin', 'main']);
+
+    fs.writeFileSync(path.join(fx.workspaceDir, 'shared.txt'), 'local diverged line\n', 'utf8');
+    const firstConflict = await syncer.runNow();
+    assert.equal(firstConflict.lastStatus, 'CONFLICT_DIVERGED');
+    assert.equal(firstConflict.conflicts.length, 1);
+    const firstSnapPath = firstConflict.conflicts[0].localSnapshotPath;
+
+    const conflictsRoot = path.join(fx.workspaceDir, 'data', 'sync-conflicts');
+    const dirsAfterFirst = fs.readdirSync(conflictsRoot);
+    assert.equal(dirsAfterFirst.length, 1);
+
+    // Repeat runNow() on exact same unresolved conflict -> must reuse existing snapshot dir instead of spamming
+    await new Promise((r) => setTimeout(r, 20));
+    const secondConflict = await syncer.runNow();
+    assert.equal(secondConflict.lastStatus, 'CONFLICT_DIVERGED');
+    assert.equal(secondConflict.conflicts.length, 1);
+    assert.equal(secondConflict.conflicts[0].localSnapshotPath, firstSnapPath);
+    assert.equal(fs.readdirSync(conflictsRoot).length, 1);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('verifyContinuity protects bastilla_1 VM provisioning & MCP preflight markers and leaves index unstaged on abort', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.mkdirSync(path.join(fx.workspaceDir, 'server'), { recursive: true });
+    const aiFile = path.join(fx.workspaceDir, 'server', 'ai.ts');
+    const mcpFile = path.join(fx.workspaceDir, 'server', 'mcp.ts');
+    fs.writeFileSync(
+      aiFile,
+      'export function detectRequiredMcpPreflightCalls() {} export function executeDeterministicVesselCommand() {} const pdfHint = true;',
+      'utf8'
+    );
+    fs.writeFileSync(mcpFile, 'export const tool = "vessel_vm_provision";', 'utf8');
+
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'main',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    assert.equal((await syncer.runNow()).lastStatus, 'SYNCED');
+
+    // Old snapshot strips detectRequiredMcpPreflightCalls -> blocked cleanly & index remains clean
+    fs.writeFileSync(aiFile, 'export function legacyChat() {}', 'utf8');
+    const blocked = await syncer.runNow();
+    assert.equal(blocked.lastStatus, 'CONFLICT_DIVERGED');
+    assert.equal(runGit(fx.workspaceDir, ['diff', '--cached', '--name-only']), '');
+    assert.equal(fs.readFileSync(aiFile, 'utf8'), 'export function legacyChat() {}');
+
+    // Restoring markers allows bidirectional sync to succeed again
+    fs.writeFileSync(
+      aiFile,
+      'export function detectRequiredMcpPreflightCalls() {} export function executeDeterministicVesselCommand() {} const pdfHint = true; // v2',
+      'utf8'
+    );
+    const recovered = await syncer.runNow();
+    assert.equal(recovered.lastStatus, 'SYNCED');
+  } finally {
+    fx.cleanup();
+  }
+});
+
