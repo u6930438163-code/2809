@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "system-2810",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/ws/*"]
+  },
+  "vars": {
+    "CLOUDFLARE_WORKER_NAME": "system-2810",
+    "GITHUB_REPOSITORY": "u6930438163-code/2809",
+    "GITHUB_BRANCH": "main",
+    "LEGACY_WORKER_URL": "https://ship-2809-edge.bastilla-u6930438163.workers.dev",
+    "VLLM_MODEL": "openai/gpt-oss-20b"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SYSTEM_2810_DO",
+        "class_name": "System2810CoordinatorDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["System2810CoordinatorDO"]
+    }
+  ],
+  "triggers": {
+    "crons": []
+  }
+}
