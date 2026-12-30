@@ -10,8 +10,9 @@ import {
   recordSubagentTurnTelemetry,
 } from './subagentBridge';
 import { getSecretsInventory, loadServerConfig, sanitizeOutput } from './config';
-import { collectInfrastructureProfile, isSshConfigured, execSshCommand } from './infra';
+import { collectInfrastructureProfile } from './infra';
 import { MCP_TOOLS } from './mcp';
+import { probeEbonHawk28Bridge } from './vesselBridge';
 
 import type { VllmExclusiveMode } from './config';
 
