@@ -73,10 +73,26 @@ export default function App() {
   const [terminalTested, setTerminalTested] = useState(false);
   const [mcpTested, setMcpTested] = useState(false);
 
+  const parseStoredChatMessages = (raw: string | null): ChatMessage[] => {
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is ChatMessage =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ChatMessage).content === 'string' &&
+          ((item as ChatMessage).role === 'user' || (item as ChatMessage).role === 'assistant')
+      );
+    } catch {
+      return [];
+    }
+  };
+
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
-      const saved = localStorage.getItem(CHAT_STORAGE_KEY);
-      return saved ? (JSON.parse(saved) as ChatMessage[]) : [];
+      return parseStoredChatMessages(localStorage.getItem(CHAT_STORAGE_KEY));
     } catch {
       return [];
     }
@@ -111,8 +127,7 @@ export default function App() {
       try {
         let localSnapshot: ChatMessage[] = [];
         try {
-          const raw = localStorage.getItem(CHAT_STORAGE_KEY);
-          if (raw) localSnapshot = JSON.parse(raw) as ChatMessage[];
+          localSnapshot = parseStoredChatMessages(localStorage.getItem(CHAT_STORAGE_KEY));
         } catch {
           localSnapshot = [];
         }
