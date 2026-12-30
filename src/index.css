@@ -1,6 +1,6 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 @import "@xterm/xterm/css/xterm.css";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {

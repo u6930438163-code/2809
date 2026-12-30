@@ -232,3 +232,62 @@ test('login cannot be claimed without a configured bootstrap secret', async t =>
   });
   assert.equal(response.status,403);
 });
+
+test('public static/Vite ES module GET requests succeed with iframe Origin while /api/* and non-GET remain protected', async (t) => {
+  const app = express();
+  const token = randomBytes(32).toString('hex');
+  secureOperator(app, { OPERATOR_TOKEN: token }, { ephemeralStore: true });
+  app.get('/src/main.tsx', (_req, res) => res.type('text/javascript').send('export {}'));
+  app.post('/non-api-action', (_req, res) => res.sendStatus(200));
+  app.get('/api/protected', (_req, res) => res.json({ ok: true }));
+
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+  });
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = 'http://127.0.0.1:' + addr.port;
+
+  // ES module script loaded in AI Studio preview frame with proxy Origin must NOT 403
+  const moduleResp = await fetch(baseUrl + '/src/main.tsx', {
+    headers: { Origin: 'https://aistudio.google.com' },
+  });
+  assert.equal(moduleResp.status, 200);
+
+  // Cross-origin POST on non-API path is still rejected
+  const crossPost = await fetch(baseUrl + '/non-api-action', {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(crossPost.status, 403);
+
+  // Unauthenticated /api/* still strictly returns 401/403
+  assert.equal((await fetch(baseUrl + '/api/protected')).status, 401);
+  assert.equal(
+    (await fetch(baseUrl + '/api/protected', { headers: { Origin: 'https://evil.example' } })).status,
+    403
+  );
+
+  // Cookie-authenticated GET /api/* with Bastilla-UI header works even if proxy rewrites Host
+  const login = await fetch(baseUrl + '/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Bastilla-UI',
+      Origin: 'https://ais-dev-demo.run.app',
+    },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const apiGet = await fetch(baseUrl + '/api/protected', {
+    headers: {
+      Cookie: cookie,
+      'X-Requested-With': 'Bastilla-UI',
+      Origin: 'https://ais-dev-demo.run.app',
+    },
+  });
+  assert.equal(apiGet.status, 200);
+});

@@ -4,6 +4,34 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function getAllowedHosts(): string[] {
+  const hosts = new Set<string>(['.run.app', 'localhost', '127.0.0.1', '[::1]']);
+  const candidates = [
+    process.env.APP_URL,
+    process.env.OPERATOR_ORIGIN,
+    process.env.VESSEL_HOST,
+    process.env.CLOUDFLARE_HOSTNAME,
+  ];
+  for (const raw of candidates) {
+    const value = (raw || '').trim();
+    if (!value) continue;
+    try {
+      const parsed = value.includes('://') ? new URL(value) : new URL(`https://${value}`);
+      if (parsed.hostname) {
+        hosts.add(parsed.hostname);
+        if (parsed.hostname.startsWith('ais-dev-')) {
+          hosts.add(parsed.hostname.replace(/^ais-dev-/, 'ais-pre-'));
+        } else if (parsed.hostname.startsWith('ais-pre-')) {
+          hosts.add(parsed.hostname.replace(/^ais-pre-/, 'ais-dev-'));
+        }
+      }
+    } catch {
+      // Ignore malformed host env values
+    }
+  }
+  return Array.from(hosts);
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
@@ -40,6 +68,7 @@ export default defineConfig(() => {
       },
     },
     server: {
+      allowedHosts: getAllowedHosts(),
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

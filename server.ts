@@ -774,8 +774,45 @@ async function bootstrap() {
   // Mount Vite middleware in dev or serve static dist in production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const viteAllowedHosts = new Set<string>(['.run.app', 'localhost', '127.0.0.1', '[::1]']);
+    for (const raw of [
+      process.env.APP_URL,
+      process.env.OPERATOR_ORIGIN,
+      process.env.VESSEL_HOST,
+      process.env.CLOUDFLARE_HOSTNAME,
+    ]) {
+      const value = (raw || '').trim();
+      if (!value) continue;
+      try {
+        const parsed = value.includes('://') ? new URL(value) : new URL(`https://${value}`);
+        if (parsed.hostname) {
+          viteAllowedHosts.add(parsed.hostname);
+          if (parsed.hostname.startsWith('ais-dev-')) {
+            viteAllowedHosts.add(parsed.hostname.replace(/^ais-dev-/, 'ais-pre-'));
+          } else if (parsed.hostname.startsWith('ais-pre-')) {
+            viteAllowedHosts.add(parsed.hostname.replace(/^ais-pre-/, 'ais-dev-'));
+          }
+        }
+      } catch {
+        // Ignore malformed host values
+      }
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true, cors: false, fs: { deny: ['.env', '.env.*', '**/*.{crt,pem,key,sqlite,db}', '**/.git/**', '**/data/**', '**/workspace_uploads/**'] } },
+      server: {
+        middlewareMode: true,
+        cors: false,
+        allowedHosts: Array.from(viteAllowedHosts),
+        fs: {
+          deny: [
+            '.env',
+            '.env.*',
+            '**/*.{crt,pem,key,sqlite,db}',
+            '**/.git/**',
+            '**/data/**',
+            '**/workspace_uploads/**',
+          ],
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -297,7 +297,10 @@ export function secureOperator(
     // (and we emit zero Access-Control-Allow-Origin headers), so same-origin browser SPA calls
     // remain protected even behind reverse proxies that rewrite Host without X-Forwarded-Host.
     const contentType = String(req.headers['content-type'] || '').toLowerCase();
-    if (hasCustomUiHeader(req) && contentType.includes('application/json')) {
+    if (
+      hasCustomUiHeader(req) &&
+      (contentType.includes('application/json') || req.method === 'GET' || req.method === 'HEAD')
+    ) {
       return true;
     }
     // 3. Otherwise require strict Origin match against Host / X-Forwarded-Host / APP_URL / OPERATOR_ORIGIN.
@@ -413,8 +416,9 @@ export function secureOperator(
 
     // 5. Non-API paths (SPA static bundle, Vite dev modules, assets):
     // Only public client code is served here; zero secrets or backend data are ever exposed
-    // without passing the /api/* auth gate above.
-    if (req.headers.origin && !isSameOrigin(req)) {
+    // without passing the /api/* auth gate above. Read-only GET/HEAD asset & ES module requests
+    // must never be blocked by proxy/iframe Origin headers (which would cause a blank black screen).
+    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin && !isSameOrigin(req)) {
       return res.sendStatus(403);
     }
     return next();
