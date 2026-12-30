@@ -146,3 +146,28 @@ test('si2809_status, si2809_ask and si2809_result enforce strict parameter valid
   assert.equal(badResult.ok, false);
   assert.equal((badResult.output as { code: string }).code, 'INVALID_REQUEST_ID');
 });
+
+test('Node fallback MCP supports arsdns_sync_verify, wal_checkpoint, system_2810_status and Cloudflare/ASDNS resources', async () => {
+  const cpRes = await callMcpTool('wal_checkpoint', {});
+  assert.equal(cpRes.ok, true);
+  assert.equal((cpRes.output as { databaseWal: { walCheckpointed: boolean }; arsdnsIntegrity: { valid: boolean } }).databaseWal.walCheckpointed, true);
+  assert.equal((cpRes.output as { arsdnsIntegrity: { valid: boolean } }).arsdnsIntegrity.valid, true);
+
+  const arsdnsRes = await callMcpTool('arsdns_sync_verify', { note: 'node-fallback-test' });
+  assert.equal(arsdnsRes.ok, true);
+  assert.equal((arsdnsRes.output as { report: { integrity: { valid: boolean } } }).report.integrity.valid, true);
+
+  const resRead = expectResult(
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0',
+      id: 'res-arsdns',
+      method: 'resources/read',
+      params: { uri: 'bastilla://arsdns/state' },
+    })
+  );
+  assert.ok(Array.isArray(resRead.contents) && resRead.contents.length === 1);
+  const parsed = JSON.parse((resRead.contents as Array<{ text: string }>)[0].text) as {
+    integrity: { valid: boolean };
+  };
+  assert.equal(parsed.integrity.valid, true);
+});

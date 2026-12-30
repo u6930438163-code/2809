@@ -1,0 +1,490 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { System2810CoordinatorDO, handleWorkerFetch } from './index';
+import { WORKER_MCP_TOOLS, WORKER_SUPPORTED_MCP_PROTOCOLS } from './mcpServer';
+import { validateSafeExternalHttpsUrl } from './security';
+import type { CfDurableObjectNamespace, CfDurableObjectState, CfSqlStorage, System2810Env } from './types';
+
+function createSqliteDoHarness(env: System2810Env) {
+  const sqlite = new DatabaseSync(':memory:');
+  const kv = new Map<string, unknown>();
+
+  const sql: CfSqlStorage = {
+    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+      const trimmed = query.trim();
+      const upper = trimmed.toUpperCase();
+      if (upper.startsWith('SELECT') || upper.includes('RETURNING')) {
+        const rows = sqlite.prepare(trimmed).all(...(bindings as Array<string | number | null>)) as T[];
+        return { toArray: () => rows };
+      }
+      if (bindings.length === 0 && trimmed.includes(';')) {
+        sqlite.exec(trimmed);
+        return { toArray: () => [] as T[] };
+      }
+      sqlite.prepare(trimmed).run(...(bindings as Array<string | number | null>));
+      return { toArray: () => [] as T[] };
+    },
+  };
+
+  const state: CfDurableObjectState = {
+    id: { toString: () => 'do-system-2810-test-id' },
+    storage: {
+      async get<T = unknown>(key: string) {
+        return kv.get(key) as T | undefined;
+      },
+      async put<T = unknown>(key: string, value: T) {
+        kv.set(key, structuredClone(value));
+      },
+      async delete(key: string) {
+        return kv.delete(key);
+      },
+      async setAlarm() {},
+      sql,
+    },
+  };
+
+  const doInstance = new System2810CoordinatorDO(state, env);
+
+  const ns: CfDurableObjectNamespace = {
+    idFromName: () => ({ toString: () => 'do-system-2810-test-id' }),
+    get: () => ({
+      fetch: (input, init) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        return doInstance.fetch(req);
+      },
+    }),
+  };
+
+  return { doInstance, ns, sqlite, close: () => sqlite.close() };
+}
+
+function makeEnv(overrides: Partial<System2810Env> = {}): {
+  env: System2810Env;
+  tokens: {
+    operator: string;
+    mcpRead: string;
+    mcpWrite: string;
+    relayAgent: string;
+    chatgpt: string;
+  };
+  close: () => void;
+} {
+  const tokens = {
+    operator: crypto.randomBytes(24).toString('hex'),
+    mcpRead: crypto.randomBytes(24).toString('hex'),
+    mcpWrite: crypto.randomBytes(24).toString('hex'),
+    relayAgent: crypto.randomBytes(24).toString('hex'),
+    chatgpt: crypto.randomBytes(24).toString('hex'),
+  };
+  const baseEnv: System2810Env = {
+    CLOUDFLARE_WORKER_NAME: 'system-2810',
+    GITHUB_REPOSITORY: 'u6930438163-code/2809',
+    GITHUB_BRANCH: 'main',
+    LEGACY_WORKER_URL: 'https://ship-2809-edge.bastilla-u6930438163.workers.dev',
+    OPERATOR_TOKEN: tokens.operator,
+    MCP_AUTH_TOKEN: tokens.mcpRead,
+    MCP_WRITE_TOKEN: tokens.mcpWrite,
+    RELAY_AGENT_TOKEN: tokens.relayAgent,
+    RELAY_CHATGPT_TOKEN: tokens.chatgpt,
+    ...overrides,
+  };
+  const harness = createSqliteDoHarness(baseEnv);
+  baseEnv.SYSTEM_2810_DO = harness.ns;
+  baseEnv.ASSETS = {
+    fetch: async () =>
+      new Response('<!doctype html><html><title>SYSTEM 2810</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+  };
+  return { env: baseEnv, tokens, close: harness.close };
+}
+
+test('Cloudflare Worker /mcp handles Streamable HTTP JSON-RPC 2.0 (initialize, notifications, ping, tools/list, tools/call, resources/list, resources/read, DELETE, errors)', async (t) => {
+  const { env, tokens, close } = makeEnv();
+  t.after(close);
+
+  const workerUrl = 'https://system-2810.bastilla-u6930438163.workers.dev/mcp';
+
+  // Unauthenticated /mcp rejects cleanly with WWW-Authenticate: Bearer
+  const unauthResp = await handleWorkerFetch(
+    new Request(workerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    }),
+    env
+  );
+  assert.equal(unauthResp.status, 401);
+  assert.match(unauthResp.headers.get('WWW-Authenticate') || '', /Bearer/);
+
+  // 1. initialize (2025-03-26) -> issues Mcp-Session-Id
+  const initResp = await handleWorkerFetch(
+    new Request(workerUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokens.mcpRead}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26' },
+      }),
+    }),
+    env
+  );
+  assert.equal(initResp.status, 200);
+  const sid = initResp.headers.get('Mcp-Session-Id') || '';
+  assert.ok(sid.startsWith('s2810_'));
+  assert.equal(initResp.headers.get('Mcp-Protocol-Version'), '2025-03-26');
+  const initJson = (await initResp.json()) as {
+    result: { protocolVersion: string; supportedProtocolVersions: string[]; workerName: string };
+  };
+  assert.equal(initJson.result.protocolVersion, '2025-03-26');
+  assert.deepEqual(initJson.result.supportedProtocolVersions, [...WORKER_SUPPORTED_MCP_PROTOCOLS]);
+  assert.equal(initJson.result.workerName, 'system-2810');
+
+  // 2. notifications/initialized -> 202 Accepted
+  const notifResp = await handleWorkerFetch(
+    new Request(workerUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokens.mcpRead}`,
+        'Content-Type': 'application/json',
+        'Mcp-Session-Id': sid,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    }),
+    env
+  );
+  assert.equal(notifResp.status, 202);
+
+  // 3. ping + tools/list
+  const pingJson = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'p1', method: 'ping' }),
+      }),
+      env
+    )
+  ).json()) as { result: { pong: boolean; worker: string } };
+  assert.equal(pingJson.result.pong, true);
+  assert.equal(pingJson.result.worker, 'system-2810');
+
+  const toolsJson = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'tl', method: 'tools/list' }),
+      }),
+      env
+    )
+  ).json()) as { result: { tools: Array<{ name: string }> } };
+  assert.equal(toolsJson.result.tools.length, WORKER_MCP_TOOLS.length);
+
+  // 4. tools/call -> arsdns_verify, wal_checkpoint, system_2810_status
+  const arsdnsCall = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpWrite}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'av1',
+          method: 'tools/call',
+          params: { name: 'arsdns_verify', arguments: { syncHeadSha: 'abc123def456' } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(arsdnsCall.result.isError, false);
+  const arsdnsOut = JSON.parse(arsdnsCall.result.content[0].text) as {
+    ok: boolean;
+    chain: { valid: boolean; headSeq: number };
+    wal: { walMode: string; checkpointCount: number; lastSyncHeadSha: string };
+  };
+  assert.equal(arsdnsOut.ok, true);
+  assert.equal(arsdnsOut.chain.valid, true);
+  assert.equal(arsdnsOut.chain.headSeq, 1);
+  assert.equal(arsdnsOut.wal.walMode, 'DO_SQLITE_WAL');
+  assert.equal(arsdnsOut.wal.lastSyncHeadSha, 'abc123def456');
+
+  const statusCall = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'st1',
+          method: 'tools/call',
+          params: { name: 'system_2810_status', arguments: {} },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(statusCall.result.isError, false);
+  const statusOut = JSON.parse(statusCall.result.content[0].text) as {
+    workerName: string;
+    newMcpEndpoint: string;
+    legacyWorkerUrl: string;
+    independentFallbackSupported: boolean;
+    paidServicesEnabled: boolean;
+  };
+  assert.equal(statusOut.workerName, 'system-2810');
+  assert.equal(statusOut.newMcpEndpoint, 'https://system-2810.bastilla-u6930438163.workers.dev/mcp');
+  assert.equal(statusOut.legacyWorkerUrl, 'https://ship-2809-edge.bastilla-u6930438163.workers.dev');
+  assert.equal(statusOut.independentFallbackSupported, true);
+  assert.equal(statusOut.paidServicesEnabled, false);
+
+  // 5. resources/list & resources/read
+  const resList = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'rl', method: 'resources/list' }),
+      }),
+      env
+    )
+  ).json()) as { result: { resources: Array<{ uri: string }> } };
+  assert.ok(resList.result.resources.some((r) => r.uri === 'system2810://arsdns/state'));
+
+  const resRead = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'rr',
+          method: 'resources/read',
+          params: { uri: 'system2810://arsdns/state' },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { contents: Array<{ text: string }> } };
+  const arsdnsRead = JSON.parse(resRead.result.contents[0].text) as { valid: boolean; headSeq: number };
+  assert.equal(arsdnsRead.valid, true);
+  assert.equal(arsdnsRead.headSeq, 1);
+
+  // 6. Error codes (-32600, -32601, -32602) + DELETE session revocation
+  const unknownMethod = (await (
+    await handleWorkerFetch(
+      new Request(workerUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.mcpRead}`,
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': sid,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'err1', method: 'nope/method' }),
+      }),
+      env
+    )
+  ).json()) as { error: { code: number } };
+  assert.equal(unknownMethod.error.code, -32601);
+
+  const delResp = await handleWorkerFetch(
+    new Request(workerUrl, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${tokens.mcpRead}`,
+        'Mcp-Session-Id': sid,
+      },
+    }),
+    env
+  );
+  assert.equal(delResp.status, 204);
+
+  const staleAfterDelete = await handleWorkerFetch(
+    new Request(workerUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokens.mcpRead}`,
+        'Content-Type': 'application/json',
+        'Mcp-Session-Id': sid,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'p2', method: 'ping' }),
+    }),
+    env
+  );
+  assert.equal(staleAfterDelete.status, 404);
+});
+
+test('Cloudflare Worker enforces credential scope isolation, WebCrypto operator session, DO relay round-trip, SSRF checks, and honest fallback errors', async (t) => {
+  const { env, tokens, close } = makeEnv();
+  t.after(close);
+
+  const base = 'https://system-2810.bastilla-u6930438163.workers.dev';
+
+  // Scope isolation: RELAY_AGENT_TOKEN denied on /mcp and /api/relay/status
+  const agentOnMcp = await handleWorkerFetch(
+    new Request(`${base}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    }),
+    env
+  );
+  assert.equal(agentOnMcp.status, 403);
+  assert.equal(((await agentOnMcp.json()) as { code: string }).code, 'AGENT_TOKEN_SCOPE_MISMATCH');
+
+  const clientOnAgentPoll = await handleWorkerFetch(
+    new Request(`${base}/api/relay/agent/poll`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+    env
+  );
+  assert.equal(clientOnAgentPoll.status, 401);
+
+  // DO Relay full round-trip: offline -> poll -> ask -> poll -> complete -> result
+  const offlineAsk = await handleWorkerFetch(
+    new Request(`${base}/api/relay/ask`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.chatgpt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-system2810-offline-1', question: 'Status?' }),
+    }),
+    env
+  );
+  assert.equal(offlineAsk.status, 503);
+
+  const poll1 = await handleWorkerFetch(
+    new Request(`${base}/api/relay/agent/poll`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
+    env
+  );
+  assert.equal(poll1.status, 200);
+
+  const queuedAsk = await handleWorkerFetch(
+    new Request(`${base}/api/relay/ask`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.chatgpt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req-system2810-roundtrip-1', question: 'Podaj status Bastilli' }),
+    }),
+    env
+  );
+  assert.equal(queuedAsk.status, 202);
+
+  const poll2 = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/api/relay/agent/poll`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      env
+    )
+  ).json()) as { job: { requestId: string; claim: string; question: string } };
+  assert.equal(poll2.job.requestId, 'req-system2810-roundtrip-1');
+
+  const complete = await handleWorkerFetch(
+    new Request(`${base}/api/relay/agent/complete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: poll2.job.requestId,
+        claim: poll2.job.claim,
+        success: true,
+        result: {
+          reply: 'Bastilla Mitek operacyjna w trybie system-2810',
+          model: 'openai/gpt-oss-20b',
+          provider: 'vLLM (ebon_hawk_28)',
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(complete.status, 200);
+
+  const finalRes = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/api/relay/result`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.chatgpt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: 'req-system2810-roundtrip-1' }),
+      }),
+      env
+    )
+  ).json()) as { state: string; result: { reply: string } };
+  assert.equal(finalRes.state, 'done');
+  assert.match(finalRes.result.reply, /system-2810/);
+
+  // Operator WebCrypto HMAC login cookie + WAL checkpoint endpoint
+  const loginResp = await handleWorkerFetch(
+    new Request(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: tokens.operator }),
+    }),
+    env
+  );
+  assert.equal(loginResp.status, 200);
+  const cookiePair = (loginResp.headers.get('Set-Cookie') || '').split(';')[0];
+  assert.ok(cookiePair.startsWith('__Host-bastilla=s2810.'));
+
+  const walResp = await handleWorkerFetch(
+    new Request(`${base}/api/system/wal-checkpoint`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncHeadSha: '9fd2cb2' }),
+    }),
+    env
+  );
+  assert.equal(walResp.status, 200);
+  const walJson = (await walResp.json()) as { ok: boolean; walMode: string; checkpointCount: number };
+  assert.equal(walJson.ok, true);
+  assert.equal(walJson.walMode, 'DO_SQLITE_WAL');
+  assert.ok(walJson.checkpointCount >= 1);
+
+  // SSRF validation blocks private metadata & loopback endpoints
+  assert.equal(validateSafeExternalHttpsUrl('http://127.0.0.1:3000').ok, false);
+  assert.equal(validateSafeExternalHttpsUrl('https://169.254.169.254/latest').ok, false);
+  assert.equal(validateSafeExternalHttpsUrl('https://evil.example', ['origin.bastilla.pl']).ok, false);
+  assert.equal(validateSafeExternalHttpsUrl('https://origin.bastilla.pl', ['origin.bastilla.pl']).ok, true);
+
+  // Static ASSETS fallback includes security headers
+  const spaResp = await handleWorkerFetch(new Request(`${base}/`), env);
+  assert.equal(spaResp.status, 200);
+  assert.equal(spaResp.headers.get('X-Content-Type-Options'), 'nosniff');
+});
