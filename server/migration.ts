@@ -194,12 +194,14 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
     detail: `Przesłano paczkę (${Math.round(archiveBuffer.length / 1024)} KB), zrzut SQLite oraz prywatny sejf subagenta (poza GitHub) na ebon_hawk_28 (${cfg.vesselHost})`,
   });
 
-  // 3. Extract, build, isolate private subagent vault, apply dynamic CPU/GPU/RAM + 16K 120Hz ship upgrades, and verify health
+  // 3. Extract, build, isolate private subagent vault, configure SSH+MCP+Hybrid, apply ship upgrades, and verify health
   const remoteInstallCmd = [
     'mkdir -p /opt/bastilla/current /var/lib/bastilla &&',
     'tar -xzf /tmp/bastilla-system2810.tar.gz -C /opt/bastilla/current &&',
+    'rm -rf /opt/bastilla/current/private /opt/bastilla/current/server/bastillaMitek.ts &&',
     'cd /opt/bastilla/current &&',
     'npm ci --no-audit --no-fund && npm run build &&',
+    '(sudo -n bash /opt/bastilla/current/deploy/setup-ebon-hawk-28-ssh-mcp-hybrid.sh 2>/dev/null || true) &&',
     '(sudo -n bash /opt/bastilla/current/deploy/ebon-hawk-28-ship-upgrades.sh 2>/dev/null || true) &&',
     '(sudo -n systemctl restart bastilla-backend bastilla-graphics-16k bastilla-vnc bastilla-novnc 2>/dev/null || true) &&',
     'sleep 2 &&',

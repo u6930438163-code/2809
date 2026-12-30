@@ -21,6 +21,17 @@ function readDeployFile(relPath: string, fallback: string): string {
 export function getProvisioningArtifacts(): ProvisioningArtifact[] {
   return [
     {
+      id: 'ebon-hawk-28-full-migration',
+      filename: 'ebon-hawk-28-full-migration.sh',
+      title: 'Pełna migracja projektu + Bastilla Mitek + SSH/MCP/Hybryda (1 komenda)',
+      description:
+        'Kompleksowy skrypt na ebon_hawk_28: przenosi projekt do /opt/bastilla/current, izoluje Bastilla Mitek w /opt/ebon_hawk_28/private/bastilla_mitek (0700, zero GitHub), konfiguruje SSH + MCP + Hybrydę oraz ulepszenia 16K 120Hz i drukuje gotowe Secrets.',
+      content: readDeployFile(
+        'ebon-hawk-28-full-migration.sh',
+        '# Brak deploy/ebon-hawk-28-full-migration.sh'
+      ),
+    },
+    {
       id: 'ebon-hawk-28-ssh-mcp-hybrid',
       filename: 'setup-ebon-hawk-28-ssh-mcp-hybrid.sh',
       title: 'Konfiguracja SSH + MCP + Hybryda (ebon_hawk_28)',
