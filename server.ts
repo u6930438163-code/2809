@@ -782,7 +782,7 @@ async function bootstrap() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -793,7 +793,7 @@ async function bootstrap() {
 
   server.on('upgrade', (request, socket, head) => {
     const valid = authorizeSocket(request);
-    if (!valid || wss.clients.size >= 4) {
+    if (!valid || !valid() || wss.clients.size >= 4) {
       socket.destroy();
       return;
     }

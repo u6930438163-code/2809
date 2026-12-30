@@ -142,7 +142,8 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
 
 test('first-run operator passcode claim works once, locks out second claim, and logs operator in', async (t) => {
   const app = express();
-  secureOperator(app, {}, { ephemeralStore: true });
+  const setupKey = randomBytes(32).toString('hex');
+  secureOperator(app, { OPERATOR_SETUP_KEY: setupKey }, { ephemeralStore: true });
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
 
   const s = app.listen(0, '127.0.0.1');
@@ -158,11 +159,16 @@ test('first-run operator passcode claim works once, locks out second claim, and 
   const status1 = (await (await fetch(origin + '/api/auth/status')).json()) as { mode: string };
   assert.equal(status1.mode, 'setup_required');
 
+  const anonymous = await fetch(origin + '/api/auth/setup', {
+    method:'POST', headers:{'Content-Type':'application/json', Origin:origin},
+    body:JSON.stringify({passcode:'unverified-operator'})
+  });
+  assert.equal(anonymous.status,403);
   // Short passcode rejected
   const weak = await fetch(origin + '/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ passcode: 'short' }),
+    body: JSON.stringify({ setupKey, passcode: 'short' }),
   });
   assert.equal(weak.status, 400);
 
@@ -170,7 +176,7 @@ test('first-run operator passcode claim works once, locks out second claim, and 
   const setup = await fetch(origin + '/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ passcode: 'Bastilla2810StrongPass!' }),
+    body: JSON.stringify({ setupKey, passcode: 'Bastilla2810StrongPass!' }),
   });
   assert.equal(setup.status, 201);
   const setupData = (await setup.json()) as { ok: boolean; sessionToken: string };
@@ -209,4 +215,20 @@ test('first-run operator passcode claim works once, locks out second claim, and 
     body: JSON.stringify({ token: 'Bastilla2810StrongPass!' }),
   });
   assert.equal(goodLogin.status, 200);
+});
+
+test('login cannot be claimed without a configured bootstrap secret', async t => {
+  const app = express();
+  secureOperator(app, {}, {ephemeralStore:true});
+  const server = app.listen(0,'127.0.0.1');
+  t.after(() => { server.close(); });
+  await once(server,'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const origin = 'http://127.0.0.1:' + addr.port;
+  const response = await fetch(origin + '/api/auth/setup', {
+    method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'},
+    body:JSON.stringify({passcode:randomBytes(20).toString('hex'), setupKey:randomBytes(32).toString('hex')})
+  });
+  assert.equal(response.status,403);
 });

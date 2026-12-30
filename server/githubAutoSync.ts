@@ -146,7 +146,7 @@ const IGNORED_WATCH_DIRS = new Set([
 
 export function isSafeSyncPath(relPath: string): boolean {
   const normalized = String(relPath || '').replace(/\\/g, '/').trim();
-  if (!normalized || normalized.startsWith('/') || normalized.includes('..')) {
+  if (/[:*?\[\]\x00-\x1f]/.test(normalized) || !normalized || normalized.startsWith('/') || normalized.includes('..')) {
     return false;
   }
   if (normalized === '.env.example') {
@@ -181,6 +181,8 @@ export function containsSecretPatterns(
   }
 
   const secretValues = [
+    process.env.OPERATOR_SETUP_KEY?.trim() || '',
+    process.env.OPERATOR_TOKEN?.trim() || '',
     cfg.geminiApiKey,
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
@@ -211,6 +213,8 @@ export function buildGitAuthEnv(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv, GIT_TERMINAL_PROMPT: '0' };
   delete env.GITHUB_TOKEN;
+  delete env.OPERATOR_TOKEN;
+  delete env.OPERATOR_SETUP_KEY;
   if (remoteUrl && token && remoteUrl.startsWith('https://')) {
     env.GIT_CONFIG_COUNT = '1';
     env.GIT_CONFIG_KEY_0 = `http.${remoteUrl}.extraHeader`;
@@ -292,7 +296,7 @@ export class BastillaGitHubAutoSync {
   } {
     const cfg = loadServerConfig();
     const repository = (this.repositoryOverride || cfg.githubRepo || 'u6930438163-code/2809').trim();
-    const branch = (this.branchOverride || cfg.githubBranch || 'system-2810').trim();
+    const branch = (this.branchOverride || cfg.githubBranch || 'main').trim();
     const token = (this.tokenOverride ?? cfg.githubToken).trim();
     const remoteUrl = this.remoteUrlOverride || `https://github.com/${repository}.git`;
 
@@ -465,6 +469,16 @@ export class BastillaGitHubAutoSync {
       return { freshlyInitialized };
     }
 
+    if (activeBranch === 'system-2810' && branch === 'main' &&
+        this.resolveTarget().repository.toLowerCase() === 'u6930438163-code/2809') {
+      // Keep local edits and the old ref. Never reset an existing divergent main.
+      const existing = await this.runGit(['rev-parse', '--verify', 'refs/heads/main']).catch(() => '');
+      if (existing && existing !== await this.runGit(['rev-parse', 'HEAD'])) {
+        throw new Error('Lokalna main ma inną historię. Zachowano obie gałęzie.');
+      }
+      await this.runGit(existing ? ['switch', 'main'] : ['switch', '-c', 'main']);
+      return { freshlyInitialized };
+    }
     if (activeBranch !== branch) {
       throw new Error(`Synchronizacja wymaga gałęzi "${branch}" (aktywna: "${activeBranch || 'detached'}").`);
     }
@@ -596,7 +610,9 @@ export class BastillaGitHubAutoSync {
 
       const absPath = path.resolve(this.cwd, targetPath);
       if (fs.existsSync(absPath)) {
-        const stat = fs.statSync(absPath);
+        if (fs.realpathSync(absPath) !== path.resolve(fs.realpathSync(this.cwd), targetPath))
+          throw new Error('Symlink outside sync policy');
+        const stat = fs.lstatSync(absPath);
         if (stat.isFile()) {
           if (stat.size > MAX_SYNC_FILE_BYTES) {
             throw new Error(`Wstrzymano commit: plik ${targetPath} przekracza limit 2 MB.`);
@@ -1470,6 +1486,11 @@ export class BastillaGitHubAutoSync {
     if (!absPath.startsWith(this.cwd + path.sep) || !fs.existsSync(absPath)) {
       return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'File not found' };
     }
+    const stat = fs.lstatSync(absPath);
+    if (!stat.isFile() || stat.size > MAX_SYNC_FILE_BYTES ||
+        fs.realpathSync(absPath) !== path.resolve(fs.realpathSync(this.cwd), relPath)) {
+      return { ok:false, branch:targetBranch, path:relPath, commitSha:null, htmlUrl:null, error:'Unsupported file' };
+    }
     const contentBuf = fs.readFileSync(absPath);
     if (contentBuf.length > MAX_SYNC_FILE_BYTES) {
       return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'File exceeds 2 MB limit' };
@@ -1554,7 +1575,7 @@ export class BastillaGitHubAutoSync {
   public getStatus(): GitHubAutoSyncStatus {
     const cfg = loadServerConfig();
     let repository = cfg.githubRepo || 'u6930438163-code/2809';
-    let branch = cfg.githubBranch || 'system-2810';
+    let branch = cfg.githubBranch || 'main';
     let remoteUrl = `https://github.com/${repository}.git`;
     let tokenConfigured = Boolean(this.tokenOverride ?? cfg.githubToken);
 

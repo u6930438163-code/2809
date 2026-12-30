@@ -207,6 +207,9 @@ export function secureOperator(
     if (!rawToken) return;
     const tokenHash = sha256Hex(rawToken);
     memorySessions.delete(tokenHash);
+    for (const [ticket, entry] of wsTickets) {
+      if (entry.sessionHash === tokenHash) wsTickets.delete(ticket);
+    }
     if (!useEphemeral) {
       deleteOperatorSession(tokenHash);
     }
@@ -479,6 +482,9 @@ export function secureOperator(
             ? 'OPERATOR_TOKEN jest już ustawiony w zmiennych środowiskowych serwera — zaloguj się nim.'
             : 'Hasło operatora zostało już skonfigurowane — użyj formularza logowania.',
       });
+    }
+    if (!matchesSecret(req.body?.setupKey, env.OPERATOR_SETUP_KEY?.trim() || '')) {
+      return res.status(403).json({ ok:false, error:'Wymagany klucz pierwszej konfiguracji OPERATOR_SETUP_KEY (min. 32 znaki) lub ustaw OPERATOR_TOKEN w Secrets i uruchom ponownie.' });
     }
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
     if (passcode.length < MIN_SETUP_PASSCODE_LENGTH || passcode.length > 256) {
