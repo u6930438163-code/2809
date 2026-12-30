@@ -1,10 +1,13 @@
 import type { SecretStatus } from '../src/lib/types';
 
+export type VllmExclusiveMode = 'auto' | 'strict' | 'off';
+
 export interface ServerConfig {
   geminiApiKey: string;
   gptOssApiKey: string;
   gptOssBaseUrl: string;
   gptOssModel: string;
+  vllmExclusiveMode: VllmExclusiveMode;
   cloudflareAccountId: string;
   cloudflareApiToken: string;
   cloudflareWorkerUrl: string;
@@ -32,29 +35,42 @@ export interface ServerConfig {
   relayChatgptToken: string;
 }
 
+function parseVllmExclusiveMode(raw: string | undefined): VllmExclusiveMode {
+  const normalized = (raw || 'auto').trim().toLowerCase();
+  if (normalized === 'strict' || normalized === 'true' || normalized === '1' || normalized === 'only') {
+    return 'strict';
+  }
+  if (normalized === 'off' || normalized === 'false' || normalized === '0') {
+    return 'off';
+  }
+  return 'auto';
+}
+
 export function loadServerConfig(): ServerConfig {
   const gptOssApiKey = (
+    process.env.VLLM_API_KEY ||
     process.env.GPT_OSS_API_KEY ||
     process.env.VLLM_FALLBACK_API_KEY ||
-    process.env.VLLM_API_KEY ||
     ''
   ).trim();
 
   const gptOssBaseUrl = (
+    process.env.VLLM_BASE_URL ||
     process.env.GPT_OSS_BASE_URL ||
     process.env.VLLM_FALLBACK_BASE_URL ||
-    process.env.VLLM_BASE_URL ||
     ''
   )
     .trim()
     .replace(/\/+$/, '');
 
   const gptOssModel = (
+    process.env.VLLM_MODEL ||
     process.env.GPT_OSS_MODEL ||
     process.env.VLLM_FALLBACK_MODEL ||
-    process.env.VLLM_MODEL ||
     'openai/gpt-oss-20b'
   ).trim();
+
+  const vllmExclusiveMode = parseVllmExclusiveMode(process.env.VLLM_EXCLUSIVE_MODE);
 
   const vesselMcpUrl = (
     process.env.EBON_HAWK_28_MCP_URL ||
@@ -77,6 +93,7 @@ export function loadServerConfig(): ServerConfig {
     gptOssApiKey,
     gptOssBaseUrl,
     gptOssModel,
+    vllmExclusiveMode,
     cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || '').trim(),
     cloudflareWorkerUrl: (process.env.CLOUDFLARE_WORKER_URL || '').trim().replace(/\/+$/, ''),

@@ -95,5 +95,45 @@ export function getProvisioningArtifacts(): ProvisioningArtifact[] {
         'Pełna instrukcja przeniesienia SYSTEM 2810 na ebon_hawk_28 wraz z listą wymaganych sekretów i procedurą eksportu danych.',
       content: readDeployFile('README_MIGRATION.md', '# Brak deploy/README_MIGRATION.md'),
     },
+    {
+      id: 'vllm-setup-script',
+      filename: 'vllm/setup-ebon-hawk-28-vllm.sh',
+      title: 'Instalator vLLM GPU+CPU MAX (ebon_hawk_28)',
+      description:
+        'Jednopoleceniowy instalator serwera vLLM (model abliterated/uncensored) na ebon_hawk_28: generuje klucz API, uruchamia Docker/systemd na wszystkich GPU i rdzeniach CPU oraz wykonuje test /v1/models i /v1/chat/completions.',
+      content: readDeployFile('vllm/setup-ebon-hawk-28-vllm.sh', '# Brak deploy/vllm/setup-ebon-hawk-28-vllm.sh'),
+    },
+    {
+      id: 'vllm-entrypoint',
+      filename: 'vllm/entrypoint-vllm-max.sh',
+      title: 'Launcher vLLM Auto-Quantization (BF16/FP8/AWQ) + Max GPU/CPU',
+      description:
+        'Wykrywa wszystkie GPU NVIDIA i wszystkie rdzenie CPU, dobiera najlepszą kwantyzację (BF16 lossless -> FP8 -> AWQ/GPTQ Marlin), ustawia Tensor Parallelism, 95% VRAM i swap KV-cache w RAM.',
+      content: readDeployFile('vllm/entrypoint-vllm-max.sh', '# Brak deploy/vllm/entrypoint-vllm-max.sh'),
+    },
+    {
+      id: 'vllm-dockerfile',
+      filename: 'vllm/Dockerfile.ebon-hawk-28',
+      title: 'Dockerfile vLLM ebon_hawk_28 (vllm-openai:v0.10.2)',
+      description:
+        'Obraz kontenerowy vLLM OpenAI-compatible dla modelu abliterated z wbudowanym launcherem maksymalizującym zasoby GPU i CPU.',
+      content: readDeployFile('vllm/Dockerfile.ebon-hawk-28', '# Brak deploy/vllm/Dockerfile.ebon-hawk-28'),
+    },
+    {
+      id: 'vllm-compose',
+      filename: 'vllm/docker-compose.ebon-hawk-28.yml',
+      title: 'Docker Compose vLLM (All GPUs + 32GB SHM + memlock)',
+      description:
+        'Stos Docker Compose dla ebon_hawk_28 z pełną rezerwacją GPU NVIDIA, wspólną pamięcią IPC/SHM, trwałym cache Hugging Face i healthcheckiem /v1/models.',
+      content: readDeployFile('vllm/docker-compose.ebon-hawk-28.yml', '# Brak deploy/vllm/docker-compose.ebon-hawk-28.yml'),
+    },
+    {
+      id: 'vllm-systemd',
+      filename: 'vllm/vllm-ebon-hawk-28.service',
+      title: 'Usługa systemd vLLM (ebon_hawk_28 · Nice=-10)',
+      description:
+        'Jednostka systemd Debian 13 Trixie utrzymująca serwer vLLM 24/7 z priorytetem CPU, nieograniczonym memlock i ładowaniem sekretów z /etc/bastilla/vllm.env.',
+      content: readDeployFile('vllm/vllm-ebon-hawk-28.service', '# Brak deploy/vllm/vllm-ebon-hawk-28.service'),
+    },
   ];
 }
