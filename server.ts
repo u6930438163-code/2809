@@ -19,7 +19,7 @@ import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from '
 import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/subagentBridge';
-import { loadServerConfig } from './server/config';
+import { loadServerConfig, sanitizeOutput } from './server/config';
 import { bastillaGitHubAutoSync, verifyGitHubWebhookSignature } from './server/githubAutoSync';
 import {
   collectInfrastructureProfile,
@@ -760,7 +760,10 @@ async function bootstrap() {
       res.status(500).json({
         jsonrpc: '2.0',
         id: req.body?.id ?? null,
-        error: { code: -32603, message: err instanceof Error ? err.message : 'MCP internal error' },
+        error: {
+          code: -32603,
+          message: sanitizeOutput(err instanceof Error ? err.message : 'MCP internal error'),
+        },
       });
     }
   });
@@ -780,7 +783,10 @@ async function bootstrap() {
       res.status(500).json({
         jsonrpc: '2.0',
         id: req.body?.id ?? null,
-        error: { code: -32603, message: err instanceof Error ? err.message : 'MCP internal error' },
+        error: {
+          code: -32603,
+          message: sanitizeOutput(err instanceof Error ? err.message : 'MCP internal error'),
+        },
       });
     }
   });

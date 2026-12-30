@@ -568,6 +568,7 @@ export async function callMcpTool(
             'server/store.test.ts',
             'server/access.test.ts',
             'server/previewRelay.test.ts',
+            'server/mcp.test.ts',
             'server/ai.test.ts',
             'server/githubAutoSync.test.ts',
             'arsdns/arsdns.test.ts',
@@ -581,7 +582,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 0,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
         };
       } catch (err: unknown) {
         const e = err as { stdout?: string; stderr?: string; message?: string };
@@ -592,7 +593,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 1,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
         };
       }
     }

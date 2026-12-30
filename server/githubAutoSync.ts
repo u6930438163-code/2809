@@ -607,7 +607,7 @@ export class BastillaGitHubAutoSync {
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
       'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint'],
-      'server/mcp.ts':['vessel_vm_provision'],
+      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],
