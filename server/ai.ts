@@ -591,42 +591,37 @@ export async function runPriorytet0Verification(
   const secrets = getSecretsInventory(cfg);
   const infra = await collectInfrastructureProfile();
 
-  // Check SSH, remote MCP, and native Debian 13 ebon_hawk_28 VM status independently
-  const sshConfigured = isSshConfigured();
-  const mcpConfigured = Boolean(cfg.vesselMcpUrl && cfg.vesselMcpToken);
-  let sshConnected = false;
-  let mcpConnected = false;
+  // Check SSH, direct MCP, Hybrid SSH→MCP tunnel, and native Debian 13 ebon_hawk_28 VM status
+  const isNativeLocalVm =
+    infra.target === 'EBON_HAWK_28_LOCAL_VM' &&
+    infra.isDebian13Trixie &&
+    infra.systemdAvailable &&
+    infra.environmentClass === 'FULL_EXTERNAL_VM';
 
-  if (sshConfigured) {
-    const sshProbe = await execSshCommand('echo SSH_OK', 4000);
-    sshConnected = sshProbe.exitCode === 0;
-  }
-  if (mcpConfigured) {
-    try {
-      const resp = await fetch(`${cfg.vesselMcpUrl}/health`, {
-        headers: { Authorization: `Bearer ${cfg.vesselMcpToken}` },
-        signal: AbortSignal.timeout(4000),
-      });
-      mcpConnected = resp.ok;
-    } catch {
-      mcpConnected = false;
-    }
-  }
+  const bridgeStatus = await probeEbonHawk28Bridge({
+    forceRefresh,
+    localNativeVm: isNativeLocalVm,
+    cfg,
+  });
+
+  const sshConfigured = bridgeStatus.ssh.configured;
+  const mcpConfigured = bridgeStatus.mcp.configured;
+  const sshConnected = bridgeStatus.ssh.connected;
+  const mcpConnected = bridgeStatus.mcp.connected;
 
   let vesselStatus: Priorytet0Verification['EBON_HAWK_28_CONNECTION_STATUS'] =
     'BLOCKED_MISSING_CREDENTIALS';
-  if (sshConnected && mcpConnected) {
+  if (
+    bridgeStatus.effectiveState === 'HYBRID_DUAL_ACTIVE' ||
+    bridgeStatus.effectiveState === 'HYBRID_SSH_TUNNEL_MCP' ||
+    (sshConnected && mcpConnected)
+  ) {
     vesselStatus = 'CONNECTED_SSH_AND_MCP';
   } else if (sshConnected) {
     vesselStatus = 'CONNECTED_SSH';
   } else if (mcpConnected) {
     vesselStatus = 'CONNECTED_MCP';
-  } else if (
-    infra.target === 'EBON_HAWK_28_LOCAL_VM' &&
-    infra.isDebian13Trixie &&
-    infra.systemdAvailable &&
-    infra.environmentClass === 'FULL_EXTERNAL_VM'
-  ) {
+  } else if (isNativeLocalVm) {
     vesselStatus = 'CONNECTED_LOCAL_VM';
   } else if (sshConfigured || mcpConfigured) {
     vesselStatus = 'UNREACHABLE';

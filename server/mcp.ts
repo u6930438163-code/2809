@@ -18,6 +18,7 @@ import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
 import { executeEbonHawk28SshMigration } from './migration';
 import { getActivePreviewRelayAgent, getActivePreviewRelayStatus } from './previewRelay';
+import { callRemoteVesselMcpTool, probeEbonHawk28Bridge } from './vesselBridge';
 import {
   checkpointDatabase,
   enqueueTask,
@@ -175,6 +176,18 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'ebon_hawk_28_bridge_status',
+    description:
+      'Przeprowadza rzeczywisty test połączeń SSH, bezpośredniego MCP JSON-RPC 2.0 oraz Hybrydy SSH+MCP (tunel SSH→MCP + failover) ze statkiem ebon_hawk_28.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        forceRefresh: { type: 'boolean' },
+      },
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -241,39 +254,18 @@ export async function callMcpTool(
   const started = Date.now();
   const cfg = loadServerConfig();
 
-  // If remote ebon_hawk_28 MCP is configured, forward JSON-RPC tools/call with timeout & auth token
-  if (cfg.vesselMcpUrl && cfg.vesselMcpToken) {
-    try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), timeoutMs);
-      const resp = await fetch(`${cfg.vesselMcpUrl}/mcp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.vesselMcpToken}`,
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now(),
-          method: 'tools/call',
-          params: { name, arguments: args },
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(t);
-      if (resp.ok) {
-        const json = await resp.json();
-        return {
-          ok: !json.error,
-          output: json.result ?? json.error,
-          durationMs: Date.now() - started,
-          hostId: `ebon-hawk-28-mcp (${cfg.vesselMcpUrl})`,
-          exitCode: json.error ? 1 : 0,
-          command: `mcp:tools/call:${name}`,
-        };
-      }
-    } catch {
-      // Fall through to local MCP server if remote MCP is unreachable
+  // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping bridge self-probe)
+  if (name !== 'ebon_hawk_28_bridge_status') {
+    const remoteRes = await callRemoteVesselMcpTool(name, args, timeoutMs, cfg);
+    if (remoteRes) {
+      return {
+        ok: remoteRes.ok,
+        output: remoteRes.output,
+        durationMs: remoteRes.durationMs,
+        hostId: remoteRes.hostId,
+        exitCode: remoteRes.exitCode,
+        command: remoteRes.command,
+      };
     }
   }
 
@@ -533,6 +525,18 @@ export async function callMcpTool(
         hostId: res.hostId,
         exitCode: res.exitCode,
         command,
+      };
+    }
+
+    case 'ebon_hawk_28_bridge_status': {
+      const bridge = await probeEbonHawk28Bridge({ forceRefresh: args.forceRefresh !== false });
+      return {
+        ok: bridge.allOperational,
+        output: bridge,
+        durationMs: Date.now() - started,
+        hostId: bridge.targetHost,
+        exitCode: bridge.allOperational ? 0 : 1,
+        command: 'ebon_hawk_28_bridge_status (SSH + MCP + Hybrid)',
       };
     }
 
