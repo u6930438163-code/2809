@@ -4,6 +4,7 @@ import type { SubagentStatusSnapshot } from '../server/bastillaMitek';
 import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../server/migration';
 import type { ProvisioningArtifact } from '../server/provisioning';
+import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
 import { AgentChatPanel } from './components/AgentChatPanel';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
@@ -56,6 +57,7 @@ export default function App() {
   const [subagentStatus, setSubagentStatus] = useState<SubagentStatusSnapshot | null>(null);
   const [infra, setInfra] = useState<InfrastructureProfile | null>(null);
   const [audit2809, setAudit2809] = useState<Audit2809Report | null>(null);
+  const [resourcePlan, setResourcePlan] = useState<EbonHawk28ResourcePlan | null>(null);
   const [acceptanceSuite, setAcceptanceSuite] = useState<AcceptanceSuiteResult | null>(null);
   const [arsReport, setArsReport] = useState<Ars360Report | null>(null);
   const [artifacts, setArtifacts] = useState<ProvisioningArtifact[]>([]);
@@ -208,6 +210,13 @@ export default function App() {
       })
       .catch(() => {});
 
+    const resourceTask = apiFetch('/api/ebon-hawk-28/resources')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((plan) => {
+        if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
+      })
+      .catch(() => {});
+
     const verTask = apiFetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((v) => {
@@ -216,7 +225,16 @@ export default function App() {
       .catch(() => {})
       .finally(() => setLoadingVerification(false));
 
-    await Promise.all([infraTask, provTask, stateTask, auditTask, audit2809Task, subagentTask, verTask]);
+    await Promise.all([
+      infraTask,
+      provTask,
+      stateTask,
+      auditTask,
+      audit2809Task,
+      subagentTask,
+      resourceTask,
+      verTask,
+    ]);
   }, [loadAudit2809]);
 
   const checkAuthStatus = useCallback(async () => {
@@ -650,8 +668,17 @@ export default function App() {
             audit={audit2809}
             infra={infra}
             verification={verification}
+            resourcePlan={resourcePlan}
             loading={loadingAudit}
-            onRefreshAudit={() => void loadAudit2809()}
+            onRefreshAudit={() => {
+              void loadAudit2809();
+              apiFetch('/api/ebon-hawk-28/resources')
+                .then((r) => (r.ok ? r.json() : null))
+                .then((plan) => {
+                  if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
+                })
+                .catch(() => {});
+            }}
             onNavigateTab={(tab) => setSection(tab)}
           />
         )}

@@ -1,4 +1,5 @@
-import { AlertTriangle, Cpu, GitBranch, HardDrive, Network, RefreshCw, Server, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Cpu, GitBranch, HardDrive, Monitor, Network, RefreshCw, Server, ShieldAlert } from 'lucide-react';
+import type { EbonHawk28ResourcePlan } from '../../server/resourcePlanner';
 import type { Audit2809Report, InfrastructureProfile, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -6,6 +7,7 @@ interface Alex1AuditPanelProps {
   audit: Audit2809Report | null;
   infra: InfrastructureProfile | null;
   verification: Priorytet0Verification | null;
+  resourcePlan: EbonHawk28ResourcePlan | null;
   loading: boolean;
   onRefreshAudit: () => void;
   onNavigateTab: (tab: 'mcp' | 'verification' | 'terminal') => void;
@@ -34,6 +36,7 @@ export function Alex1AuditPanel({
   audit,
   infra,
   verification,
+  resourcePlan,
   loading,
   onRefreshAudit,
   onNavigateTab,
@@ -121,6 +124,125 @@ export function Alex1AuditPanel({
           </div>
         </div>
       </section>
+
+      {/* Dynamic CPU/GPU/RAM Allocation & 16K 120Hz Graphics Orchestrator */}
+      {resourcePlan && (
+        <section className="border border-cyan-900/60 bg-[#0d1118] p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-800">
+            <div>
+              <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-cyan-400">
+                HOSTING EBON_HAWK_28 · CGROUPS V2 ({resourcePlan.cgroupSlice}) · GRAFIKA 16K 120HZ
+              </div>
+              <h3 className="font-display text-lg font-bold text-white mt-1">
+                Dynamiczna Alokacja Zasobów CPU / GPU / RAM i Profil 16K 120FPS / 120Hz
+              </h3>
+              <p className="text-xs text-slate-400 mt-1 max-w-3xl">
+                {resourcePlan.graphics.reason}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span
+                className={`px-2.5 py-1 border font-mono text-[11px] ${
+                  resourcePlan.hostingStatus === 'HOSTED_ON_EBON_HAWK_28'
+                    ? 'border-emerald-700 bg-emerald-950/40 text-emerald-300'
+                    : resourcePlan.hostingStatus === 'SSH_READY_FOR_CUTOVER'
+                    ? 'border-cyan-700 bg-cyan-950/40 text-cyan-300'
+                    : 'border-amber-700 bg-amber-950/30 text-amber-300'
+                }`}
+              >
+                {resourcePlan.hostingStatus === 'HOSTED_ON_EBON_HAWK_28'
+                  ? 'HOSTING AKTYWNY NA EBON_HAWK_28'
+                  : resourcePlan.hostingStatus === 'SSH_READY_FOR_CUTOVER'
+                  ? 'SSH GOTOWE DO PRZEŁĄCZENIA HOSTINGU'
+                  : 'SANDBOX AI STUDIO · WYMAGANE POŚWIADCZENIA EBON_HAWK_28'}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('mcp')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400 cursor-pointer"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Skrypty migracji i 16K 120Hz</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="border border-slate-800 bg-[#0a0e16] p-4 space-y-1">
+              <div className="font-mono text-[11px] text-cyan-300">WYKRYTE ZASOBY HOSTA</div>
+              <div className="text-sm font-semibold text-white tabular-nums">
+                {resourcePlan.hardware.cpuCores} vCPU · {resourcePlan.hardware.ramTotalGb} GB RAM
+              </div>
+              <div className="text-xs text-slate-300 font-mono">
+                GPU:{' '}
+                {resourcePlan.hardware.gpuCount > 0
+                  ? `${resourcePlan.hardware.gpuCount}x ${resourcePlan.hardware.gpuModel} (${resourcePlan.hardware.vramTotalGb} GB VRAM)`
+                  : '0 GPU (brak w kontenerze sandbox)'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Rezerwa bezpieczeństwa OS: {resourcePlan.osReserve.cpuCores} vCPU · {resourcePlan.osReserve.ramGb} GB RAM
+              </div>
+            </div>
+
+            <div className="border border-slate-800 bg-[#0a0e16] p-4 space-y-1">
+              <div className="font-mono text-[11px] text-cyan-300">WYNEGOCJOWANY PROFIL GRAFICZNY</div>
+              <div className="text-sm font-semibold text-white tabular-nums">
+                {resourcePlan.graphics.negotiatedResolution} @ {resourcePlan.graphics.negotiatedRefreshHz}Hz /{' '}
+                {resourcePlan.graphics.negotiatedFps}FPS
+              </div>
+              <div className="text-xs text-slate-300 font-mono">
+                Cel: {resourcePlan.graphics.requestedResolution} @ 120Hz · Enkoder: {resourcePlan.graphics.activeEncoder}
+              </div>
+              <div className="text-[11px] text-slate-400">{resourcePlan.graphics.colorFormat}</div>
+            </div>
+
+            <div className="border border-slate-800 bg-[#0a0e16] p-4 space-y-1">
+              <div className="font-mono text-[11px] text-cyan-300">DYNAMICZNY GOVERNOR SYSTEMD</div>
+              <div className="text-sm font-semibold text-white tabular-nums">
+                Interwał równoważenia: co {resourcePlan.governorIntervalSec}s
+              </div>
+              <div className="text-xs text-slate-300">
+                Skrypty: <code className="text-cyan-300">migrate-host-to-ebon-hawk-28.sh</code>,{' '}
+                <code className="text-cyan-300">ebon-hawk-28-dynamic-resources.sh</code>,{' '}
+                <code className="text-cyan-300">ebon-hawk-28-16k-120hz.sh</code>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-800">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#0a0e16] border-b border-slate-800 text-slate-400 font-mono">
+                  <th className="py-2 px-3">Usługa w {resourcePlan.cgroupSlice}</th>
+                  <th className="py-2 px-3">Rola</th>
+                  <th className="py-2 px-3">CPU Weight / Quota</th>
+                  <th className="py-2 px-3">RAM High / Max</th>
+                  <th className="py-2 px-3">Budżet GPU VRAM</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80 font-mono">
+                {resourcePlan.slices.map((sl) => (
+                  <tr key={sl.service} className="hover:bg-slate-900/40">
+                    <td className="py-2.5 px-3 text-cyan-300 whitespace-nowrap">{sl.service}</td>
+                    <td className="py-2.5 px-3 font-sans text-slate-300">{sl.role}</td>
+                    <td className="py-2.5 px-3 text-slate-200 tabular-nums whitespace-nowrap">
+                      W={sl.cpuWeight} · max {sl.cpuQuotaPercent}%
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200 tabular-nums whitespace-nowrap">
+                      {sl.memoryHighGb} GB / {sl.memoryMaxGb} GB
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-200 tabular-nums whitespace-nowrap">
+                      {sl.gpuVramBudgetGb > 0
+                        ? `${sl.gpuVramBudgetGb} GB (${Math.round(sl.gpuMemoryFraction * 100)}%)`
+                        : 'CPU / brak GPU'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Forensic Breakdown Table */}
       <section className="border border-slate-800 bg-[#0d1118] p-6 space-y-4">
