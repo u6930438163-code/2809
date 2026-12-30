@@ -29,6 +29,11 @@ import {
 import { getProvisioningArtifacts } from './server/provisioning';
 import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import {
+  parseBridgeMode,
+  probeEbonHawk28Bridge,
+  setActiveBridgeMode,
+} from './server/vesselBridge';
+import {
   checkpointDatabase,
   clearChatMessages,
   enqueueTask,
@@ -513,11 +518,12 @@ async function bootstrap() {
       const dbStats = checkpointDatabase();
       const cfg = loadServerConfig();
 
-      const [verification, infra, audit2809, githubAudit] = await Promise.all([
+      const [verification, infra, audit2809, githubAudit, vesselBridge] = await Promise.all([
         runPriorytet0Verification(true),
         collectInfrastructureProfile(),
         run2809ForensicAudit(),
         runGitHubAndSecurityAudit(),
+        probeEbonHawk28Bridge({ forceRefresh: true }),
       ]);
 
       res.json({
@@ -525,6 +531,7 @@ async function bootstrap() {
         insertedChatMessages: merged.inserted,
         database: dbStats,
         verification,
+        vesselBridge,
         subagent: {
           ...getSubagentStatusSnapshot(verification),
           outboundPreviewRelay: getActivePreviewRelayStatus(),
@@ -780,6 +787,50 @@ async function bootstrap() {
     } catch (err: unknown) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Resource plan probe failed',
+      });
+    }
+  });
+
+  // Live SSH + MCP + Hybrid (SSH→MCP Tunnel / Dual-Active) bridge status, probe, and mode switching
+  app.get('/api/ebon-hawk-28/bridge/status', async (req, res) => {
+    try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const status = await probeEbonHawk28Bridge({ forceRefresh });
+      res.json(status);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Bridge status check failed',
+      });
+    }
+  });
+
+  app.post('/api/ebon-hawk-28/bridge/test', async (_req, res) => {
+    try {
+      const [bridge, verification] = await Promise.all([
+        probeEbonHawk28Bridge({ forceRefresh: true }),
+        runPriorytet0Verification(true),
+      ]);
+      res.json({ ok: bridge.allOperational, bridge, verification });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Bridge test failed',
+      });
+    }
+  });
+
+  app.post('/api/ebon-hawk-28/bridge/mode', async (req, res) => {
+    try {
+      const body = (req.body || {}) as { mode?: string };
+      const mode = parseBridgeMode(body.mode);
+      setActiveBridgeMode(mode);
+      const [bridge, verification] = await Promise.all([
+        probeEbonHawk28Bridge({ forceRefresh: true }),
+        runPriorytet0Verification(true),
+      ]);
+      res.json({ ok: true, mode, bridge, verification });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Bridge mode update failed',
       });
     }
   });

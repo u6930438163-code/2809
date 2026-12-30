@@ -21,6 +21,17 @@ function readDeployFile(relPath: string, fallback: string): string {
 export function getProvisioningArtifacts(): ProvisioningArtifact[] {
   return [
     {
+      id: 'ebon-hawk-28-ssh-mcp-hybrid',
+      filename: 'setup-ebon-hawk-28-ssh-mcp-hybrid.sh',
+      title: 'Konfiguracja SSH + MCP + Hybryda (ebon_hawk_28)',
+      description:
+        'Konfiguruje na statku ebon_hawk_28 klucz SSH Ed25519, tunel AllowTcpForwarding dla Hybrydy SSH→MCP, trwały token MCP_WRITE_TOKEN w /etc/bastilla/env i drukuje gotowe zmienne do AI Studio Secrets.',
+      content: readDeployFile(
+        'setup-ebon-hawk-28-ssh-mcp-hybrid.sh',
+        '# Brak deploy/setup-ebon-hawk-28-ssh-mcp-hybrid.sh'
+      ),
+    },
+    {
       id: 'ebon-hawk-28-sovereign-agent',
       filename: 'ebon-hawk-28-sovereign-agent.sh',
       title: 'Suwerenna migracja subagenta na ebon_hawk_28 (poza GitHub)',
