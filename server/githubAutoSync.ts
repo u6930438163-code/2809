@@ -187,6 +187,8 @@ export function containsSecretPatterns(
     cfg.geminiApiKey,
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
+    cfg.origin2809Token,
+    process.env.CF_ORIGIN_ACCESS_CLIENT_SECRET?.trim() || '',
     cfg.githubToken,
     cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
@@ -615,6 +617,8 @@ export class BastillaGitHubAutoSync {
       'src/components/PdfStudio.tsx':['function PdfStudio'],
       'src/lib/pdfProject.ts':['function makePdf'],
       'src/lib/pdfBlocks.ts':['function projectBlock'],
+      'wrangler.jsonc':['"system-2810"','System2810CoordinatorDO'],
+      'worker/index.ts':['System2810CoordinatorDO','handleWorkerMcpHttp'],
       'bun.lock':['"pdfmake"'],
     };
     for (const [file,markers] of Object.entries(controls)) {

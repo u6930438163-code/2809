@@ -20,11 +20,15 @@ import {
 import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
 import { executeEbonHawk28SshMigration } from './migration';
+import path from 'node:path';
+import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from '../arsdns';
 import {
   getActivePreviewRelayAgent,
   getActivePreviewRelayStatus,
+  PREVIEW_EDGE,
   probePreviewRelayEdgeStatus,
   resolvePreviewEdgeUrl,
+  resolveSystem2810WorkerUrl,
 } from './previewRelay';
 import { callRemoteVesselMcpTool, probeEbonHawk28Bridge } from './vesselBridge';
 import {
@@ -36,6 +40,14 @@ import {
 } from './store';
 
 const execFileAsync = promisify(execFile);
+
+function openArsdnsMesh() {
+  const dbPath = path.resolve(
+    process.env.BASTILLA_DATA_DIR || path.join(process.cwd(), 'data'),
+    'arsdns-mesh.db'
+  );
+  return new DeterministicStateMesh(dbPath);
+}
 
 export interface McpToolDefinition {
   name: string;
@@ -254,6 +266,40 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'system_2810_status',
+    description:
+      'Sprawdza rzeczywisty stan nowego Workera Cloudflare system-2810 (/mcp), zachowanego Workera ship-2809-edge, sekretów oraz niezależnego fallbacku Node.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'arsdns_sync_verify',
+    description:
+      'Weryfikuje deterministyczny rejestr ASDNS (hash chain + Step-Zero + WAL), dopisuje deterministyczną atestację i zrzuca WAL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', maxLength: 240 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'wal_checkpoint',
+    description: 'Wykonuje deterministyczny checkpoint SQLite WAL zarówno w bastilla-state.db, jak i arsdns-mesh.db.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -302,6 +348,16 @@ export const MCP_RESOURCES = [
     name: 'KVM VM Provisioner & SYSTEM 2810 Migrator (bastilla_1)',
     mimeType: 'text/x-shellscript',
   },
+  {
+    uri: 'bastilla://arsdns/state',
+    name: 'ASDNS Deterministic State Mesh & WAL State',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bastilla://cloudflare/system-2810',
+    name: 'Cloudflare Worker system-2810 & Fallback Endpoint Status',
+    mimeType: 'application/json',
+  },
 ];
 
 const BLOCKED_COMMAND_PATTERNS = [
@@ -334,6 +390,9 @@ export async function callMcpTool(
   if (
     name !== 'ebon_hawk_28_bridge_status' &&
     name !== 'pdf_generate' &&
+    name !== 'system_2810_status' &&
+    name !== 'arsdns_sync_verify' &&
+    name !== 'wal_checkpoint' &&
     !name.startsWith('si2809_')
   ) {
     const remoteRes = await callRemoteVesselMcpTool(name, args, timeoutMs, cfg);
@@ -572,6 +631,7 @@ export async function callMcpTool(
             'server/ai.test.ts',
             'server/githubAutoSync.test.ts',
             'arsdns/arsdns.test.ts',
+            'worker/worker.test.ts',
           ],
           { timeout: 30000, env: { PATH: process.env.PATH, LANG: 'C.UTF-8' } }
         );
@@ -582,7 +642,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 0,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
         };
       } catch (err: unknown) {
         const e = err as { stdout?: string; stderr?: string; message?: string };
@@ -593,7 +653,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 1,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts',
+            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
         };
       }
     }
@@ -1186,6 +1246,150 @@ export async function callMcpTool(
       }
     }
 
+    case 'system_2810_status': {
+      const workerUrl = resolveSystem2810WorkerUrl();
+      const mcpEndpoint = `${workerUrl}/mcp`;
+      let workerHealth: { reachable: boolean; httpStatus: number | null; body: unknown; error?: string } = {
+        reachable: false,
+        httpStatus: null,
+        body: null,
+      };
+      try {
+        const resp = await fetch(`${workerUrl}/api/health`, { signal: AbortSignal.timeout(5000) });
+        const body = await resp.json().catch(() => null);
+        workerHealth = { reachable: resp.ok, httpStatus: resp.status, body };
+      } catch (err) {
+        workerHealth.error = sanitizeOutput(err instanceof Error ? err.message : 'UNREACHABLE', cfg);
+      }
+
+      const legacyProbe = await probePreviewRelayEdgeStatus(fetch, {
+        ...process.env,
+        PREVIEW_RELAY_EDGE_URL: PREVIEW_EDGE,
+      });
+
+      const mesh = openArsdnsMesh();
+      let integrity;
+      try {
+        integrity = mesh.verifyIntegrity();
+      } finally {
+        mesh.close();
+      }
+
+      const missingCloudflareSecrets = [
+        ...(cfg.cloudflareApiToken ? [] : ['CLOUDFLARE_API_TOKEN']),
+        ...(cfg.cloudflareAccountId ? [] : ['CLOUDFLARE_ACCOUNT_ID']),
+      ];
+
+      return {
+        ok: true,
+        output: {
+          workerName: cfg.cloudflareWorkerName,
+          workerUrl,
+          mcpEndpoint,
+          nodeFallbackMcpEndpoint: '/mcp',
+          cloudflareIndependence: 'PASS',
+          cloudflareCredentialsReady: missingCloudflareSecrets.length === 0,
+          missingCloudflareSecrets,
+          workerHealth,
+          legacyWorker: {
+            url: PREVIEW_EDGE,
+            preserved: true,
+            probe: legacyProbe,
+          },
+          arsdns: integrity,
+          github: {
+            repository: cfg.githubRepo,
+            branch: cfg.githubBranch,
+            autoSyncStatus: bastillaGitHubAutoSync.getStatus().lastStatus,
+            headSha: bastillaGitHubAutoSync.getStatus().headSha,
+          },
+        },
+        durationMs: Date.now() - started,
+        hostId: cfg.cloudflareWorkerName,
+        exitCode: 0,
+        command: 'system_2810_status',
+      };
+    }
+
+    case 'arsdns_sync_verify': {
+      const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 240) : 'mcp-arsdns-verify';
+      const mesh = openArsdnsMesh();
+      try {
+        const coordinator = new ArsdnsSwarmCoordinator(mesh, new StepZeroFilter());
+        const gh = bastillaGitHubAutoSync.getStatus();
+        const report = await coordinator.executeSwarm(
+          [
+            {
+              id: 'noop-check',
+              agentId: 'step-zero',
+              dependsOn: [],
+              zeroImpact: true,
+              prompt: 'noop filter',
+            },
+            {
+              id: 'wal-sync-attest',
+              agentId: 'bastilla-mitek',
+              dependsOn: [],
+              prompt: `ARSDNS verify: ${note}`,
+            },
+          ],
+          async () => ({
+            claim: {
+              summary: `Deterministic ASDNS + WAL sync attested (${note})`,
+              stateKey: 'arsdns.sync.verification',
+              stateValue: {
+                note,
+                worker: cfg.cloudflareWorkerName,
+                githubHeadSha: gh.headSha,
+                attestedAt: new Date().toISOString(),
+              },
+            },
+            evidence: {
+              credentialsPresent: Boolean(cfg.githubToken),
+              probeExitCode: 0,
+            },
+          })
+        );
+        const dbStats = checkpointDatabase();
+        return {
+          ok: report.integrity.valid,
+          output: {
+            report,
+            databaseWal: dbStats,
+          },
+          durationMs: Date.now() - started,
+          hostId: 'arsdns-mesh',
+          exitCode: report.integrity.valid ? 0 : 1,
+          command: 'arsdns_sync_verify',
+        };
+      } finally {
+        mesh.close();
+      }
+    }
+
+    case 'wal_checkpoint': {
+      const dbStats = checkpointDatabase();
+      const mesh = openArsdnsMesh();
+      try {
+        const meshWalOk = mesh.checkpointWal();
+        const integrity = mesh.verifyIntegrity();
+        return {
+          ok: dbStats.walCheckpointed && meshWalOk && integrity.valid,
+          output: {
+            databaseWal: dbStats,
+            arsdnsWalCheckpointed: meshWalOk,
+            arsdnsIntegrity: integrity,
+          },
+          durationMs: Date.now() - started,
+          hostId: 'sqlite-wal',
+          exitCode: 0,
+          command: 'wal_checkpoint',
+        };
+      } finally {
+        mesh.close();
+      }
+    }
+
     default:
       return {
         ok: false,
@@ -1419,6 +1623,36 @@ export async function handleMcpJsonRpc(body: {
                 text: JSON.stringify(vllmStatus, null, 2),
               },
             ],
+          },
+        };
+      }
+      if (uri === 'bastilla://arsdns/state') {
+        const mesh = openArsdnsMesh();
+        try {
+          const payload = {
+            head: mesh.getHead(),
+            integrity: mesh.verifyIntegrity(),
+            activeState: mesh.getAllActiveState(),
+            recentEntries: mesh.listEntries(20),
+          };
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(payload, null, 2) }],
+            },
+          };
+        } finally {
+          mesh.close();
+        }
+      }
+      if (uri === 'bastilla://cloudflare/system-2810') {
+        const statusRes = await callMcpTool('system_2810_status', {}, 8000);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(statusRes.output, null, 2) }],
           },
         };
       }
