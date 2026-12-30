@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   buildFallbackToolSummary,
   buildGeminiStepListInput,
+  detectRequiredMcpPreflightCalls,
   extractInteractionText,
   getVllmEngineStatus,
   hitOutputLimit, novelPart, continueText,
@@ -13,6 +14,7 @@ import {
   runAgentChatTurn,
   shouldAttachSystemTools,
 } from './ai';
+import { callMcpTool } from './mcp';
 
 test('shouldAttachSystemTools distinguishes casual conversation from engineering/MCP missions', () => {
   assert.equal(shouldAttachSystemTools('Cześć Bastilla, jak się dzisiaj masz?'), false);
@@ -333,4 +335,96 @@ test('only length stops request continuation and repeated text makes no progress
     assert.equal(hitOutputLimit({finish_reason:reason}),false);
   assert.equal(novelPart('abcdefgh','abcdefgh'),'');
   assert.equal(novelPart('x'.repeat(100),'x'.repeat(80)+'END'),'END');
+});
+
+test('detectRequiredMcpPreflightCalls identifies bastilla_1 VM/migration command and vessel_vm_provision reports honest KVM check', async () => {
+  const prompt =
+    'Stwórz statek w binarnej hiperprzestrzeni najlepszy wielkosci ebon hawk ze star wars nazwij go bastilla_1 przenies tam ten projekt jako vm i siebie daj sobue dowodzenie z adminem i ustaw automatyczne dzialanie.udalo się?';
+  assert.equal(shouldAttachSystemTools(prompt), true);
+  const calls = detectRequiredMcpPreflightCalls(prompt);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].name, 'vessel_vm_provision');
+  assert.equal(calls[0].args.vesselName, 'bastilla_1');
+
+  const res = await callMcpTool('vessel_vm_provision', calls[0].args);
+  const out = res.output as {
+    status: string;
+    vesselName: string;
+    artifacts: { present: boolean; bashSyntaxOk: boolean };
+    hypervisor: { kvmDevicePresent: boolean };
+  };
+  assert.equal(out.vesselName, 'bastilla_1');
+  assert.equal(out.artifacts.present, true);
+  assert.equal(out.artifacts.bashSyntaxOk, true);
+  assert.equal(out.hypervisor.kvmDevicePresent, false);
+  assert.equal(out.status, 'BLOCKED_NO_KVM_HYPERVISOR');
+  assert.equal(res.ok, false);
+  assert.equal(res.exitCode, 126);
+});
+
+test('anti-hallucination MCP guard overrides ungrounded UDANE reply when model skips tools on bastilla_1 command', async () => {
+  const prevEnv = {
+    VLLM_BASE_URL: process.env.VLLM_BASE_URL,
+    VLLM_API_KEY: process.env.VLLM_API_KEY,
+    VLLM_MODEL: process.env.VLLM_MODEL,
+    VLLM_EXCLUSIVE_MODE: process.env.VLLM_EXCLUSIVE_MODE,
+  };
+
+  const mockHallucinatingVllm = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'openai/gpt-oss-20b' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          model: 'openai/gpt-oss-20b',
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: '1. Stworzenie statku bastilla_1: UDANE. 2. Przeniesienie jako VM: UDANE.',
+              },
+            },
+          ],
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => mockHallucinatingVllm.listen(0, '127.0.0.1', resolve));
+  const addr = mockHallucinatingVllm.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  try {
+    resetVllmExclusiveLockForTests();
+    process.env.VLLM_BASE_URL = `http://127.0.0.1:${addr.port}/v1`;
+    process.env.VLLM_API_KEY = 'test-guard-secret-token-2810';
+    process.env.VLLM_MODEL = 'openai/gpt-oss-20b';
+    process.env.VLLM_EXCLUSIVE_MODE = 'auto';
+
+    const reply = await runAgentChatTurn({
+      message:
+        'Stwórz statek w binarnej hiperprzestrzeni najlepszy wielkosci ebon hawk ze star wars nazwij go bastilla_1 przenies tam ten projekt jako vm i siebie daj sobue dowodzenie z adminem i ustaw automatyczne dzialanie.',
+      history: [],
+    });
+
+    assert.ok(reply.executionDetails.length >= 4);
+    assert.ok(reply.executionDetails.some((d) => d.tool === 'vessel_vm_provision' && d.exitCode === 126));
+    assert.ok(reply.executionDetails.some((d) => d.tool === 'system_sync' && d.exitCode === 0));
+    assert.match(reply.content, /BLOCKED_NO_KVM_HYPERVISOR/);
+    assert.doesNotMatch(reply.content, /Stworzenie statku bastilla_1: UDANE/);
+  } finally {
+    mockHallucinatingVllm.close();
+    resetVllmExclusiveLockForTests();
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });
