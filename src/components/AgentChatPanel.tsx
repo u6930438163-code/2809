@@ -1,5 +1,6 @@
-import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Database, Send, Server, Terminal, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { SubagentDispatchMode } from '../../server/ebonHawkSubagentDispatcher';
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
@@ -10,6 +11,7 @@ interface AgentChatPanelProps {
   subagentStatus?: SubagentStatusSnapshot | null;
   sending: boolean;
   onSendMessage: (text: string) => void;
+  onChangeDispatchMode?: (mode: SubagentDispatchMode) => void;
   onClearHistory: () => void;
 }
 
@@ -77,6 +79,7 @@ export function AgentChatPanel({
   subagentStatus,
   sending,
   onSendMessage,
+  onChangeDispatchMode,
   onClearHistory,
 }: AgentChatPanelProps) {
   const [draft, setDraft] = useState('');
@@ -146,6 +149,57 @@ export function AgentChatPanel({
             Wyczyść historię
           </button>
         </div>
+      </div>
+
+      {/* Subagent ebon_hawk_28 Command Dispatch Strip */}
+      <div className="border-b border-slate-800/90 bg-[#080d16] px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <Server className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span className="text-slate-400">PRZETWARZANIE POLECEŃ AI STUDIO:</span>
+          <span
+            className={
+              subagentStatus?.commandDispatch?.shipSubagentConnected
+                ? 'text-emerald-400 font-semibold'
+                : subagentStatus?.commandDispatch?.activeRoute === 'BLOCKED_SHIP_REQUIRED'
+                ? 'text-rose-400 font-semibold'
+                : 'text-amber-300 font-semibold'
+            }
+          >
+            {subagentStatus?.commandDispatch?.activeRoute || 'LOCAL_SANDBOX_FALLBACK'}
+          </span>
+          <span className="hidden lg:inline text-slate-500 truncate max-w-md">
+            ({subagentStatus?.commandDispatch?.targetHost || 'ebon_hawk_28'})
+          </span>
+        </div>
+
+        {onChangeDispatchMode && (
+          <div className="flex items-center gap-1 shrink-0" role="group" aria-label="Kierowanie poleceń subagenta">
+            {(
+              [
+                { id: 'auto_ship_first', label: 'Priorytet ebon_hawk_28' },
+                { id: 'ship_strict', label: 'Tylko ebon_hawk_28' },
+                { id: 'local_only', label: 'Lokalny AI Studio' },
+              ] as const
+            ).map((opt) => {
+              const active = (subagentStatus?.commandDispatch?.mode || 'auto_ship_first') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangeDispatchMode(opt.id)}
+                  className={`px-2 py-0.5 border cursor-pointer transition-colors ${
+                    active
+                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 font-semibold'
+                      : 'border-slate-800 bg-[#0d1118] text-slate-400 hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {showSubagentMemory && (
