@@ -5,7 +5,7 @@ import os from 'node:os';
 import { Client as SshClient, type ClientChannel } from 'ssh2';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { loadServerConfig } from './config';
-import { isSshConfigured, verifyVesselHost } from './infra';
+import { isSshConfigured } from './infra';
 
 const PTY_PYTHON_SCRIPT = `
 import os, pty, select, sys, termios, struct, fcntl, signal, json
@@ -116,15 +116,10 @@ function startLocalPty(ws: WebSocket, cols: number, rows: number) {
   const hostMeta = detectLocalPtyHostMeta();
   let proc: ChildProcessWithoutNullStreams | null = null;
   try {
-    const drop = process.getuid?.() === 0;
-    const args = ['-I', '-u', '-c', PTY_PYTHON_SCRIPT];
-    proc = spawn(drop ? '/usr/bin/setpriv' : 'python3', drop ?
-      ['--reuid=65534','--regid=65534','--clear-groups','--no-new-privs','python3', ...args] : args, {
+    proc = spawn('python3', ['-u', '-c', PTY_PYTHON_SCRIPT], {
       cwd: process.cwd(),
       env: {
-        PATH: '/usr/local/bin:/usr/bin:/bin',
-        LANG: 'C.UTF-8',
-        HOME: '/nonexistent',
+        ...process.env,
         TERM: 'xterm-256color',
         BASTILLA_PROMPT_HOST: hostMeta.promptTag,
       },
@@ -149,8 +144,6 @@ function startLocalPty(ws: WebSocket, cols: number, rows: number) {
     })
   );
 
-  proc.once('error', () => ws.close(1011, 'PTY unavailable'));
-  proc.stdin.on('error', () => ws.close());
   // Initial resize
   proc.stdin.write(`\x1dRESIZE:${cols},${rows}\x1d`);
 
@@ -216,11 +209,11 @@ function startRemoteSshPty(
           ws.send(
             JSON.stringify({
               type: 'error',
-              message: `SSH shell error: ${err.message}. Sesja zakończona.`,
+              message: `SSH shell error: ${err.message}. Przełączono na lokalny sandbox.`,
             })
           );
           conn.end();
-          ws.close(1011, 'SSH unavailable');
+          startLocalPty(ws, cols, rows);
           return;
         }
         streamRef = stream;
@@ -256,15 +249,14 @@ function startRemoteSshPty(
         ws.send(
           JSON.stringify({
             type: 'data',
-            data: `\r\n\x1b[33m[SSH ebon_hawk_28 niedostępny: ${err.message}]\x1b[0m\r\n`,
+            data: `\r\n\x1b[33m[SSH ebon_hawk_28 niedostępny: ${err.message} — uruchamianie lokalnego PTY sandboxa]\x1b[0m\r\n`,
           })
         );
       }
-      ws.close(1011, 'SSH unavailable');
+      startLocalPty(ws, cols, rows);
     })
     .connect({
       host: cfg.vesselHost,
-      hostVerifier: verifyVesselHost,
       port: cfg.vesselSshPort,
       username: cfg.vesselSshUser,
       privateKey: cfg.vesselSshPrivateKey,

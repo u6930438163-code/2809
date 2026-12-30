@@ -1,8 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Client as SshClient } from 'ssh2';
@@ -26,7 +24,6 @@ async function safeExecLocal(
   try {
     const { stdout, stderr } = await execFileAsync(bin, args, {
       timeout: timeoutMs,
-      env: { PATH: process.env.PATH, LANG: 'C.UTF-8' },
       maxBuffer: 1024 * 1024,
     });
     return {
@@ -51,11 +48,6 @@ export async function execShellLocal(
   timeoutMs = 6000
 ): Promise<{ stdout: string; stderr: string; exitCode: number; durationMs: number }> {
   return safeExecLocal('/bin/bash', ['-lc', command], timeoutMs);
-}
-
-export function verifyVesselHost(key: Buffer): boolean {
-  const pin = process.env.VESSEL_SSH_HOST_SHA256?.trim();
-  return !pin || pin === 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
 }
 
 export function isSshConfigured(): boolean {
@@ -149,7 +141,6 @@ export async function execSshCommand(
       })
       .connect({
         host: cfg.vesselHost,
-        hostVerifier: verifyVesselHost,
         port: cfg.vesselSshPort,
         username: cfg.vesselSshUser,
         privateKey: cfg.vesselSshPrivateKey,
@@ -233,7 +224,6 @@ export async function uploadBufferOverSsh(
       })
       .connect({
         host: cfg.vesselHost,
-        hostVerifier: verifyVesselHost,
         port: cfg.vesselSshPort,
         username: cfg.vesselSshUser,
         privateKey: cfg.vesselSshPrivateKey,
@@ -488,11 +478,7 @@ export function resolveSafeWorkspacePath(relPath: string): string {
   const rel = path.relative(WORKSPACE_ROOT, resolved);
   if (rel && rel !== '.') {
     const segments = rel.split(path.sep).filter(Boolean);
-    let current = WORKSPACE_ROOT;
     for (const seg of segments) {
-      current = path.join(current, seg);
-      if (seg === '.ssh' || seg === '.npmrc' || lstatSync(current, { throwIfNoEntry:false })?.isSymbolicLink())
-        throw new Error('Chroniona ścieżka');
       if (PROTECTED_SEGMENTS.has(seg)) {
         throw new Error('Dostęp do chronionego katalogu jest zabroniony.');
       }
@@ -511,7 +497,7 @@ export async function listWorkspaceFiles(relDir = '.'): Promise<FileEntry[]> {
   const targetDir = resolveSafeWorkspacePath(relDir);
   const entries = await fs.readdir(targetDir, { withFileTypes: true });
   const visible = entries.filter(
-    (e) => !e.isSymbolicLink() && !e.name.startsWith('.') && !PROTECTED_SEGMENTS.has(e.name) && !PROTECTED_EXTENSIONS.test(e.name)
+    (e) => !['node_modules', '.git', '.playwright-cli'].includes(e.name)
   );
   const results = await Promise.all(
     visible.map(async (entry) => {

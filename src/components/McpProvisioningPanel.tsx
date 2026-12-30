@@ -79,23 +79,6 @@ export function McpProvisioningPanel({
       });
       const json = await resp.json();
       setMcpOutput(JSON.stringify(json, null, 2));
-      if (!resp.ok || json.error) return;
-      if (method === 'reconnect' || method === 'heartbeat') {
-        const relay = json.result?.relay;
-        const code = relay?.lastErrorCode;
-        const hints: Record<string,string> = {
-          RELAY_AGENT_TOKEN_MISSING: 'W AI Studio Secrets ustaw RELAY_AGENT_TOKEN zgodny z Workerem i zrestartuj podgląd.',
-          RELAY_AGENT_TOKEN_TOO_SHORT: 'Token agenta musi mieć co najmniej 32 znaki.',
-          RELAY_TOKEN_SCOPE_COLLISION: 'Użyj osobnego tokenu agenta, różnego od innych sekretów.',
-          RELAY_CLIENT_TOKEN_TOO_SHORT: 'Sprawdź długość tokenu klienta MCP.',
-          RELAY_DISABLED: 'Most jest wyłączony. Sprawdź RELAY_ENABLED.',
-          RELAY_HTTP_401: 'Worker odrzucił token agenta. Sprawdź zgodność sekretów po obu stronach.',
-          RELAY_HTTP_503: 'Sprawdź dostępność i konfigurację Workera.',
-        };
-        const hint = relay?.online ? 'Most 2809 online' : 'Most 2809 offline. ' + (hints[code] || code || 'Brak potwierdzenia połączenia.');
-        setMcpOutput(hint + '\n' + JSON.stringify(json, null, 2));
-        if (!relay?.online) return;
-      }
       onMcpTested();
     } catch (err: unknown) {
       setMcpOutput(err instanceof Error ? err.message : 'Błąd połączenia MCP');

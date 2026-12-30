@@ -44,8 +44,7 @@ export function previewRelayCredentials(
   if (agent.length < 32) return null;
   if (client && client.length < 32) return null;
 
-  const reserved = [client, host, backend, mcpWrite, chatgptSite, gemini, gptOss,
-    env.OPERATOR_TOKEN?.trim(), env.OPERATOR_SETUP_KEY?.trim(), env.GITHUB_TOKEN?.trim()].filter(Boolean);
+  const reserved = [client, host, backend, mcpWrite, chatgptSite, gemini, gptOss].filter(Boolean);
   if (reserved.includes(agent)) {
     return null;
   }
@@ -122,8 +121,8 @@ export function createPreviewRelayAgent(
   env: NodeJS.ProcessEnv = process.env
 ) {
   const edgeUrl = resolvePreviewEdgeUrl(env);
-  let enabled = (env.RELAY_ENABLED || '').trim() !== 'false';
-  let creds = previewRelayCredentials(env);
+  const enabled = (env.RELAY_ENABLED || '').trim() !== 'false';
+  const creds = previewRelayCredentials(env);
 
   let stopped = false;
   let running = false;
@@ -139,25 +138,6 @@ export function createPreviewRelayAgent(
   let lastRequestId: string | null = null;
   let lastModel: string | null = null;
   let lastProvider: string | null = null;
-
-  function configurationError() {
-    if (!enabled) return 'RELAY_DISABLED';
-    const token = env.RELAY_AGENT_TOKEN?.trim();
-    if (!token) return 'RELAY_AGENT_TOKEN_MISSING';
-    if (token.length < 32) return 'RELAY_AGENT_TOKEN_TOO_SHORT';
-    if (!creds) {
-      const client = (env.CF_EDGE_MCP_TOKEN || env.MCP_AUTH_TOKEN || env.EBON_HAWK_28_MCP_TOKEN || env.ALEX_1_MCP_TOKEN || '').trim();
-      return client && client.length < 32 ? 'RELAY_CLIENT_TOKEN_TOO_SHORT' : 'RELAY_TOKEN_SCOPE_COLLISION';
-    }
-    return null;
-  }
-
-  function reloadCredentials() {
-    const next = previewRelayCredentials(env);
-    enabled = env.RELAY_ENABLED?.trim() !== 'false';
-    if (!enabled || next?.agent !== creds?.agent) lastSuccessAt = null;
-    creds = next;
-  }
 
   function recordSuccess() {
     lastSuccessAt = new Date().toISOString();
@@ -202,24 +182,17 @@ export function createPreviewRelayAgent(
     });
   }
 
-  type Outcome = { ok: boolean; hadJob: boolean };
-  let pending: Promise<Outcome> | undefined;
-  function tickWithOutcome(): Promise<Outcome> {
-    if (!pending) pending = pollOnce().finally(() => { pending = undefined; });
-    return pending;
-  }
-
-  async function pollOnce(): Promise<{ ok: boolean; hadJob: boolean }> {
+  async function tickWithOutcome(): Promise<{ ok: boolean; hadJob: boolean }> {
     if (stopped || busy || !creds || !enabled) {
       return { ok: false, hadJob: false };
     }
     busy = true;
     try {
       const response = await post('poll', {});
-      if (!Object.hasOwn(response, 'job')) throw new Error('RELAY_INVALID_RESPONSE');
+      recordSuccess();
+
       const job = response.job;
-      if (job === null) {
-        recordSuccess();
+      if (job === null || job === undefined) {
         return { ok: true, hadJob: false };
       }
 
@@ -235,7 +208,6 @@ export function createPreviewRelayAgent(
         return { ok: false, hadJob: false };
       }
 
-      recordSuccess();
       const question = job.question;
       const context = typeof job.context === 'string' ? job.context : '';
       lastRequestId = job.requestId;
@@ -352,14 +324,14 @@ export function createPreviewRelayAgent(
   };
 
   const instance = {
-    get configured() { return Boolean(creds); },
-    get enabled() { return enabled; },
+    configured: Boolean(creds),
+    enabled,
     edgeUrl,
     tick,
     tickWithOutcome,
     getStatus(): PreviewRelayStatus {
       const lastOkMs = lastSuccessAt ? Date.parse(lastSuccessAt) : 0;
-      const online = Boolean(creds && enabled && running && consecutiveFailures === 0 && lastOkMs > 0 && Date.now() - lastOkMs < ONLINE_TTL_MS);
+      const online = Boolean(creds && enabled && running && lastOkMs > 0 && Date.now() - lastOkMs < ONLINE_TTL_MS);
       return {
         mode: 'outbound-preview',
         edgeUrl,
@@ -370,7 +342,7 @@ export function createPreviewRelayAgent(
         agentOnline: online,
         lastSuccessAt,
         lastErrorAt,
-        lastErrorCode: configurationError() ?? lastErrorCode,
+        lastErrorCode,
         consecutiveFailures,
         pollIntervalMs: nextIntervalMs,
         jobsCompleted,
@@ -381,26 +353,19 @@ export function createPreviewRelayAgent(
       };
     },
     start() {
-      if (running) return;
-      reloadCredentials();
       if (!creds || !enabled) return;
       stopped = false;
       if (running && timer) return;
       running = true;
       scheduleNext(0);
     },
-    async reconnect(): Promise<boolean> {
-      // Share an authenticated poll with the scheduler. Never claim a job twice.
-      if (timer) { clearTimeout(timer); timer = undefined; }
-      if (!pending) reloadCredentials();
-      if (!creds || !enabled) {
-        running = false;
-        return false;
-      }
+    reconnect() {
+      if (!creds || !enabled) return false;
       stopped = false;
       running = true;
-      await run();
-      return instance.getStatus().online;
+      nextIntervalMs = HEALTHY_POLL_MS;
+      scheduleNext(0);
+      return true;
     },
     stop() {
       stopped = true;

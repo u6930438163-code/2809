@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import { createBastillaBackground } from './server/bastillaBackground';
 import { secureOperator } from './server/access';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -30,7 +29,6 @@ import {
 import { getProvisioningArtifacts } from './server/provisioning';
 import {
   checkpointDatabase,
-  maintainBastillaDatabase,
   clearChatMessages,
   enqueueTask,
   exportFullState,
@@ -125,18 +123,6 @@ async function bootstrap() {
     };
   });
 
-  const background = createBastillaBackground({
-    maintain: maintainBastillaDatabase,
-    sync: () => bastillaGitHubAutoSync.getStatus(),
-    startSync: () => bastillaGitHubAutoSync.start(),
-    relay: () => previewRelay.getStatus(),
-    startRelay: () => previewRelay.start(),
-  }, process.env.BASTILLA_BACKGROUND_ENABLED?.trim() !== 'false');
-
-  app.get('/api/subagent/background', (_req, res) => {
-    res.json(background.status());
-  });
-
   // Health probe for continuity monitoring
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -160,10 +146,30 @@ async function bootstrap() {
   });
 
   app.post('/api/relay/reconnect', async (_req, res) => {
-    const ok = await previewRelay.reconnect();
+    if (!previewRelay.configured) {
+      res.status(503).json({
+        ok: false,
+        code: 'RELAY_UNCONFIGURED',
+        error: 'Brak RELAY_AGENT_TOKEN (>= 32 znaków) w Google AI Studio Secrets.',
+        status: getActivePreviewRelayStatus(),
+      });
+      return;
+    }
+    if (!previewRelay.enabled) {
+      res.status(503).json({
+        ok: false,
+        code: 'RELAY_DISABLED',
+        error: 'RELAY_ENABLED=false w konfiguracji środowiska.',
+        status: getActivePreviewRelayStatus(),
+      });
+      return;
+    }
+    previewRelay.reconnect();
+    const ok = await previewRelay.tick();
     const status = getActivePreviewRelayStatus();
-    res.status(ok ? 200 : !status.enabled || !status.configured ? 503 : 502).json({
-      ok, code: ok ? null : status.lastErrorCode, status,
+    res.status(ok ? 200 : 502).json({
+      ok,
+      status,
     });
   });
 
@@ -593,13 +599,7 @@ async function bootstrap() {
   // ETAP 6 — MCP JSON-RPC 2.0 Endpoint
   app.post('/api/mcp', async (req, res) => {
     try {
-      const message = req.body;
-      if (message?.jsonrpc === '2.0' && message.id === undefined &&
-          typeof message.method === 'string' && message.method.startsWith('notifications/')) {
-        res.status(202).end();
-        return;
-      }
-      const rpcResp = await handleMcpJsonRpc(message || {});
+      const rpcResp = await handleMcpJsonRpc(req.body || {});
       res.json(rpcResp);
     } catch (err: unknown) {
       res.status(500).json({
@@ -850,14 +850,12 @@ async function bootstrap() {
   });
 
   server.on('close', () => {
-    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
   });
 
   const stopRelayOnSignal = () => {
-    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
@@ -868,7 +866,6 @@ async function bootstrap() {
   server.listen(PORT, '0.0.0.0', () => {
     previewRelay.start();
     bastillaGitHubAutoSync.start();
-    background.start();
     const ghStatus = bastillaGitHubAutoSync.getStatus();
     console.log(
       `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghStatus.enabled && ghStatus.tokenConfigured ? `${ghStatus.repository}:${ghStatus.branch}` : 'disabled'})`

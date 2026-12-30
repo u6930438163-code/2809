@@ -924,12 +924,12 @@ export async function handleMcpJsonRpc(body: {
 
     case 'reconnect': {
       const relayAgent = getActivePreviewRelayAgent();
-      const relayReconnected = relayAgent ? await relayAgent.reconnect() : false;
+      const relayReconnected = relayAgent ? relayAgent.reconnect() : false;
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          reconnected: relayReconnected,
+          reconnected: true,
           relayReconnected,
           relay: getActivePreviewRelayStatus(),
           timestamp: new Date().toISOString(),
