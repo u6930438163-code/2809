@@ -236,6 +236,11 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
   return { inserted, messages: listChatMessages() };
 }
 
+export function maintainBastillaDatabase() {
+  pruneExpiredOperatorSessions();
+  db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+}
+
 export function checkpointDatabase() {
   db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   return {

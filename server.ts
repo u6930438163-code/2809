@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createBastillaBackground } from './server/bastillaBackground';
 import { secureOperator } from './server/access';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -29,6 +30,7 @@ import {
 import { getProvisioningArtifacts } from './server/provisioning';
 import {
   checkpointDatabase,
+  maintainBastillaDatabase,
   clearChatMessages,
   enqueueTask,
   exportFullState,
@@ -121,6 +123,18 @@ async function bootstrap() {
         ok: d.exitCode === 0,
       })),
     };
+  });
+
+  const background = createBastillaBackground({
+    maintain: maintainBastillaDatabase,
+    sync: () => bastillaGitHubAutoSync.getStatus(),
+    startSync: () => bastillaGitHubAutoSync.start(),
+    relay: () => previewRelay.getStatus(),
+    startRelay: () => previewRelay.start(),
+  }, process.env.BASTILLA_BACKGROUND_ENABLED?.trim() !== 'false');
+
+  app.get('/api/subagent/background', (_req, res) => {
+    res.json(background.status());
   });
 
   // Health probe for continuity monitoring
@@ -836,12 +850,14 @@ async function bootstrap() {
   });
 
   server.on('close', () => {
+    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
   });
 
   const stopRelayOnSignal = () => {
+    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
@@ -852,6 +868,7 @@ async function bootstrap() {
   server.listen(PORT, '0.0.0.0', () => {
     previewRelay.start();
     bastillaGitHubAutoSync.start();
+    background.start();
     const ghStatus = bastillaGitHubAutoSync.getStatus();
     console.log(
       `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghStatus.enabled && ghStatus.tokenConfigured ? `${ghStatus.repository}:${ghStatus.branch}` : 'disabled'})`

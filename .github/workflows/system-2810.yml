@@ -1,4 +1,4 @@
-name: SYSTEM 2810 checks
+name: Bastilla Mitek • SYSTEM 2810
 on:
   push:
     branches: [main]
@@ -7,12 +7,53 @@ on:
   schedule:
     - cron: '21 4 * * *'
   workflow_dispatch:
-permissions:
-  contents: read
+
+permissions: {}
+concurrency:
+  group: bastilla-2810-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
 jobs:
+  queue:
+    name: Bastilla Mitek • kolejka main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'u6930438163-code/2809'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      # No checkout, no repository scripts, no external actions in this privileged job.
+      - name: Retire superseded queued checks from the previous workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/system-2810.yml/runs?branch=main&event=push&status=queued&per_page=100")
+          ids=$(jq -r --argjson number "$GITHUB_RUN_NUMBER" --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_runs[] | select(.head_repository.full_name == $repo and
+              .event == "push" and .head_branch == "main" and .status == "queued" and
+              .run_number < $number and .run_attempt == 1 and .head_sha != $sha and
+              .name == "SYSTEM 2810 checks") | .id' <<< "$runs")
+          for id in $ids; do
+            [[ "$id" =~ ^[0-9]+$ ]] || exit 1
+            if [[ "$(gh api "$api/runs/$id" --jq .status)" == "queued" ]]; then
+              gh api -X POST "$api/runs/$id/cancel" --silent
+              echo "Anulowano starsze oczekujące sprawdzenie $id" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
   verify:
-    runs-on: ubuntu-latest
+    name: Bastilla Mitek • testy i audyt
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GITHUB_AUTO_SYNC: 'false'
+      RELAY_ENABLED: 'false'
+      BASTILLA_BACKGROUND_ENABLED: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,7 +62,9 @@ jobs:
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
+        with:
+          bun-version: 1.5.0
+      - run: bun install --ignore-scripts --frozen-lockfile
       - run: bun run lint
       - run: node --import tsx --test server/*.test.ts arsdns/*.test.ts src/lib/*.test.ts
       - run: bun run build
