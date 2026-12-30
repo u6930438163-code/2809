@@ -5,6 +5,7 @@ import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../server/migration';
 import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
+import type { SubagentDispatchMode } from '../server/ebonHawkSubagentDispatcher';
 import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
@@ -288,6 +289,22 @@ export default function App() {
       // Keep previous bridge snapshot
     } finally {
       setTestingBridge(false);
+    }
+  }, []);
+
+  const handleChangeDispatchMode = useCallback(async (mode: SubagentDispatchMode) => {
+    try {
+      const resp = await apiFetch('/api/subagent/dispatch/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { subagent?: SubagentStatusSnapshot };
+        if (data.subagent) setSubagentStatus(data.subagent);
+      }
+    } catch {
+      // Keep previous subagent status
     }
   }, []);
 
@@ -717,6 +734,7 @@ export default function App() {
             subagentStatus={subagentStatus}
             sending={sendingChat}
             onSendMessage={(txt) => void handleSendMessage(txt)}
+            onChangeDispatchMode={(mode) => void handleChangeDispatchMode(mode)}
             onClearHistory={() => void handleClearChat()}
           />
         )}
