@@ -214,19 +214,10 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
     detail: (deployRes.stdout || deployRes.stderr).slice(0, 500),
   });
 
-  // 4. Verify remote MCP and noVNC desktop
-  let mcpConnected = false;
-  if (cfg.vesselMcpUrl && cfg.vesselMcpToken) {
-    try {
-      const mcpResp = await fetch(`${cfg.vesselMcpUrl}/health`, {
-        headers: { Authorization: `Bearer ${cfg.vesselMcpToken}` },
-        signal: AbortSignal.timeout(5000),
-      });
-      mcpConnected = mcpResp.ok;
-    } catch {
-      mcpConnected = false;
-    }
-  }
+  // 4. Verify remote MCP (Direct HTTPS/HTTP or Hybrid SSH→MCP tunnel) and noVNC desktop
+  const { probeEbonHawk28Bridge } = await import('./vesselBridge');
+  const bridgeCheck = await probeEbonHawk28Bridge({ forceRefresh: true, cfg });
+  const mcpConnected = bridgeCheck.mcp.connected;
   const vncCheck = await execSshCommand(
     'ss -tln 2>/dev/null | grep -E ":(6080|5901)\\b" || pgrep -af "websockify|Xvnc" || true',
     5000
@@ -235,7 +226,7 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
   steps.push({
     step: 'verify_mcp_and_graphics',
     ok: mcpConnected && novncReady,
-    detail: `MCP=${mcpConnected ? 'CONNECTED' : 'UNCONFIGURED/DOWN'} · noVNC=${novncReady ? 'READY' : 'STOPPED'}`,
+    detail: `BRIDGE=${bridgeCheck.effectiveState} · MCP=${mcpConnected ? `CONNECTED(${bridgeCheck.mcp.transport})` : 'UNCONFIGURED/DOWN'} · noVNC=${novncReady ? 'READY' : 'STOPPED'}`,
   });
 
   return {

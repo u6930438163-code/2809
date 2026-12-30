@@ -130,6 +130,15 @@ export function loadServerConfig(): ServerConfig {
     ).trim(),
     vesselMcpUrl,
     vesselMcpToken,
+    vesselBridgeMode: (() => {
+      const m = (process.env.EBON_HAWK_28_BRIDGE_MODE || 'hybrid').trim().toLowerCase();
+      if (m === 'ssh' || m === 'mcp') return m;
+      return 'hybrid' as const;
+    })(),
+    vesselMcpRemotePort: Math.max(
+      1,
+      Math.min(65535, Number(process.env.EBON_HAWK_28_MCP_REMOTE_PORT || '3000') || 3000)
+    ),
     vesselAgentUrl: (process.env.EBON_HAWK_28_AGENT_URL || '').trim().replace(/\/+$/, ''),
     vesselAgentToken: (process.env.EBON_HAWK_28_AGENT_TOKEN || '').trim(),
     vesselNovncUrl: (
