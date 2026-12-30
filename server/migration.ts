@@ -54,7 +54,7 @@ export async function runGitHubAndSecurityAudit(): Promise<GitHubAuditStatus> {
 
   return {
     targetRepo: cfg.githubRepo || 'u6930438163-code/2809',
-    targetBranch: cfg.githubBranch || 'system-2810',
+    targetBranch: cfg.githubBranch || 'main',
     gitInitialized,
     remoteConfigured: Boolean(remoteUrl),
     remoteUrl,
