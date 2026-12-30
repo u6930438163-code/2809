@@ -783,9 +783,9 @@ export class BastillaGitHubAutoSync {
         try {
           await this.runGit([
             '-c',
-            'user.name=Bastilla Mitek (SYSTEM 2810)',
+            'user.name=SYSTEM 2810 AutoSync',
             '-c',
-            'user.email=bastilla-mitek@system2810.local',
+            'user.email=sync@system2810.local',
             'merge',
             '--no-edit',
             targetUpstream,

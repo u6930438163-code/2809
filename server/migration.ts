@@ -133,10 +133,10 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
   }
   steps.push({ step: 'ssh_handshake', ok: true, detail: probe.stdout });
 
-  // 2. Package project tarball & SQLite state export
+  // 2. Package project tarball (excluding private/ vault & Git metadata) + SQLite state + private agent vault
   const tarPath = '/tmp/bastilla-system2810-migration.tar.gz';
   const packRes = await execShellLocal(
-    `tar --exclude=node_modules --exclude=.git --exclude=.playwright-cli --exclude=data --exclude='*.tar.gz' -czf ${tarPath} .`,
+    `tar --exclude=node_modules --exclude=.git --exclude=.playwright-cli --exclude=data --exclude=private --exclude='*.tar.gz' -czf ${tarPath} .`,
     25000
   );
   if (packRes.exitCode !== 0) {
@@ -158,16 +158,23 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
   await fs.unlink(tarPath).catch(() => {});
   const stateBuffer = Buffer.from(JSON.stringify(exportFullState({}), null, 2), 'utf8');
 
-  const [upApp, upState] = await Promise.all([
+  // Read private sovereign subagent vault if present locally (transferred directly via SFTP, never GitHub)
+  const localVaultPath = path.resolve(process.cwd(), 'private', 'ebon_hawk_28_agent', 'manifest.json');
+  const vaultBuffer = await fs.readFile(localVaultPath).catch(() => null);
+
+  const [upApp, upState, upVault] = await Promise.all([
     uploadBufferOverSsh('/tmp/bastilla-system2810.tar.gz', archiveBuffer, 45000),
     uploadBufferOverSsh('/tmp/bastilla-state-export.json', stateBuffer, 20000),
+    vaultBuffer
+      ? uploadBufferOverSsh('/tmp/ebon-hawk-28-private-agent.json', vaultBuffer, 15000)
+      : Promise.resolve({ ok: true as const }),
   ]);
 
-  if (!upApp.ok || !upState.ok) {
+  if (!upApp.ok || !upState.ok || !upVault.ok) {
     steps.push({
       step: 'sftp_upload',
       ok: false,
-      detail: upApp.error || upState.error || 'SFTP transfer error',
+      detail: upApp.error || upState.error || ('error' in upVault ? upVault.error : undefined) || 'SFTP transfer error',
     });
     return {
       status: 'FAILED',
@@ -184,17 +191,16 @@ export async function executeEbonHawk28SshMigration(): Promise<EbonHawk28Migrati
   steps.push({
     step: 'sftp_upload',
     ok: true,
-    detail: `Przesłano paczkę (${Math.round(archiveBuffer.length / 1024)} KB) oraz zrzut SQLite na ebon_hawk_28 (${cfg.vesselHost})`,
+    detail: `Przesłano paczkę (${Math.round(archiveBuffer.length / 1024)} KB), zrzut SQLite oraz prywatny sejf subagenta (poza GitHub) na ebon_hawk_28 (${cfg.vesselHost})`,
   });
 
-  // 3. Extract, build, configure dynamic CPU/GPU/RAM & 16K 120Hz graphics, import state, and verify services on ebon_hawk_28
+  // 3. Extract, build, isolate private subagent vault, apply dynamic CPU/GPU/RAM + 16K 120Hz ship upgrades, and verify health
   const remoteInstallCmd = [
     'mkdir -p /opt/bastilla/current /var/lib/bastilla &&',
     'tar -xzf /tmp/bastilla-system2810.tar.gz -C /opt/bastilla/current &&',
     'cd /opt/bastilla/current &&',
     'npm ci --no-audit --no-fund && npm run build &&',
-    '(sudo -n bash /opt/bastilla/current/deploy/ebon-hawk-28-dynamic-resources.sh 2>/dev/null || true) &&',
-    '(sudo -n bash /opt/bastilla/current/deploy/graphics/ebon-hawk-28-16k-120hz.sh 2>/dev/null || true) &&',
+    '(sudo -n bash /opt/bastilla/current/deploy/ebon-hawk-28-ship-upgrades.sh 2>/dev/null || true) &&',
     '(sudo -n systemctl restart bastilla-backend bastilla-graphics-16k bastilla-vnc bastilla-novnc 2>/dev/null || true) &&',
     'sleep 2 &&',
     '(curl -fsS http://127.0.0.1:3000/api/health || echo "NO_HTTP_HEALTH") &&',

@@ -21,6 +21,28 @@ function readDeployFile(relPath: string, fallback: string): string {
 export function getProvisioningArtifacts(): ProvisioningArtifact[] {
   return [
     {
+      id: 'ebon-hawk-28-sovereign-agent',
+      filename: 'ebon-hawk-28-sovereign-agent.sh',
+      title: 'Suwerenna migracja subagenta na ebon_hawk_28 (poza GitHub)',
+      description:
+        'Instaluje prywatny sejf subagenta w /opt/ebon_hawk_28/private/bastilla_mitek (0700) całkowicie poza repozytorium Git i synchronizacją GitHub, z lokalnym szyfrowanym backupem.',
+      content: readDeployFile(
+        'ebon-hawk-28-sovereign-agent.sh',
+        '# Brak deploy/ebon-hawk-28-sovereign-agent.sh'
+      ),
+    },
+    {
+      id: 'ebon-hawk-28-ship-upgrades',
+      filename: 'ebon-hawk-28-ship-upgrades.sh',
+      title: 'Pełne ulepszenie projektu na statku ebon_hawk_28 (All-in-One)',
+      description:
+        'Uruchamia cały pakiet optymalizacji na ebon_hawk_28: izolację prywatnego subagenta, dynamiczny governor CPU/GPU/RAM (30s), grafikę 16K 120Hz, strojenie jądra BBR/NVMe/SQLite i vLLM MAX.',
+      content: readDeployFile(
+        'ebon-hawk-28-ship-upgrades.sh',
+        '# Brak deploy/ebon-hawk-28-ship-upgrades.sh'
+      ),
+    },
+    {
       id: 'migrate-host-ebon-hawk-28',
       filename: 'migrate-host-to-ebon-hawk-28.sh',
       title: 'Migracja hostingu na ebon_hawk_28 (Full Cutover)',

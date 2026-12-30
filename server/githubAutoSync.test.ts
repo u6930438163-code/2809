@@ -40,12 +40,16 @@ function createTempRepoFixture() {
   };
 }
 
-test('isSafeSyncPath blocks secrets/runtime artifacts while allowing normal files and .env.example', () => {
+test('isSafeSyncPath blocks secrets/runtime artifacts and sovereign private subagent paths while allowing normal files and .env.example', () => {
   assert.equal(isSafeSyncPath('src/App.tsx'), true);
   assert.equal(isSafeSyncPath('.env.example'), true);
   assert.equal(isSafeSyncPath('.env'), false);
   assert.equal(isSafeSyncPath('.env.local'), false);
   assert.equal(isSafeSyncPath('data/bastilla.sqlite'), false);
+  assert.equal(isSafeSyncPath('private/ebon_hawk_28_agent/manifest.json'), false);
+  assert.equal(isSafeSyncPath('server/bastillaMitek.ts'), false);
+  assert.equal(isSafeSyncPath('docs/bastilla_mitek_notes.md'), false);
+  assert.equal(isSafeSyncPath('deploy/bastilla-mitek.sh'), false);
   assert.equal(isSafeSyncPath('.playwright-cli/shot.png'), false);
   assert.equal(isSafeSyncPath('.git/config'), false);
   assert.equal(isSafeSyncPath('certs/server.pem'), false);
