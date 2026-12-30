@@ -10,7 +10,7 @@ import {
   recordSubagentTurnTelemetry,
 } from './subagentBridge';
 import { getSecretsInventory, loadServerConfig, sanitizeOutput } from './config';
-import { collectInfrastructureProfile } from './infra';
+import { collectInfrastructureProfile, isSshConfigured } from './infra';
 import { MCP_TOOLS } from './mcp';
 import { probeEbonHawk28Bridge } from './vesselBridge';
 
