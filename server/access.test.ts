@@ -7,7 +7,14 @@ import { secureOperator } from './access';
 import { resolveSafeWorkspacePath } from './infra';
 
 test('workspace blocks protected paths and escapes', () => {
-  for (const name of ['../other', '.env', '.git/config', 'data/db.sqlite', 'a/private.pem'])
+  for (const name of [
+    '../other',
+    '.env',
+    '.git/config',
+    'data/db.sqlite',
+    'private/ebon_hawk_28_agent/manifest.json',
+    'a/private.pem',
+  ])
     assert.throws(() => resolveSafeWorkspacePath(name));
   assert.ok(resolveSafeWorkspacePath('server.ts').endsWith('server.ts'));
 });

@@ -1,5 +1,6 @@
-import { AlertTriangle, Cpu, GitBranch, HardDrive, Monitor, Network, RefreshCw, Server, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Cpu, GitBranch, HardDrive, Lock, Monitor, Network, RefreshCw, Server, ShieldAlert } from 'lucide-react';
 import type { EbonHawk28ResourcePlan } from '../../server/resourcePlanner';
+import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { Audit2809Report, InfrastructureProfile, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -8,6 +9,7 @@ interface Alex1AuditPanelProps {
   infra: InfrastructureProfile | null;
   verification: Priorytet0Verification | null;
   resourcePlan: EbonHawk28ResourcePlan | null;
+  subagentStatus: SubagentStatusSnapshot | null;
   loading: boolean;
   onRefreshAudit: () => void;
   onNavigateTab: (tab: 'mcp' | 'verification' | 'terminal') => void;
@@ -37,6 +39,7 @@ export function Alex1AuditPanel({
   infra,
   verification,
   resourcePlan,
+  subagentStatus,
   loading,
   onRefreshAudit,
   onNavigateTab,
@@ -241,6 +244,34 @@ export function Alex1AuditPanel({
               </tbody>
             </table>
           </div>
+
+          {subagentStatus?.sovereignty && (
+            <div className="border border-emerald-800/60 bg-emerald-950/15 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 font-mono text-[11px] text-emerald-300">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    SUWERENNOŚĆ SUBAGENTA ({subagentStatus.sovereignty.mode}) · WYKLUCZONY Z GITHUB
+                  </span>
+                </div>
+                <p className="text-slate-300 leading-relaxed">
+                  {subagentStatus.sovereignty.note}
+                </p>
+              </div>
+              <div className="font-mono text-[11px] text-slate-300 space-y-0.5 shrink-0">
+                <div>
+                  Repozytorium Git:{' '}
+                  <span className="text-emerald-400 font-semibold">
+                    {subagentStatus.sovereignty.removedFromGitRepo ? 'USUNIĘTY Z REPO' : 'WYMAGA USUNIĘCIA'}
+                  </span>
+                </div>
+                <div>
+                  GitHub Auto-Sync:{' '}
+                  <span className="text-emerald-400 font-semibold">ZABLOKOWANY (private/ &amp; *bastillaMitek*)</span>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

@@ -669,6 +669,7 @@ export default function App() {
             infra={infra}
             verification={verification}
             resourcePlan={resourcePlan}
+            subagentStatus={subagentStatus}
             loading={loadingAudit}
             onRefreshAudit={() => {
               void loadAudit2809();
