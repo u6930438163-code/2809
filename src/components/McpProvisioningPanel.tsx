@@ -4,6 +4,7 @@ import type { GitHubAutoSyncStatus } from '../../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../../server/migration';
 import type { ProvisioningArtifact } from '../../server/provisioning';
 import type { EbonHawk28MigrationReport } from '../lib/types';
+import { apiFetch } from '../lib/authClient';
 import { StatusBadge } from './StatusBadge';
 
 interface McpProvisioningPanelProps {
@@ -54,7 +55,7 @@ export function McpProvisioningPanel({
   const runVesselMigration = async () => {
     setMigratingVessel(true);
     try {
-      const resp = await fetch('/api/migration/deploy-ebon-hawk-28', { method: 'POST' });
+      const resp = await apiFetch('/api/migration/deploy-ebon-hawk-28', { method: 'POST' });
       const data = (await resp.json()) as EbonHawk28MigrationReport;
       setMigrationReport(data);
     } catch {
@@ -67,7 +68,7 @@ export function McpProvisioningPanel({
   const runMcpMethod = async (method: string, params: Record<string, unknown>) => {
     setMcpBusy(true);
     try {
-      const resp = await fetch('/api/mcp', {
+      const resp = await apiFetch('/api/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -14,6 +14,7 @@ import { StatusBadge } from './components/StatusBadge';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { evaluateAcceptanceMatrix } from './lib/ars360';
 import {
+  apiFetch,
   getOperatorSessionToken,
   onOperatorUnauthorized,
   setOperatorSessionToken,
@@ -109,7 +110,7 @@ export default function App() {
   const loadAudit2809 = useCallback(async () => {
     setLoadingAudit(true);
     try {
-      const resp = await fetch('/api/audit/2809');
+      const resp = await apiFetch('/api/audit/2809');
       if (resp.ok) {
         setAudit2809((await resp.json()) as Audit2809Report);
       }
@@ -131,7 +132,7 @@ export default function App() {
         } catch {
           localSnapshot = [];
         }
-        const resp = await fetch('/api/system/sync', {
+        const resp = await apiFetch('/api/system/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ clientMessages: localSnapshot }),
@@ -157,14 +158,14 @@ export default function App() {
       }
     }
 
-    const infraTask = fetch('/api/infra')
+    const infraTask = apiFetch('/api/infra')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d) setInfra(d);
       })
       .catch(() => {});
 
-    const provTask = fetch('/api/provisioning')
+    const provTask = apiFetch('/api/provisioning')
       .then((r) => (r.ok ? r.json() : null))
       .then((p) => {
         if (p) {
@@ -174,7 +175,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    const stateTask = fetch('/api/state')
+    const stateTask = apiFetch('/api/state')
       .then((r) => (r.ok ? r.json() : null))
       .then((st) => {
         if (st && Array.isArray(st.chatMessages) && st.chatMessages.length > 0) {
@@ -183,14 +184,14 @@ export default function App() {
       })
       .catch(() => {});
 
-    const auditTask = fetch('/api/github/sync/status')
+    const auditTask = apiFetch('/api/github/sync/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.autoSync) setGithubAutoSync(d.autoSync);
         if (d?.audit) setGithubAudit(d.audit);
       })
       .catch(() => {
-        fetch('/api/migration/github-audit')
+        apiFetch('/api/migration/github-audit')
           .then((r) => (r.ok ? r.json() : null))
           .then((a) => {
             if (a) setGithubAudit(a);
@@ -200,14 +201,14 @@ export default function App() {
 
     const audit2809Task = loadAudit2809();
 
-    const subagentTask = fetch('/api/subagent/status')
+    const subagentTask = apiFetch('/api/subagent/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((s) => {
         if (s) setSubagentStatus(s);
       })
       .catch(() => {});
 
-    const verTask = fetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
+    const verTask = apiFetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((v) => {
         if (v) setVerification(v);
@@ -221,7 +222,7 @@ export default function App() {
   const checkAuthStatus = useCallback(async () => {
     setAuthChecking(true);
     try {
-      const resp = await fetch('/api/auth/status');
+      const resp = await apiFetch('/api/auth/status');
       if (resp.ok) {
         const data = (await resp.json()) as {
           authenticated?: boolean;
@@ -257,7 +258,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
       // Ignore transient network errors on logout
     } finally {
@@ -270,7 +271,7 @@ export default function App() {
   const handleRunAcceptance = async () => {
     setRunningAcceptance(true);
     try {
-      const resp = await fetch('/api/acceptance/run', {
+      const resp = await apiFetch('/api/acceptance/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ terminalTested, mcpTested }),
@@ -287,7 +288,7 @@ export default function App() {
   const handleRunArs360 = async () => {
     setRunningArs(true);
     try {
-      const resp = await fetch('/api/ars360/run', { method: 'POST' });
+      const resp = await apiFetch('/api/ars360/run', { method: 'POST' });
       if (resp.ok) {
         setArsReport(await resp.json());
       }
@@ -321,7 +322,7 @@ export default function App() {
     setSendingChat(true);
 
     try {
-      const resp = await fetch('/api/chat', {
+      const resp = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -352,7 +353,7 @@ export default function App() {
 
       // Refresh background telemetry only if session is still active
       if (getOperatorSessionToken()) {
-        fetch('/api/subagent/status')
+        apiFetch('/api/subagent/status')
           .then((r) => (r.ok ? r.json() : null))
           .then((s) => {
             if (s) setSubagentStatus(s);
@@ -360,13 +361,13 @@ export default function App() {
           .catch(() => {});
 
         if (Array.isArray(aiMsg.executionDetails) && aiMsg.executionDetails.length > 0) {
-          fetch('/api/verify?refresh=1')
+          apiFetch('/api/verify?refresh=1')
             .then((r) => (r.ok ? r.json() : null))
             .then((v) => {
               if (v) setVerification(v);
             })
             .catch(() => {});
-          fetch('/api/infra')
+          apiFetch('/api/infra')
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               if (d) setInfra(d);
@@ -393,7 +394,7 @@ export default function App() {
 
   const handleClearChat = async () => {
     setMessages([]);
-    await fetch('/api/chat', { method: 'DELETE' }).catch(() => {});
+    await apiFetch('/api/chat', { method: 'DELETE' }).catch(() => {});
   };
 
   const handleExportMigrationState = async () => {
@@ -402,7 +403,7 @@ export default function App() {
       const k = localStorage.key(i);
       if (k) localSnapshot[k] = localStorage.getItem(k);
     }
-    const resp = await fetch('/api/migration/export', {
+    const resp = await apiFetch('/api/migration/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(localSnapshot),
@@ -421,7 +422,7 @@ export default function App() {
   const handleRunGitHubSync = async () => {
     setSyncingGithub(true);
     try {
-      const resp = await fetch('/api/github/sync/run', { method: 'POST' });
+      const resp = await apiFetch('/api/github/sync/run', { method: 'POST' });
       const data = await resp.json().catch(() => null);
       if (data?.autoSync) setGithubAutoSync(data.autoSync);
       if (data?.audit) setGithubAudit(data.audit);
@@ -433,7 +434,7 @@ export default function App() {
   const handleToggleGitHubAutoSync = async (enabled: boolean) => {
     setSyncingGithub(true);
     try {
-      const resp = await fetch('/api/github/sync/config', {
+      const resp = await apiFetch('/api/github/sync/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled }),
