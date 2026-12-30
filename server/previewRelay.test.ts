@@ -329,3 +329,40 @@ test('outbound-preview auto-reconnects after transient edge outage and rejects l
   assert.equal(failedResult.state, 'failed');
   relay.stop();
 });
+
+test('reconnect reloads credentials, shares one poll and clears stale online after rejection', async t => {
+  const env: NodeJS.ProcessEnv = {};
+  let calls = 0;
+  let reject = false;
+  const relay = createPreviewRelayAgent(async () => { throw Error('unexpected job'); }, async () => {
+    calls++;
+    return reject ? Response.json({ok:false},{status:401}) : Response.json({ok:true,job:null});
+  }, env);
+  t.after(() => relay.stop());
+  assert.equal(await relay.reconnect(),false);
+  assert.equal(relay.getStatus().lastErrorCode,'RELAY_AGENT_TOKEN_MISSING');
+  assert.equal(calls,0);
+  env.RELAY_AGENT_TOKEN = crypto.randomBytes(32).toString('hex');
+  assert.deepEqual(await Promise.all([relay.reconnect(),relay.reconnect()]),[true,true]);
+  assert.equal(calls,1);
+  assert.equal(relay.getStatus().online,true);
+  reject = true;
+  assert.equal(await relay.reconnect(),false);
+  assert.equal(relay.getStatus().lastErrorCode,'RELAY_HTTP_401');
+  assert.equal(relay.getStatus().online,false);
+  assert.ok(!JSON.stringify(relay.getStatus()).includes(env.RELAY_AGENT_TOKEN));
+  env.RELAY_ENABLED='false';
+  assert.equal(await relay.reconnect(),false);
+  assert.equal(relay.getStatus().lastErrorCode,'RELAY_DISABLED');
+  assert.equal(calls,2);
+});
+
+test('rejects shared operator credentials and incomplete poll acknowledgements', async t => {
+  const token = crypto.randomBytes(32).toString('hex');
+  assert.equal(previewRelayCredentials({RELAY_AGENT_TOKEN:token,OPERATOR_TOKEN:token}),null);
+  const relay = createPreviewRelayAgent(async () => { throw Error('unexpected job'); },
+    async () => Response.json({ok:true}), {RELAY_AGENT_TOKEN:token});
+  t.after(() => relay.stop());
+  assert.equal(await relay.reconnect(),false);
+  assert.equal(relay.getStatus().lastErrorCode,'RELAY_INVALID_RESPONSE');
+});

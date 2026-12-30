@@ -6,6 +6,14 @@ import { once } from 'node:events';
 import { secureOperator } from './access';
 import { resolveSafeWorkspacePath } from './infra';
 
+const renderChallenge = (digits:string) => digits;
+async function fields(url:string) {
+  const r = await fetch(url+'/api/auth/captcha');
+  assert.equal(r.headers.get('cache-control'),'no-store');
+  const {captchaId,image} = await r.json() as {captchaId:string;image:string};
+  return {captchaId,captcha:image,pin:'2809'};
+}
+
 test('workspace blocks protected paths and escapes', () => {
   for (const name of [
     '../other',
@@ -23,7 +31,7 @@ test('operator session, CSRF, MCP scope, logout and throttling', async t => {
   const app = express();
   const token = randomBytes(32).toString('hex');
   const machine = randomBytes(32).toString('hex');
-  secureOperator(app, { OPERATOR_TOKEN: token, MCP_WRITE_TOKEN: machine });
+  secureOperator(app, { OPERATOR_TOKEN: token, MCP_WRITE_TOKEN: machine }, { renderChallenge });
   app.use((_req,res) => res.sendStatus(204));
   const s = app.listen(0,'127.0.0.1');
   t.after(() => {s.close();});
@@ -37,7 +45,7 @@ test('operator session, CSRF, MCP scope, logout and throttling', async t => {
   const authorization = 'Bearer '+machine;
   assert.equal((await post('/api/mcp',{authorization})).status,204);
   assert.equal((await post('/api/github/sync/run',{authorization})).status,403);
-  const login = await post('/login',{origin,'content-type':'application/x-www-form-urlencoded'},'token='+token);
+  const login = await post('/login',{origin,'content-type':'application/x-www-form-urlencoded'},new URLSearchParams({token,...await fields(origin)}).toString());
   assert.equal(login.status,303);
   const cookie = login.headers.get('set-cookie')!.split(';')[0];
   assert.equal((await post('/api/mcp',{cookie,origin:'https://invalid.example'})).status,403);
@@ -54,7 +62,7 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
   const authorizeSocket = secureOperator(
     app,
     { OPERATOR_TOKEN: token, APP_URL: 'https://ais-dev-demo.run.app' },
-    { ephemeralStore: true }
+    { ephemeralStore: true, renderChallenge }
   );
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
   app.post('/api/protected', (_req, res) => res.json({ mutated: true }));
@@ -80,7 +88,7 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
       'X-Forwarded-Host': 'ais-dev-demo.run.app',
       'X-Forwarded-Proto': 'https',
     },
-    body: JSON.stringify({ token: `  ${token}\n` }),
+    body: JSON.stringify({ ...await fields(baseUrl), token: `  ${token}\n` }),
   });
   assert.equal(loginResp.status, 200);
   const loginData = (await loginResp.json()) as { ok: boolean; sessionToken: string; mode: string };
@@ -135,7 +143,7 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
       'X-Requested-With': 'Bastilla-UI',
       Origin: 'https://ais-pre-demo.run.app',
     },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ ...await fields(baseUrl), token }),
   });
   assert.equal(sharedProxyLogin.status, 200);
 
@@ -150,7 +158,7 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
 test('first-run operator passcode claim works once, locks out second claim, and logs operator in', async (t) => {
   const app = express();
   const setupKey = randomBytes(32).toString('hex');
-  secureOperator(app, { OPERATOR_SETUP_KEY: setupKey }, { ephemeralStore: true });
+  secureOperator(app, { OPERATOR_SETUP_KEY: setupKey }, { ephemeralStore: true, renderChallenge });
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
 
   const s = app.listen(0, '127.0.0.1');
@@ -168,14 +176,14 @@ test('first-run operator passcode claim works once, locks out second claim, and 
 
   const anonymous = await fetch(origin + '/api/auth/setup', {
     method:'POST', headers:{'Content-Type':'application/json', Origin:origin},
-    body:JSON.stringify({passcode:'unverified-operator'})
+    body:JSON.stringify({ ...await fields(origin),passcode:'unverified-operator'})
   });
   assert.equal(anonymous.status,403);
   // Short passcode rejected
   const weak = await fetch(origin + '/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ setupKey, passcode: 'short' }),
+    body: JSON.stringify({ ...await fields(origin), setupKey, passcode: 'short' }),
   });
   assert.equal(weak.status, 400);
 
@@ -183,7 +191,7 @@ test('first-run operator passcode claim works once, locks out second claim, and 
   const setup = await fetch(origin + '/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ setupKey, passcode: 'Bastilla2810StrongPass!' }),
+    body: JSON.stringify({ ...await fields(origin), setupKey, passcode: 'Bastilla2810StrongPass!' }),
   });
   assert.equal(setup.status, 201);
   const setupData = (await setup.json()) as { ok: boolean; sessionToken: string };
@@ -194,7 +202,7 @@ test('first-run operator passcode claim works once, locks out second claim, and 
   const secondClaim = await fetch(origin + '/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ passcode: 'AttackerSecondClaim99!' }),
+    body: JSON.stringify({ ...await fields(origin), passcode: 'AttackerSecondClaim99!' }),
   });
   assert.equal(secondClaim.status, 409);
 
@@ -212,21 +220,21 @@ test('first-run operator passcode claim works once, locks out second claim, and 
   const badLogin = await fetch(origin + '/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ token: 'WrongPasscode123!' }),
+    body: JSON.stringify({ ...await fields(origin), token: 'WrongPasscode123!' }),
   });
   assert.equal(badLogin.status, 401);
 
   const goodLogin = await fetch(origin + '/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: origin },
-    body: JSON.stringify({ token: 'Bastilla2810StrongPass!' }),
+    body: JSON.stringify({ ...await fields(origin), token: 'Bastilla2810StrongPass!' }),
   });
   assert.equal(goodLogin.status, 200);
 });
 
 test('login cannot be claimed without a configured bootstrap secret', async t => {
   const app = express();
-  secureOperator(app, {}, {ephemeralStore:true});
+  secureOperator(app, {}, {ephemeralStore:true, renderChallenge});
   const server = app.listen(0,'127.0.0.1');
   t.after(() => { server.close(); });
   await once(server,'listening');
@@ -235,7 +243,7 @@ test('login cannot be claimed without a configured bootstrap secret', async t =>
   const origin = 'http://127.0.0.1:' + addr.port;
   const response = await fetch(origin + '/api/auth/setup', {
     method:'POST', headers:{Origin:origin, 'Content-Type':'application/json'},
-    body:JSON.stringify({passcode:randomBytes(20).toString('hex'), setupKey:randomBytes(32).toString('hex')})
+    body:JSON.stringify({ ...await fields(origin),passcode:randomBytes(20).toString('hex'), setupKey:randomBytes(32).toString('hex')})
   });
   assert.equal(response.status,403);
 });
@@ -243,7 +251,7 @@ test('login cannot be claimed without a configured bootstrap secret', async t =>
 test('public static/Vite ES module GET requests succeed with iframe Origin while /api/* and non-GET remain protected', async (t) => {
   const app = express();
   const token = randomBytes(32).toString('hex');
-  secureOperator(app, { OPERATOR_TOKEN: token }, { ephemeralStore: true });
+  secureOperator(app, { OPERATOR_TOKEN: token }, { ephemeralStore: true, renderChallenge });
   app.get('/src/main.tsx', (_req, res) => res.type('text/javascript').send('export {}'));
   app.post('/non-api-action', (_req, res) => res.sendStatus(200));
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
@@ -285,7 +293,7 @@ test('public static/Vite ES module GET requests succeed with iframe Origin while
       'X-Requested-With': 'Bastilla-UI',
       Origin: 'https://ais-dev-demo.run.app',
     },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ ...await fields(baseUrl), token }),
   });
   assert.equal(login.status, 200);
   const cookie = login.headers.get('set-cookie')!.split(';')[0];
@@ -297,4 +305,25 @@ test('public static/Vite ES module GET requests succeed with iframe Origin while
     },
   });
   assert.equal(apiGet.status, 200);
+});
+
+import { challenges } from './captcha';
+test('operator challenge rejects wrong code, replay, mismatch and expiry', t => {
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const c = challenges(renderChallenge);
+  const issue = () => {
+    const {captchaId,image} = c.issue()!;
+    return {captchaId,captcha:image,pin:'2809'};
+  };
+  const first = issue();
+  assert.equal(c.consume({...first,pin:'0000'}),false);
+  assert.equal(c.consume(first),false);
+  assert.equal(c.consume({...issue(),captcha:'bad'}),false);
+  const valid = issue();
+  assert.equal(c.consume(valid),true);
+  assert.equal(c.consume(valid),false);
+  const expired = issue();
+  t.mock.timers.tick(180001);
+  assert.equal(c.consume(expired),false);
+  assert.match(challenges().issue()!.image,/^data:image\/svg\+xml;base64,/);
 });

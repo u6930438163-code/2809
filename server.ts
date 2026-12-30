@@ -1,4 +1,13 @@
 import 'dotenv/config';
+import { continueText } from './server/ai';
+import { appendReply, linkChatTurn, readChatTurn } from './server/store';
+import { statfsSync } from 'node:fs';
+import { freemem } from 'node:os';
+import { recentModelObservation } from './server/ai';
+import { getClaimedOperatorHash, recordSphereEvent, sphereHistory } from './server/store';
+import { bindSphereSummary } from './server/subagentBridge';
+import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
+import { createBastillaBackground } from './server/bastillaBackground';
 import { secureOperator } from './server/access';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -27,7 +36,6 @@ import {
   probePreviewRelayEdgeStatus,
 } from './server/previewRelay';
 import { getProvisioningArtifacts } from './server/provisioning';
-import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import {
   dispatchCommandToEbonHawk28Subagent,
   getSubagentDispatchStatus,
@@ -41,6 +49,7 @@ import {
 } from './server/vesselBridge';
 import {
   checkpointDatabase,
+  maintainBastillaDatabase,
   clearChatMessages,
   enqueueTask,
   exportFullState,
@@ -135,6 +144,44 @@ async function bootstrap() {
     };
   });
 
+  const background = createBastillaBackground({
+    journal: recordSphereEvent,
+    observe: () => {
+      const disk = statfsSync(path.dirname(getDatabasePath()));
+      const diskOK = disk.bavail * disk.bsize > 128 * 1024 ** 2;
+      const ramOK = freemem() > 256 * 1024 ** 2;
+      const owner = Boolean((process.env.OPERATOR_TOKEN?.trim().length || 0) >= 32 || getClaimedOperatorHash());
+      const model = recentModelObservation();
+      const mesh = arsdnsMesh.verifyIntegrity();
+      return [
+        {id:'storage',verdict:diskOK?'KNOWN':'HOLD',detail:diskOK?'OK':'LOW_DISK'},
+        {id:'memory',verdict:ramOK?'KNOWN':'HOLD',detail:ramOK?'OK':'LOW_RAM'},
+        {id:'mesh',verdict:mesh.valid?'KNOWN':'CONFLICT',detail:mesh.valid?'VERIFIED':'LEDGER_CONFLICT'},
+        {id:'operator',verdict:owner?'KNOWN':'HOLD',detail:owner?'CONFIGURED':'SETUP_REQUIRED'},
+        {id:'model',verdict:model==='STALE'||model==='OFFLINE'?'HOLD':'KNOWN',detail:model},
+      ];
+    },
+    maintain: maintainBastillaDatabase,
+    sync: () => bastillaGitHubAutoSync.getStatus(),
+    startSync: () => bastillaGitHubAutoSync.start(),
+    relay: () => previewRelay.getStatus(),
+    startRelay: () => previewRelay.start(),
+  }, process.env.BASTILLA_BACKGROUND_ENABLED?.trim() !== 'false');
+
+  bindSphereSummary(() => {
+    const s = background.status();
+    return JSON.stringify({running:s.running, paused:s.paused, observed:s.lastRun, points:s.points, actions:s.actions});
+  });
+  app.get('/api/subagent/sphere/history', (_req,res) => { res.json(sphereHistory()); });
+  app.post('/api/subagent/sphere/pause', (req,res) => {
+    if (typeof req.body?.paused !== 'boolean') { res.sendStatus(400); return; }
+    background.setPaused(req.body.paused);
+    res.json(background.status());
+  });
+  app.get('/api/subagent/background', (_req, res) => {
+    res.json(background.status());
+  });
+
   // Health probe for continuity monitoring
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -158,30 +205,10 @@ async function bootstrap() {
   });
 
   app.post('/api/relay/reconnect', async (_req, res) => {
-    if (!previewRelay.configured) {
-      res.status(503).json({
-        ok: false,
-        code: 'RELAY_UNCONFIGURED',
-        error: 'Brak RELAY_AGENT_TOKEN (>= 32 znaków) w Google AI Studio Secrets.',
-        status: getActivePreviewRelayStatus(),
-      });
-      return;
-    }
-    if (!previewRelay.enabled) {
-      res.status(503).json({
-        ok: false,
-        code: 'RELAY_DISABLED',
-        error: 'RELAY_ENABLED=false w konfiguracji środowiska.',
-        status: getActivePreviewRelayStatus(),
-      });
-      return;
-    }
-    previewRelay.reconnect();
-    const ok = await previewRelay.tick();
+    const ok = await previewRelay.reconnect();
     const status = getActivePreviewRelayStatus();
-    res.status(ok ? 200 : 502).json({
-      ok,
-      status,
+    res.status(ok ? 200 : !status.enabled || !status.configured ? 503 : 502).json({
+      ok, code: ok ? null : status.lastErrorCode, status,
     });
   });
 
@@ -312,6 +339,7 @@ async function bootstrap() {
         timestamp: new Date().toISOString(),
       };
       saveChatMessage(aiMsg);
+      linkChatTurn(aiMsg.id, userId);
       upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
       bastillaGitHubAutoSync.notifyWorkspaceChange('ai-chat');
 
@@ -323,6 +351,29 @@ async function bootstrap() {
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'AI request failed' });
     }
+  });
+
+  const continuing = new Set<string>();
+  app.post('/api/chat/continue', async (req,res) => {
+    const {id,length}=req.body||{};
+    if(typeof id!=='string'||!Number.isSafeInteger(length)) { res.sendStatus(400);return; }
+    const turn=readChatTurn(id);
+    if(!turn) { res.status(404).json({error:'Nie znaleziono tury czatu.'});return; }
+    if(continuing.has(id)||turn.answer.length!==length) { res.sendStatus(409);return; }
+    const controller=new AbortController();
+    res.once('close',()=>controller.abort());
+    continuing.add(id);
+    const start=Date.now();
+    try {
+      const result=await continueText(turn,controller.signal);
+      if(controller.signal.aborted) return;
+      if (!result.delta.trim()) { res.json({delta:'',needsContinuation:false});return; }
+      const elapsed=Date.now()-start;
+      if (!appendReply(id,turn.answer,result.delta,elapsed)) { res.sendStatus(409);return; }
+      res.json({...result,elapsed});
+    } catch {
+      if(!controller.signal.aborted) res.status(502).json({error:'Kontynuacja niedostępna. Zachowano dotychczasową odpowiedź.'});
+    } finally { continuing.delete(id); }
   });
 
   app.delete('/api/chat', (_req, res) => {
@@ -613,7 +664,13 @@ async function bootstrap() {
   // ETAP 6 — MCP JSON-RPC 2.0 Endpoint
   app.post('/api/mcp', async (req, res) => {
     try {
-      const rpcResp = await handleMcpJsonRpc(req.body || {});
+      const message = req.body;
+      if (message?.jsonrpc === '2.0' && message.id === undefined &&
+          typeof message.method === 'string' && message.method.startsWith('notifications/')) {
+        res.status(202).end();
+        return;
+      }
+      const rpcResp = await handleMcpJsonRpc(message || {});
       res.json(rpcResp);
     } catch (err: unknown) {
       res.status(500).json({
@@ -983,12 +1040,14 @@ async function bootstrap() {
   });
 
   server.on('close', () => {
+    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
   });
 
   const stopRelayOnSignal = () => {
+    background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
@@ -999,6 +1058,7 @@ async function bootstrap() {
   server.listen(PORT, '0.0.0.0', () => {
     previewRelay.start();
     bastillaGitHubAutoSync.start();
+    background.start();
     const ghStatus = bastillaGitHubAutoSync.getStatus();
     console.log(
       `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghStatus.enabled && ghStatus.tokenConfigured ? `${ghStatus.repository}:${ghStatus.branch}` : 'disabled'})`

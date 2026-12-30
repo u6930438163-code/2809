@@ -261,3 +261,58 @@ test('BastillaGitHubAutoSync recovers cleanly after container restart strips .gi
   }
 });
 
+test('2810 migrates to main preserving local edits and the legacy branch', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    const options = { cwd:fx.workspaceDir, remoteUrlOverride:fx.bareDir,
+      repositoryOverride:'u6930438163-code/2809', tokenOverride:'test-token-value', persistPreferences:false };
+    const file = path.join(fx.workspaceDir,'migration.txt');
+    fs.writeFileSync(file,'initial');
+    const old = await new BastillaGitHubAutoSync({...options,branchOverride:'system-2810'}).runNow();
+    assert.equal(old.lastStatus,'SYNCED');
+    runGit(fx.bareDir,['branch','main','system-2810']);
+    fs.writeFileSync(file,'preserved');
+    const result = await new BastillaGitHubAutoSync({...options,branchOverride:'main'}).runNow();
+    assert.equal(result.lastStatus,'SYNCED');
+    assert.equal(runGit(fx.bareDir,['show','main:migration.txt']),'preserved');
+    assert.equal(runGit(fx.bareDir,['show','system-2810:migration.txt']),'initial');
+    assert.equal(runGit(fx.workspaceDir,['branch','--show-current']),'main');
+  } finally { fx.cleanup(); }
+});
+
+test('operator credentials are protected in sync and Git subprocesses', () => {
+  const keys = ['OPERATOR_TOKEN', 'OPERATOR_SETUP_KEY'];
+  const original = keys.map(k => process.env[k]);
+  try {
+    const fake = crypto.randomBytes(32).toString('hex');
+    for (const key of keys) {
+      process.env[key] = fake;
+      assert.ok(containsSecretPatterns('config=' + fake, loadServerConfig()));
+      assert.equal(buildGitAuthEnv(process.env, '/tmp/test.git', '')[key], undefined);
+      delete process.env[key];
+    }
+  } finally {
+    keys.forEach((key,i) => {
+      if (original[i] === undefined) delete process.env[key];
+      else process.env[key] = original[i];
+    });
+  }
+});
+
+test('0D blocks an obsolete workspace removing the supervisor, preserving both versions', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    const sync = new BastillaGitHubAutoSync({cwd:fx.workspaceDir,remoteUrlOverride:fx.bareDir,
+      branchOverride:'main',tokenOverride:'fixture',persistPreferences:false});
+    const file=path.join(fx.workspaceDir,'server.ts');
+    fs.writeFileSync(file,'background.start()');
+    assert.equal((await sync.runNow()).lastStatus,'SYNCED');
+    fs.writeFileSync(file,'legacy');
+    assert.equal((await sync.runNow()).lastStatus,'CONFLICT_DIVERGED');
+    assert.equal(fs.readFileSync(file,'utf8'),'legacy');
+    assert.equal(runGit(fx.bareDir,['show','main:server.ts']),'background.start()');
+    fs.writeFileSync(file,'background.start(); // updated');
+    assert.equal((await sync.runNow()).lastStatus,'SYNCED');
+    sync.stop();
+  } finally {fx.cleanup();}
+});

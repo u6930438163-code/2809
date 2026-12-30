@@ -1,3 +1,4 @@
+import { challenges } from './captcha';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import express from 'express';
@@ -135,6 +136,7 @@ function extractBearerToken(req: IncomingMessage): string {
 export interface SecureOperatorOptions {
   /** Override SQLite session/passcode persistence (used in isolated unit tests). */
   ephemeralStore?: boolean;
+  renderChallenge?: (answer: string) => string;
 }
 
 export function secureOperator(
@@ -142,6 +144,7 @@ export function secureOperator(
   env: NodeJS.ProcessEnv = process.env,
   options: SecureOperatorOptions = {}
 ) {
+  const captcha = challenges(options.renderChallenge);
   const isCustomEnv = env !== process.env;
   const useEphemeral = options.ephemeralStore ?? isCustomEnv;
   const envKey = env.OPERATOR_TOKEN?.trim() || '';
@@ -347,6 +350,12 @@ export function secureOperator(
       return next();
     }
 
+    if (req.method === 'GET' && req.path === '/api/auth/captcha') {
+      if (limited(req, 'captcha', 30)) return res.sendStatus(429);
+      const challenge = captcha.issue();
+      return challenge ? res.json(challenge) : res.sendStatus(429);
+    }
+
     if (req.method === 'GET' && req.path === '/api/auth/status') {
       const auth = resolveAuthenticatedToken(req);
       const mode = getAuthMode();
@@ -426,6 +435,9 @@ export function secureOperator(
 
   // Legacy form POST /login (kept compatible with tests & direct form clients)
   app.post('/login', express.urlencoded({ extended: false, limit: '2kb' }), (req, res) => {
+    if (!captcha.consume(req.body)) {
+      return res.status(401).json({ ok:false, error:'Błędny kod lub CAPTCHA. Przepisz nowy obrazek i wpisz kod ponownie.' });
+    }
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     if (!verifyOperatorCredential(token)) {
       return res.sendStatus(401);
@@ -437,6 +449,9 @@ export function secureOperator(
 
   // Modern JSON Auth API (100% iframe & third-party-cookie-blocking safe via memory Bearer + cookie)
   app.post('/api/auth/login', express.json({ limit: '4kb' }), (req, res) => {
+    if (!captcha.consume(req.body)) {
+      return res.status(401).json({ ok:false, error:'Błędny kod lub CAPTCHA. Przepisz nowy obrazek i wpisz kod ponownie.' });
+    }
     const mode = getAuthMode();
     if (mode === 'setup_required') {
       return res.status(409).json({
@@ -476,6 +491,9 @@ export function secureOperator(
 
   // One-time atomic first-run operator passcode claim when OPERATOR_TOKEN env var is not configured
   app.post('/api/auth/setup', express.json({ limit: '4kb' }), (req, res) => {
+    if (!captcha.consume(req.body)) {
+      return res.status(401).json({ ok:false, error:'Błędny kod lub CAPTCHA. Przepisz nowy obrazek i wpisz kod ponownie.' });
+    }
     const mode = getAuthMode();
     if (mode !== 'setup_required') {
       return res.status(409).json({

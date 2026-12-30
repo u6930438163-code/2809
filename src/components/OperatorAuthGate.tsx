@@ -1,6 +1,7 @@
+import { apiFetch } from '../lib/authClient';
 import { Eye, EyeOff, KeyRound, Lock, Orbit, ShieldCheck } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
-import { apiFetch, setOperatorSessionToken } from '../lib/authClient';
+import { type FormEvent, useState, useEffect, useCallback, useRef } from 'react';
+import { setOperatorSessionToken } from '../lib/authClient';
 
 export type AuthMode = 'env_token' | 'claimed_passcode' | 'setup_required';
 
@@ -17,11 +18,40 @@ export function OperatorAuthGate({
   checking,
   onAuthenticated,
 }: OperatorAuthGateProps) {
+  const [setupKey, setSetupKey] = useState('');
   const [token, setToken] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [showSecret, setShowSecret] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [pin,setPin] = useState('');
+  const [captcha,setCaptcha] = useState('');
+  const [challenge,setChallenge] = useState<{captchaId:string;image:string}|null>(null);
+  const [loading,setLoading] = useState(false);
+  const request = useRef(0);
+  const refresh = useCallback(async () => {
+    const id = ++request.current;
+    setChallenge(null);
+    setCaptcha('');
+    setPin('');
+    setLoading(true);
+    try {
+      const r = await apiFetch('/api/auth/captcha',{cache:'no-store'});
+      if (!r.ok) throw new Error();
+      const data = await r.json();
+      if (!data?.captchaId || !data?.image) throw new Error();
+      if (id === request.current) setChallenge(data);
+    } catch {
+      if (id === request.current) setError('Nie udało się pobrać CAPTCHA. Spróbuj ponownie za minutę.');
+    } finally {
+      if (id === request.current) setLoading(false);
+    }
+  },[]);
+  useEffect(() => {
+    if (!checking) void refresh();
+    return () => { request.current++; };
+  },[checking,refresh]);
 
   const isSetup = mode === 'setup_required';
 
@@ -46,10 +76,11 @@ export function OperatorAuthGate({
       }
     }
 
+    if (!challenge || submitting) return;
     setSubmitting(true);
     try {
       const endpoint = isSetup ? '/api/auth/setup' : '/api/auth/login';
-      const payload = isSetup ? { passcode: trimmed } : { token: trimmed };
+      const payload = isSetup ? { passcode: trimmed, setupKey: setupKey.trim() } : { token: trimmed };
 
       const resp = await apiFetch(endpoint, {
         method: 'POST',
@@ -58,7 +89,7 @@ export function OperatorAuthGate({
           'X-Requested-With': 'Bastilla-UI',
         },
         credentials: 'same-origin',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({...payload,pin,captcha,captchaId:challenge.captchaId}),
       });
 
       const data = (await resp.json().catch(() => null)) as {
@@ -69,6 +100,7 @@ export function OperatorAuthGate({
       } | null;
 
       if (!resp.ok || !data?.ok || !data.sessionToken) {
+        void refresh();
         setError(
           data?.error ||
             (resp.status === 401
@@ -86,6 +118,7 @@ export function OperatorAuthGate({
       setConfirmPasscode('');
       onAuthenticated(data.mode || (isSetup ? 'claimed_passcode' : mode));
     } catch {
+      void refresh();
       setError('Brak połączenia z backendem SYSTEM 2810. Odśwież widok i spróbuj ponownie.');
     } finally {
       setSubmitting(false);
@@ -120,7 +153,7 @@ export function OperatorAuthGate({
               Weryfikacja sesji operatora...
             </div>
           ) : (
-            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
+            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
               <p className="text-xs leading-relaxed text-slate-300">
                 {isSetup
                   ? 'Brak ustawionego sekretu OPERATOR_TOKEN w środowisku. Ustaw jednorazowe hasło operatora (zostanie bezpiecznie zahashowane na serwerze), aby od razu wejść do mostka Bastilla Mitek.'
@@ -173,6 +206,12 @@ export function OperatorAuthGate({
 
               {isSetup && (
                 <div className="space-y-1.5">
+                  <label className="block text-xs text-slate-300">
+                    Klucz pierwszej konfiguracji z Secrets (OPERATOR_SETUP_KEY)
+                    <input type="password" autoComplete="off" required minLength={32}
+                      value={setupKey} onChange={(e) => setSetupKey(e.target.value)}
+                      className="mt-1 w-full bg-[#070a10] border border-slate-700 px-3 py-2 text-white" />
+                  </label>
                   <label
                     htmlFor="operator-token-confirm"
                     className="block font-mono text-[11px] uppercase tracking-wider text-slate-300"
@@ -196,6 +235,29 @@ export function OperatorAuthGate({
                 </div>
               )}
 
+              <fieldset disabled={submitting} className="space-y-3 text-xs text-slate-300">
+                <legend>CAPTCHA · 6 cyfr · ważna 3 min</legend>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  {challenge && <img width="184" height="54" src={challenge.image} alt="Przepisz sześć cyfr z obrazka" />}
+                  <button type="button" className="text-cyan-300 underline py-2" disabled={loading}
+                    onClick={() => {setError(null); void refresh();}}>
+                    {loading ? 'Pobieranie…' : 'Nowy obrazek'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label>Cyfry z obrazka
+                    <input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="off"
+                      value={captcha} onChange={e=>setCaptcha(e.target.value)}
+                      className="mt-1 w-full bg-[#070a10] border border-slate-700 focus:border-cyan-400 px-3 py-2 text-base font-mono text-white" />
+                  </label>
+                  <label>Kod · 4 cyfry
+                    <input required type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off"
+                      value={pin} onChange={e=>setPin(e.target.value)}
+                      className="mt-1 w-full bg-[#070a10] border border-slate-700 focus:border-cyan-400 px-3 py-2 text-base font-mono text-white" />
+                  </label>
+                </div>
+              </fieldset>
+
               {error && (
                 <div
                   role="alert"
@@ -207,7 +269,7 @@ export function OperatorAuthGate({
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !challenge}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50"
               >
                 {isSetup ? (

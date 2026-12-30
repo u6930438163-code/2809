@@ -7,6 +7,11 @@ import { getSubagentDispatchStatus, type SubagentDispatchStatus } from './ebonHa
 import { MCP_TOOLS, callMcpTool } from './mcp';
 import { listAgentMemory, listBackgroundTasks, upsertAgentMemory } from './store';
 
+let sphereSummary = () => 'Brak pomiaru';
+export function bindSphereSummary(read: () => string) {
+  sphereSummary = read;
+}
+
 export interface SubagentProfile {
   agentName: string;
   agentRole: string;
@@ -209,11 +214,16 @@ export function buildBastillaMitekSystemInstruction(
       ? recentTasks.map((t) => `- [${t.status}] ${t.name} (${t.command})`).join('\n')
       : '- (brak wcześniejszych zadań w kolejce)';
 
+  const sphere =
+    'ARS-360 / 0D. Ostatnie obserwacje usług. REQUESTED oznacza próbę, HOLD oznacza brak potwierdzenia. ' +
+    sphereSummary();
+
   if (options.conversationalMode) {
     const intro =
       manifest?.conversationalPersona ||
       `Jesteś suwerennym subagentem (${profile.agentName}) projektu ${profile.project} (statek docelowy: ${profile.targetHost}). Prowadź naturalną, życzliwą, konkretną rozmowę po polsku.`;
     return [
+      sphere,
       intro,
       `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, silnik=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID})${isVllmExclusive ? ' [JEDYNY SILNIK vLLM — BEZ FALLBACKU]' : ''}.`,
       'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie udawaj że kontener gVisor/Debian 12 to już pełny Debian 13 na ebon_hawk_28 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM.',
@@ -225,6 +235,7 @@ export function buildBastillaMitekSystemInstruction(
     `Jesteś suwerennym subagentem (${profile.agentName}, rola: ${profile.agentRole}) projektu ${profile.project}, odizolowanym od synchronizacji GitHub i przeznaczonym do pracy na statku ${profile.targetHost}.`;
 
   return [
+    sphere,
     missionIntro,
     `Zakres narzędzi MCP (${MCP_TOOLS.map((t) => t.name).join(', ')}).`,
     `Docelowy statek / host: ebon_hawk_28 (hostname Linux: ebon-hawk-28, system docelowy: Debian 13 Trixie).`,
