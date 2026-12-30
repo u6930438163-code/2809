@@ -24,6 +24,8 @@ export interface ServerConfig {
   vesselSshPrivateKey: string;
   vesselMcpUrl: string;
   vesselMcpToken: string;
+  vesselBridgeMode: 'hybrid' | 'ssh' | 'mcp';
+  vesselMcpRemotePort: number;
   vesselAgentUrl: string;
   vesselAgentToken: string;
   vesselNovncUrl: string;
