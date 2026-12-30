@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { secureOperator } from './server/access';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -48,6 +49,7 @@ const PORT = Number(process.env.PORT || 3000);
 
 async function bootstrap() {
   const app = express();
+  const authorizeSocket = secureOperator(app);
 
   app.post('/api/github/webhook', express.raw({ type: 'application/json', limit: '2mb' }), async (req, res) => {
     const webhookSecret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
@@ -446,7 +448,7 @@ async function bootstrap() {
       branch?: string;
       message?: string;
     };
-    if (!relPath || !branch) {
+    if (typeof relPath !== 'string' || !relPath || !branch || (message !== undefined && typeof message !== 'string')) {
       res.status(400).json({ ok: false, error: 'Wymagane pola: path oraz branch' });
       return;
     }
@@ -551,7 +553,7 @@ async function bootstrap() {
       }
       const target = resolveSafeWorkspacePath(path.join('workspace_uploads', path.basename(relPath)));
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, content, 'utf8');
+      await fs.writeFile(target, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       res.json({ ok: true, savedPath: path.relative(process.cwd(), target) });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Upload failed' });
@@ -748,7 +750,7 @@ async function bootstrap() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, cors: false, fs: { deny: ['.env', '.env.*', '**/*.{crt,pem,key,sqlite,db}', '**/.git/**', '**/data/**', '**/workspace_uploads/**'] } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -761,13 +763,23 @@ async function bootstrap() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
   attachTerminalWebSocket(wss);
 
   server.on('upgrade', (request, socket, head) => {
-    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    const valid = authorizeSocket(request);
+    if (!valid || wss.clients.size >= 4) {
+      socket.destroy();
+      return;
+    }
+    const pathname = request.url?.split('?')[0];
     if (pathname === '/ws/terminal') {
       wss.handleUpgrade(request, socket, head, (ws) => {
+        const check = setInterval(() => {
+          if (!valid()) ws.terminate();
+        }, 5000);
+        ws.once('close', () => clearInterval(check));
+        ws.on('error', () => ws.terminate());
         wss.emit('connection', ws, request);
       });
     } else {

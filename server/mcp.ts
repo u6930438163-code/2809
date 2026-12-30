@@ -381,19 +381,20 @@ export async function callMcpTool(
     case 'run_unit_tests': {
       try {
         const { stdout, stderr } = await execFileAsync(
-          'npx',
+          process.execPath,
           [
-            '--yes',
+            '--import',
             'tsx',
             '--test',
             'src/lib/ars360.test.ts',
             'server/store.test.ts',
+            'server/access.test.ts',
             'server/previewRelay.test.ts',
             'server/ai.test.ts',
             'server/githubAutoSync.test.ts',
             'arsdns/arsdns.test.ts',
           ],
-          { timeout: 15000 }
+          { timeout: 30000, env: { PATH: process.env.PATH, LANG: 'C.UTF-8' } }
         );
         return {
           ok: true,

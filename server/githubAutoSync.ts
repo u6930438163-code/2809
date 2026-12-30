@@ -146,7 +146,7 @@ const IGNORED_WATCH_DIRS = new Set([
 
 export function isSafeSyncPath(relPath: string): boolean {
   const normalized = String(relPath || '').replace(/\\/g, '/').trim();
-  if (!normalized || normalized.startsWith('/') || normalized.includes('..')) {
+  if (/[:*?\[\]\x00-\x1f]/.test(normalized) || !normalized || normalized.startsWith('/') || normalized.includes('..')) {
     return false;
   }
   if (normalized === '.env.example') {
@@ -181,6 +181,7 @@ export function containsSecretPatterns(
   }
 
   const secretValues = [
+    process.env.OPERATOR_TOKEN?.trim() || '',
     cfg.geminiApiKey,
     cfg.gptOssApiKey,
     cfg.cloudflareApiToken,
@@ -211,6 +212,7 @@ export function buildGitAuthEnv(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv, GIT_TERMINAL_PROMPT: '0' };
   delete env.GITHUB_TOKEN;
+  delete env.OPERATOR_TOKEN;
   if (remoteUrl && token && remoteUrl.startsWith('https://')) {
     env.GIT_CONFIG_COUNT = '1';
     env.GIT_CONFIG_KEY_0 = `http.${remoteUrl}.extraHeader`;
@@ -596,7 +598,9 @@ export class BastillaGitHubAutoSync {
 
       const absPath = path.resolve(this.cwd, targetPath);
       if (fs.existsSync(absPath)) {
-        const stat = fs.statSync(absPath);
+        if (fs.realpathSync(absPath) !== path.resolve(fs.realpathSync(this.cwd), targetPath))
+          throw new Error('Symlink outside sync policy');
+        const stat = fs.lstatSync(absPath);
         if (stat.isFile()) {
           if (stat.size > MAX_SYNC_FILE_BYTES) {
             throw new Error(`Wstrzymano commit: plik ${targetPath} przekracza limit 2 MB.`);
@@ -1469,6 +1473,11 @@ export class BastillaGitHubAutoSync {
     const absPath = path.resolve(this.cwd, relPath);
     if (!absPath.startsWith(this.cwd + path.sep) || !fs.existsSync(absPath)) {
       return { ok: false, branch: targetBranch, path: relPath, commitSha: null, htmlUrl: null, error: 'File not found' };
+    }
+    const stat = fs.lstatSync(absPath);
+    if (!stat.isFile() || stat.size > MAX_SYNC_FILE_BYTES ||
+        fs.realpathSync(absPath) !== path.resolve(fs.realpathSync(this.cwd), relPath)) {
+      return { ok:false, branch:targetBranch, path:relPath, commitSha:null, htmlUrl:null, error:'Unsupported file' };
     }
     const contentBuf = fs.readFileSync(absPath);
     if (contentBuf.length > MAX_SYNC_FILE_BYTES) {
