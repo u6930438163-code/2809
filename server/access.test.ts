@@ -120,6 +120,18 @@ test('Bearer JSON login works without cookies (iframe-safe), trims pasted whites
   // Reusing the same single-use ticket must fail
   assert.equal(authorizeSocket(mockReq), null);
 
+  // Login behind reverse proxy on Shared App URL (ais-pre-*) even when proxy rewrites Host without X-Forwarded-Host
+  const sharedProxyLogin = await fetch(baseUrl + '/api/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Bastilla-UI',
+      Origin: 'https://ais-pre-demo.run.app',
+    },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(sharedProxyLogin.status, 200);
+
   // Logout revokes the Bearer session immediately
   assert.equal(
     (await fetch(baseUrl + '/api/auth/logout', { method: 'POST', headers: authHeaders })).status,

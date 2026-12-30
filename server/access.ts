@@ -73,7 +73,14 @@ function extractAllowedOrigins(req: IncomingMessage, env: NodeJS.ProcessEnv): Se
     const v = (raw || '').trim();
     if (!v) return;
     try {
-      allowed.add(new URL(v).origin);
+      const u = new URL(v);
+      allowed.add(u.origin);
+      // Support AI Studio paired dev/shared Cloud Run origins (ais-dev-* <-> ais-pre-*)
+      if (u.hostname.startsWith('ais-dev-')) {
+        allowed.add(`${u.protocol}//${u.hostname.replace(/^ais-dev-/, 'ais-pre-')}${u.port ? `:${u.port}` : ''}`);
+      } else if (u.hostname.startsWith('ais-pre-')) {
+        allowed.add(`${u.protocol}//${u.hostname.replace(/^ais-pre-/, 'ais-dev-')}${u.port ? `:${u.port}` : ''}`);
+      }
     } catch {
       // Ignore malformed origin env
     }
@@ -274,15 +281,27 @@ export function secureOperator(
     return allowed.has(origin);
   }
 
+  function hasCustomUiHeader(req: IncomingMessage): boolean {
+    const requestedWith = String(req.headers['x-requested-with'] || '').trim();
+    return requestedWith === 'Bastilla-UI' || requestedWith === 'XMLHttpRequest';
+  }
+
   function isAllowedMutationOrigin(req: IncomingMessage, hasValidBearer: boolean): boolean {
-    // Requests authenticated with an explicit Authorization: Bearer token are not vulnerable
-    // to ambient cookie CSRF, provided any supplied Origin isn't actively cross-origin malicious.
+    // 1. Valid Authorization: Bearer <sessionToken> is immune to ambient cookie CSRF
+    // (and works behind any reverse proxy even if Host is rewritten to localhost:3000).
+    if (hasValidBearer) return true;
+    // 2. Custom header + JSON content-type cannot be sent cross-origin without CORS preflight
+    // (and we emit zero Access-Control-Allow-Origin headers), so same-origin browser SPA calls
+    // remain protected even behind reverse proxies that rewrite Host without X-Forwarded-Host.
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (hasCustomUiHeader(req) && contentType.includes('application/json')) {
+      return true;
+    }
+    // 3. Otherwise require strict Origin match against Host / X-Forwarded-Host / APP_URL / OPERATOR_ORIGIN.
     if (req.headers.origin) {
       return isSameOrigin(req);
     }
-    if (hasValidBearer) return true;
-    const requestedWith = String(req.headers['x-requested-with'] || '').trim();
-    return requestedWith === 'Bastilla-UI' || requestedWith === 'XMLHttpRequest';
+    return hasCustomUiHeader(req);
   }
 
   app.disable('x-powered-by');
@@ -515,16 +534,11 @@ export function secureOperator(
     return res.json({ ok: true, ticket, expiresInMs: WS_TICKET_LIFETIME_MS });
   });
 
-  // WebSocket upgrade authorization (supports valid cookie OR single-use ?ticket= from Bearer session)
+  // WebSocket upgrade authorization (supports valid cookie with same-origin OR single-use ?ticket= from Bearer session)
   return (req: IncomingMessage) => {
-    if (!isSameOrigin(req) || limited(req, 'ws', 20)) return null;
+    if (limited(req, 'ws', 20)) return null;
 
-    const auth = resolveAuthenticatedToken(req);
-    if (auth.token) {
-      const tokenCopy = auth.token;
-      return () => isValidSessionToken(tokenCopy);
-    }
-
+    // 1. Single-use cryptographic ticket issued by authenticated POST /api/auth/ws-ticket
     try {
       const parsed = new URL(req.url || '/', 'http://localhost');
       const ticket = parsed.searchParams.get('ticket') || '';
@@ -540,9 +554,18 @@ export function secureOperator(
             return !useEphemeral && hasValidOperatorSession(sessionHash, now);
           };
         }
+        return null;
       }
     } catch {
       return null;
+    }
+
+    // 2. Cookie-authenticated WebSocket upgrade strictly requires same-origin
+    if (!isSameOrigin(req)) return null;
+    const auth = resolveAuthenticatedToken(req);
+    if (auth.token) {
+      const tokenCopy = auth.token;
+      return () => isValidSessionToken(tokenCopy);
     }
 
     return null;
