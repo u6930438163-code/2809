@@ -29,7 +29,7 @@ import {
   resolveSafeWorkspacePath,
   runAcceptanceCommands,
 } from './server/infra';
-import { handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './server/mcp';
+import { callMcpTool, handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './server/mcp';
 import { executeEbonHawk28SshMigration, runGitHubAndSecurityAudit } from './server/migration';
 import {
   createPreviewRelayAgent,
@@ -154,12 +154,22 @@ async function bootstrap() {
       const owner = Boolean((process.env.OPERATOR_TOKEN?.trim().length || 0) >= 32 || getClaimedOperatorHash());
       const model = recentModelObservation();
       const mesh = arsdnsMesh.verifyIntegrity();
+      const hasCfToken = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim());
+      const hasCfAccount = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
+      const cfDetail = hasCfToken && hasCfAccount
+        ? 'SYSTEM_2810_CREDENTIALS_READY'
+        : !hasCfToken && !hasCfAccount
+          ? 'MISSING_CLOUDFLARE_API_TOKEN_AND_ACCOUNT_ID'
+          : !hasCfToken
+            ? 'MISSING_CLOUDFLARE_API_TOKEN'
+            : 'MISSING_CLOUDFLARE_ACCOUNT_ID';
       return [
         {id:'storage',verdict:diskOK?'KNOWN':'HOLD',detail:diskOK?'OK':'LOW_DISK'},
         {id:'memory',verdict:ramOK?'KNOWN':'HOLD',detail:ramOK?'OK':'LOW_RAM'},
         {id:'mesh',verdict:mesh.valid?'KNOWN':'CONFLICT',detail:mesh.valid?'VERIFIED':'LEDGER_CONFLICT'},
         {id:'operator',verdict:owner?'KNOWN':'HOLD',detail:owner?'CONFIGURED':'SETUP_REQUIRED'},
         {id:'model',verdict:model==='STALE'||model==='OFFLINE'?'HOLD':'KNOWN',detail:model},
+        {id:'cloudflare',verdict:hasCfToken&&hasCfAccount?'KNOWN':'HOLD',detail:cfDetail},
       ];
     },
     maintain: maintainBastillaDatabase,
@@ -188,10 +198,31 @@ async function bootstrap() {
     res.json({
       ok: true,
       service: 'bastilla-os-system-2810',
+      worker: 'system-2810',
+      mcpEndpoint: '/mcp',
+      independentFallback: true,
       timestamp: new Date().toISOString(),
       relay: getActivePreviewRelayStatus(),
       githubAutoSync: bastillaGitHubAutoSync.getStatus(),
     });
+  });
+
+  app.get('/api/cloudflare/status', async (_req, res) => {
+    try {
+      const statusRes = await callMcpTool('system_2810_status', {}, 8000);
+      res.status(statusRes.ok ? 200 : 502).json(statusRes.output);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Cloudflare status failed' });
+    }
+  });
+
+  app.post('/api/system/wal-checkpoint', async (_req, res) => {
+    try {
+      const cpRes = await callMcpTool('wal_checkpoint', {}, 8000);
+      res.status(cpRes.ok ? 200 : 500).json(cpRes.output);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'WAL checkpoint failed' });
+    }
   });
 
   // Outbound-Preview 2809 Relay Status & Manual Reconnect
@@ -574,6 +605,7 @@ async function bootstrap() {
       const syncedAt = new Date().toISOString();
       upsertAgentMemory('last_system_sync', syncedAt);
       const dbStats = checkpointDatabase();
+      const arsdnsWalCheckpointed = arsdnsMesh.checkpointWal();
       const cfg = loadServerConfig();
 
       const [verification, infra, audit2809, githubAudit, vesselBridge] = await Promise.all([
@@ -587,7 +619,18 @@ async function bootstrap() {
       res.json({
         syncedAt,
         insertedChatMessages: merged.inserted,
-        database: dbStats,
+        database: { ...dbStats, arsdnsWalCheckpointed },
+        arsdns: {
+          head: arsdnsMesh.getHead(),
+          integrity: arsdnsMesh.verifyIntegrity(),
+        },
+        cloudflareHosting: {
+          workerName: cfg.cloudflareWorkerName,
+          system2810WorkerUrl: cfg.system2810WorkerUrl,
+          newMcpEndpoint: cfg.cloudflareMcpUrl,
+          legacyWorkerUrl: cfg.legacyWorkerUrl,
+          independentFallback: true,
+        },
         verification,
         vesselBridge,
         subagent: {
