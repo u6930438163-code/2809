@@ -21,3 +21,20 @@ test('PDF renderer emits real binary document with bundled fonts',async()=>{
   assert.equal(await file.slice(0,5).text(),'%PDF-');
   assert.ok(file.size>5000);
 });
+
+import {snippets,projectBlock} from './pdfBlocks';
+test('Studio exports all insertable blocks and draft watermark together',async()=>{
+  const body=['## Wyniki',...Object.values(snippets),'## Wnioski','Treść'].join('\n\n');
+  const file=await makePdf({...project,body,draft:true,paper:'A5'});
+  assert.equal(await file.slice(0,5).text(),'%PDF-');
+});
+test('Studio validates HTTPS sources and rejects unsafe QR input',()=>{
+  for(const s of ['@qr javascript:alert(1)','@source X | file:///etc','@qr https://user:pass@example.org/','@trend Test | 1, NaN'])
+    assert.throws(()=>projectBlock(s,330,'black','blue'),/PDF:/);
+});
+test('Negative and constant series have finite positions',()=>{
+  for(const series of ['1, 1','-2, 0, 3']) {
+    const plot=projectBlock('@trend test | '+series,330,'black','blue');
+    assert.ok(plot.stack[2].canvas[3].points.every((p:{y:number})=>Number.isFinite(p.y)));
+  }
+});

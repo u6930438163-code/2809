@@ -1,3 +1,4 @@
+import { PdfStudio } from './PdfStudio';
 import { Bot, ChevronDown, ChevronRight, Database, Send, Server, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
 import { SpherePanel, type Snapshot } from './SpherePanel';
@@ -286,6 +287,7 @@ export function AgentChatPanel({
       {/* Quick Prompts */}
       <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0F17]/60">
         <span className="text-xs text-slate-400 mr-1">Polecenia subagenta:</span>
+        <PdfStudio />
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
@@ -339,6 +341,7 @@ export function AgentChatPanel({
                 </div>
 
                 <FormattedMessage content={msg.content} />
+                {msg.role==='assistant' && msg.content && <PdfStudio text={msg.content} />}
                 {lastReply?.id===msg.id && msg.id.startsWith('a-') && msg.modelId!=='bez modelu' && !sending && (
                   <button type="button" onClick={()=>onContinue(msg)} className="mt-3 text-xs text-cyan-300 underline">Kontynuuj odpowiedź</button>
                 )}

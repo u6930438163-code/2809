@@ -1,3 +1,4 @@
+import { snippets } from '../lib/pdfBlocks';
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {makePdf,templates,type Project} from '../lib/pdfProject';
@@ -14,12 +15,13 @@ export function PdfStudio({text}:{text?:string}) {
   </>;
 }
 function Editor({source,close}:{source?:string;close:()=>void}) {
+  const editor=useRef<HTMLTextAreaElement>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const [p,set]=useState<Project>(()=>{
     const title=source?.match(/^# (.{1,120})\r?\n/);
     return {title:title?.[1]||'Projekt SYSTEM 2810',author:'Bastilla Mitek',
       body:source?source.slice(title?.[0].length||0):example,theme:'Raport badawczy',
-      paper:'A4',landscape:false,cover:true,toc:true};
+      paper:'A4',landscape:false,draft:false,cover:true,toc:true};
   });
   const [busy,working]=useState(false);
   const [error,warn]=useState('');
@@ -27,6 +29,17 @@ function Editor({source,close}:{source?:string;close:()=>void}) {
   useEffect(()=>{const el=dialog.current!;el.showModal();return ()=>el.close()},[]);
   useEffect(()=>()=>{if(url) URL.revokeObjectURL(url)},[url]);
   function update(patch:Partial<Project>) {link('');warn('');set(prev=>({...prev,...patch}))}
+  function insert(value:string) {
+    const el=editor.current!;
+    const start=el.selectionStart;
+    const prefix=p.body.slice(0,start);
+    const chunk=(prefix?'\n\n':'')+value+'\n';
+    update({body:prefix+chunk+p.body.slice(el.selectionEnd)});
+    requestAnimationFrame(()=>{
+      el.focus();
+      el.setSelectionRange(start+chunk.length-value.length-1,start+chunk.length-1);
+    });
+  }
   async function image(file:File) {
     working(true);
     try {
@@ -49,7 +62,7 @@ function Editor({source,close}:{source?:string;close:()=>void}) {
     if(!p.title.trim()||!p.body.trim()) return warn('Wpisz tytuł i treść.');
     working(true);warn('');
     try {link(URL.createObjectURL(await makePdf(p)))}
-    catch(e){warn(e instanceof Error && /^(Tabela|Uzupełnij)/.test(e.message)?e.message:'Nie udało się utworzyć PDF. Sprawdź treść i dostępność biblioteki.')}
+    catch(e){warn(e instanceof Error && /^(PDF:|Tabela|Uzupełnij)/.test(e.message)?e.message:'Nie udało się utworzyć PDF. Sprawdź treść i dostępność biblioteki.')}
     finally {working(false)}
   }
   const name=p.title.replace(/[^\p{L}\p{N} _-]/gu,'').trim()||'Bastilla';
@@ -65,14 +78,19 @@ function Editor({source,close}:{source?:string;close:()=>void}) {
       </div>
       <div className="flex gap-3 flex-wrap items-center">
         <select aria-label="Papier" className="bg-slate-900 p-2" value={p.paper} onChange={e=>update({paper:e.target.value as Project['paper']})}>{['A4','A5','LETTER'].map(x=><option key={x}>{x}</option>)}</select>
-        {([['cover','Okładka'],['toc','Spis treści'],['landscape','Poziomo']] as const).map(([k,label])=>
+        {([['cover','Okładka'],['toc','Spis treści'],['landscape','Poziomo'],['draft','Znak wodny · wersja robocza']] as const).map(([k,label])=>
           <label key={k}><input type="checkbox" checked={p[k]} onChange={e=>update({[k]:e.target.checked})}/> {label}</label>)}
       </div>
       <label>Ilustracja na początku dokumentu · PNG lub JPEG do 8 MB
         <input type="file" accept="image/png,image/jpeg" className={field} onChange={e=>{const f=e.target.files?.[0];if(f)void image(f);e.target.value=''}}/>
       </label>
       {p.image && <button onClick={()=>update({image:undefined})}>Usuń ilustrację</button>}
-      <label>Treść dokumentu<textarea className={field+' min-h-48'} value={p.body} onChange={e=>update({body:e.target.value})}/></label>
+      <div className="space-y-2">
+        <p>Wstaw w miejscu kursora · zastąp przykładowe dane własnymi</p>
+        <div className="flex flex-wrap gap-1">{Object.entries(snippets).map(([label,value])=>
+          <button key={label} type="button" className="rounded border border-cyan-900 text-cyan-200 hover:bg-cyan-950 px-2 py-2" onClick={()=>insert(value)}>+ {label}</button>)}</div>
+      </div>
+      <label>Treść dokumentu<textarea ref={editor} className={field+' min-h-48'} value={p.body} onChange={e=>update({body:e.target.value})}/></label>
       <p className="text-slate-400 leading-5">Użyj # i ## dla nagłówków, tabel Markdown, list z myślnikami oraz --- w osobnym wierszu dla nowej strony. Wykres wpisz jako @bar Postęp 75%.</p>
       <div className="flex gap-3 items-center flex-wrap">
         <button className="bg-cyan-400 text-slate-950 px-4 py-3 rounded font-bold" onClick={build}>{busy?'Przetwarzanie…':'Generuj PDF'}</button>

@@ -589,8 +589,12 @@ export class BastillaGitHubAutoSync {
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
-      'src/components/AgentChatPanel.tsx':['SpherePanel'],
-      'package.json':['node --import tsx server.ts'],
+      'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],
+      'package.json':['node --import tsx server.ts','"pdfmake"'],
+      'src/components/PdfStudio.tsx':['function PdfStudio'],
+      'src/lib/pdfProject.ts':['function makePdf'],
+      'src/lib/pdfBlocks.ts':['function projectBlock'],
+      'bun.lock':['"pdfmake"'],
     };
     for (const [file,markers] of Object.entries(controls)) {
       if (!changed.has(file)) continue;

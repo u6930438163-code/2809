@@ -1,3 +1,4 @@
+import { projectBlock } from './pdfBlocks';
 export const templates = {
   'Raport badawczy': ['#103451','#08766F'],
   'Projekt techniczny': ['#14243C','#2158AE'],
@@ -8,7 +9,7 @@ export const templates = {
 export type Project = {
   title:string; author:string; body:string; theme:keyof typeof templates;
   paper:'A4'|'LETTER'|'A5'; landscape:boolean; cover:boolean; toc:boolean;
-  image?:string;
+  image?:string; draft?:boolean;
 };
 const inline = (s:string) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map(v=>
   v.startsWith('**') && v.length>4 ? {text:v.slice(2,-2),bold:true} :
@@ -60,6 +61,8 @@ export function definition(p:Project) {
             fillColor:j===0?ink:j%2?'#EAF1F5':'#F7FAFC',color:j===0?'white':ink})))}});
       continue;
     }
+    const block=projectBlock(line,w,ink,accent);
+    if(block) {put(block);continue;}
     const bar=line.match(/^@bar\s+(.+?)\s+([0-9]{1,3}(?:[.,]\d+)?)%$/);
     if(bar && Number(bar[2].replace(',','.'))<=100) {
       const value=Number(bar[2].replace(',','.'));
@@ -96,6 +99,7 @@ export function definition(p:Project) {
   if(p.cover || headings) parts[0].pageBreak='before';
   content.push(...parts);
   return {
+    ...(p.draft?{watermark:{text:'WERSJA ROBOCZA',color:ink,opacity:0.085,bold:true,angle:-35}}:{}),
     info:{title:p.title,author:p.author,creator:'Bastilla Mitek'},pageSize:p.paper,
     pageOrientation:p.landscape?'landscape':'portrait',pageMargins:[44,55,44,52],
     defaultStyle:{font:'Roboto',fontSize:11,lineHeight:1.24,color:ink},
