@@ -106,8 +106,11 @@ async function proxyToOriginIfConfigured(
       body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
       redirect: 'manual',
     });
+    if (resp.status === 101 || Boolean((resp as { webSocket?: unknown }).webSocket)) {
+      return resp;
+    }
     const outHeaders = new Headers(resp.headers);
-    for (const [k, v] of Object.entries(buildWorkerSecurityHeaders(true))) {
+    for (const [k, v] of Object.entries(buildWorkerCorsHeaders(request, env))) {
       outHeaders.set(k, v);
     }
     return new Response(resp.body, {
@@ -354,6 +357,25 @@ export async function handleWorkerFetch(
         return jsonResponse(request, env, 403, { ok: false, code: 'ORIGIN_DENIED' });
       }
       return new Response(null, { status: 204, headers: buildWorkerCorsHeaders(request, env) });
+    }
+
+    const isWsUpgrade =
+      path === '/ws/terminal' && request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+    const wsTicket = isWsUpgrade ? (url.searchParams.get('ticket') || '').trim() : '';
+
+    if (isWsUpgrade && wsTicket.length >= 32) {
+      if (!isWorkerRequestOriginAllowed(request, env)) {
+        return jsonResponse(request, env, 403, { ok: false, code: 'ORIGIN_DENIED' });
+      }
+      const proxiedWs = await proxyToOriginIfConfigured(request, env);
+      if (proxiedWs) return proxiedWs;
+      return jsonResponse(request, env, 503, {
+        ok: false,
+        code: 'ORIGIN_2809_UNCONFIGURED',
+        worker: workerName,
+        error:
+          'Terminal WebSocket wymaga skonfigurowania tunelu ORIGIN_2809_URL lub bezpośredniego VITE_WS_BASE_URL.',
+      });
     }
 
     const auth = await verifyWorkerApiAuth(request, env, 'api');
