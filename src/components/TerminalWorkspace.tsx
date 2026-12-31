@@ -2,7 +2,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FolderOpen, Monitor, RefreshCw, Server, Upload, XOctagon } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, requestWsTicket } from '../lib/authClient';
+import { apiFetch, getTerminalWebSocketUrl, requestWsTicket } from '../lib/authClient';
 import type { FileEntry, InfrastructureProfile, ProcessInfo, ServiceInfo } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -49,9 +49,7 @@ export function TerminalWorkspace({
     setWsStatus('connecting');
     const ticket = await requestWsTicket();
     if (!xtermRef.current) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ticketQuery = ticket ? `&ticket=${encodeURIComponent(ticket)}` : '';
-    const wsUrl = `${proto}//${window.location.host}/ws/terminal?cols=${term.cols}&rows=${term.rows}${ticketQuery}`;
+    const wsUrl = getTerminalWebSocketUrl(term.cols, term.rows, ticket);
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
