@@ -1,3 +1,4 @@
+import { harmonizeContext } from './ai_core_ars360';
 import { diagnosePlusGmail, parseGmailDiagnostic } from './plusGmail';
 import {
   executePublicPing,
@@ -436,7 +437,12 @@ export function buildGeminiStepListInput(
       ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.content }] }
       : { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.content }] }
   );
-  steps.push({ type: 'user_input', content: [{ type: 'text', text: current }] });
+  // Context only. Never change the message routed to tools or persist this hint.
+  const { topic } = harmonizeContext(validHistory, current);
+  const contextual = topic
+    ? current + '\n[Możliwy temat pytania: ' + topic + '. W razie wątpliwości dopytaj.]'
+    : current;
+  steps.push({ type: 'user_input', content: [{ type: 'text', text: contextual }] });
   return steps;
 }
 
