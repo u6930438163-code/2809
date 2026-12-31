@@ -275,6 +275,10 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&ndash;/gi, '–')
     .replace(/&mdash;/gi, '—')
     .replace(/&hellip;/gi, '…')
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+    })
     .replace(/&#(\d+);/g, (_m, dec) => {
       const code = Number(dec);
       return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
@@ -711,43 +715,63 @@ export async function searchPublicInternet(
     }
   }
 
-  // Sort candidate URLs by best token match and fetch top 1-2 live pages over HTTPS
-  candidateUrls.sort((a, b) => b.score - a.score);
-  const fetchedPages: WebFetchResult[] = [];
-  const primaryCandidate = candidateUrls.find((c) => !/wikipedia\.org/i.test(c.url)) || candidateUrls[0];
+  // Sort candidate URLs by best token match and fetch top live pages over HTTPS
+  const scoredHits = results.map((hit) => ({
+    hit,
+    score: scoreCandidateUrl(hit.url, `${hit.title} ${hit.snippet}`, tokens),
+  }));
+  scoredHits.sort((a, b) => b.score - a.score);
+  const sortedResults = scoredHits.map((s) => s.hit);
 
-  if (primaryCandidate) {
-    const firstPage = await fetchPublicWebPage(primaryCandidate.url, { fetchFn, dnsLookup, timeoutMs });
-    if (firstPage.ok) {
-      fetchedPages.push(firstPage);
-      // Discover deeper matching link on the fetched official site (e.g., debian.org -> /releases/trixie/)
-      let bestFollowUrl: string | null = null;
-      let bestFollowScore = scoreCandidateUrl(firstPage.finalUrl || firstPage.requestedUrl, firstPage.title || '', tokens);
-      const currentOrigin = firstPage.finalUrl ? new URL(firstPage.finalUrl).origin : '';
-      for (const link of firstPage.links) {
-        if (currentOrigin && !link.href.startsWith(currentOrigin)) continue;
-        if (link.href === firstPage.finalUrl) continue;
-        const ls = scoreCandidateUrl(link.href, link.text, tokens);
-        if (ls > bestFollowScore) {
-          bestFollowScore = ls;
-          bestFollowUrl = link.href;
-        }
+  candidateUrls.sort((a, b) => b.score - a.score);
+  const nonWiki = candidateUrls.filter((c) => !/wikipedia\.org/i.test(c.url));
+  const wiki = candidateUrls.filter((c) => /wikipedia\.org/i.test(c.url));
+  const probeOrder = [...nonWiki.slice(0, 3), ...wiki.slice(0, 1)];
+
+  const fetchedPages: WebFetchResult[] = [];
+  let basePage: WebFetchResult | null = null;
+  for (const cand of probeOrder) {
+    const res = await fetchPublicWebPage(cand.url, { fetchFn, dnsLookup, timeoutMs: Math.min(timeoutMs, 6000) });
+    if (res.ok) {
+      basePage = res;
+      fetchedPages.push(res);
+      break;
+    }
+  }
+
+  if (basePage) {
+    // Discover deeper matching link on the fetched page (e.g., debian.org or wiki links -> /releases/trixie/)
+    let bestFollowUrl: string | null = null;
+    let bestFollowScore = scoreCandidateUrl(basePage.finalUrl || basePage.requestedUrl, basePage.title || '', tokens);
+    const currentOrigin = basePage.finalUrl ? new URL(basePage.finalUrl).origin : '';
+    const isWikiBase = /wikipedia\.org/i.test(currentOrigin);
+    for (const link of basePage.links) {
+      if (!isWikiBase && currentOrigin && !link.href.startsWith(currentOrigin)) continue;
+      if (link.href === basePage.finalUrl) continue;
+      const ls = scoreCandidateUrl(link.href, link.text, tokens);
+      if (ls > bestFollowScore) {
+        bestFollowScore = ls;
+        bestFollowUrl = link.href;
       }
-      if (bestFollowUrl) {
-        const subPage = await fetchPublicWebPage(bestFollowUrl, { fetchFn, dnsLookup, timeoutMs });
-        if (subPage.ok) {
-          fetchedPages.unshift(subPage); // Put deepest matching official page first
-        }
+    }
+    if (bestFollowUrl) {
+      const subPage = await fetchPublicWebPage(bestFollowUrl, {
+        fetchFn,
+        dnsLookup,
+        timeoutMs: Math.min(timeoutMs, 6000),
+      });
+      if (subPage.ok) {
+        fetchedPages.unshift(subPage);
       }
     }
   }
 
   return {
-    ok: results.length > 0 || fetchedPages.some((p) => p.ok),
+    ok: sortedResults.length > 0 || fetchedPages.some((p) => p.ok),
     query,
-    results: results.slice(0, 8),
+    results: sortedResults.slice(0, 8),
     fetchedPages,
     durationMs: Date.now() - started,
-    ...(results.length === 0 && fetchedPages.length === 0 ? { error: 'NO_PUBLIC_RESULTS_FOUND' } : {}),
+    ...(sortedResults.length === 0 && fetchedPages.length === 0 ? { error: 'NO_PUBLIC_RESULTS_FOUND' } : {}),
   };
 }
