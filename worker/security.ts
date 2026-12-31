@@ -8,7 +8,7 @@ export function buildWorkerSecurityHeaders(isApi = true): Record<string, string>
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
   };
   if (isApi) {
-    headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, proxy-revalidate';
+    headers['Cache-Control'] = 'no-store';
     headers['Pragma'] = 'no-cache';
     headers['X-Frame-Options'] = 'DENY';
     headers['Cross-Origin-Resource-Policy'] = 'same-origin';
