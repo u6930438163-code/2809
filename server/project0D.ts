@@ -1,3 +1,4 @@
+import { classifyContext, contextEvidence, type ContextTurn } from './ai_core_ars360';
 type Point = readonly [number, number, number];
 const origin: Point = [0, 0, 0];
 const dot = (a: Point, b: Point) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
@@ -38,58 +39,17 @@ export function sphere0D(a: Point, b: Point) {
   return { radius, point, field };
 }
 
-// 0D = fixed origin in topic space. Rebuild per request, never share sessions.
-// Chebyshev distance to the origin = strength of the dominant topic.
-const axes = [
-  ['dysk', /^(dysk\p{L}*|storage|ssd|hdd)$/u],
-  ['pamięć RAM', /^(ram|memory|ramu)$/u],
-  ['model AI', /^(model\p{L}*|gemini|vllm)$/u],
-  ['synchronizacja', /^(sync|synchronizacj\p{L}*)$/u],
-  ['zegar', /^(czas|godzin\p{L}*|zegar\p{L}*)$/u],
-] as const;
-
-export function project0D(history: readonly {role: string; content: string}[], message: string) {
-  const attraction = axes.map(() => 0);
-  const repulsion = axes.map(() => 0);
-  const turns = history.slice(-10).filter(t => t.role === 'user');
-  const followUpPattern = /^(a )?(teraz|jak teraz|jaki status|jaki jest status|ile zostało|ile zostało miejsca|ile jest wolne|co z nim)$/u;
-  const followUp = followUpPattern.test(message.trim().toLowerCase().replace(/[?.!]+$/u, '').trim());
-  for (const turn of [...turns, {content: message}]) {
-    const words: string[] = turn.content.toLowerCase().match(/\p{L}+/gu) ?? [];
-    const signs = axes.map(([, pattern]) => {
-      let positive = false, negative = false;
-      words.forEach((word, i) => {
-        if (!pattern.test(word)) return;
-        const prefix = words.slice(Math.max(0, i - 3), i).join(' ');
-        const indirect = prefix === 'nie chodzi o' || prefix === 'nie interesuje mnie';
-        if (indirect || /^(nie|bez|pomiń|wyklucz|zamiast)$/.test(words[i-1] ?? '')) negative = true;
-        else positive = true;
-      });
-      return { positive, negative };
-    });
-    const positives = signs.filter(s => s.positive).length;
-    const negatives = signs.filter(s => s.negative).length;
-    const continuation = followUpPattern.test(turn.content.trim().toLowerCase().replace(/[?.!]+$/u, '').trim());
-    const reset = positives > 1 || signs.some(s => s.positive && s.negative)
-      || (!positives && !negatives && !continuation);
-    signs.forEach(({positive, negative}, i) => {
-      attraction[i] = reset ? 0 : attraction[i] / 2 + Number(positive);
-      repulsion[i] = reset ? 0 : repulsion[i] / 2 + Number(negative);
-    });
-  }
+// Reference implementation for geometric experiments only.
+export function project0D(history: readonly ContextTurn[], message: string) {
+  const { attraction, repulsion, followUp } = contextEvidence(history, message);
   // Encode topic by longitude, evidence balance by polar angle.
   // B lies on +Z at the maximum evidence strength. No evidence => no sphere.
   const strengths = attraction.map((p, i) => p + repulsion[i]);
   const sphere = sphere0D(origin, [0, 0, Math.max(...strengths)]);
   const vector = strengths.map((strength, i) => {
     if (!sphere || !strength || attraction[i] === repulsion[i]) return 0;
-    const p = sphere.point(360 * i / axes.length, repulsion[i] / strength);
+    const p = sphere.point(360 * i / strengths.length, repulsion[i] / strength);
     return strength * sphere.field(p);
   });
-  const distance = Math.max(...vector.map(Math.abs));
-  const peak = Math.max(...vector);
-  const best = vector.indexOf(peak);
-  const second = Math.max(0, ...vector.filter((_, i) => i !== best));
-  const topic = followUp && peak - second >= 0.25 ? axes[best][0] : null;
-  return { vector, distance, topic };
+  return classifyContext(vector, followUp);
 }
