@@ -269,6 +269,12 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&bdquo;/gi, '„')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&hellip;/gi, '…')
     .replace(/&#(\d+);/g, (_m, dec) => {
       const code = Number(dec);
       return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
@@ -482,14 +488,20 @@ function queryTokensForRanking(query: string): string[] {
 }
 
 function scoreCandidateUrl(url: string, title: string, tokens: string[]): number {
-  const hay = `${url} ${title}`.toLowerCase();
+  const lowerUrl = url.toLowerCase();
+  const hay = `${lowerUrl} ${title.toLowerCase()}`;
   let score = 0;
   for (const t of tokens) {
-    if (url.toLowerCase().includes(t)) score += 3;
+    if (lowerUrl.includes(t)) score += 3;
     else if (title.toLowerCase().includes(t)) score += 2;
     else if (hay.includes(t)) score += 1;
   }
   if (!/wikipedia\.org/i.test(url)) score += 2; // Prefer primary/official domains over mirror encyclopedias
+  if (/^https:\/\/(?:www\.)?[^/]+\/(?:releases?|docs?|wiki)?/i.test(url)) score += 1;
+  // Deprioritize historical mailing-list/news archives unless the user explicitly asked for that year
+  const archiveYear = lowerUrl.match(/\/(199\d|200\d|201\d)\//);
+  if (archiveYear && !tokens.includes(archiveYear[1])) score -= 4;
+  if (/\/lists\.|chronicles\./i.test(lowerUrl)) score -= 2;
   return score;
 }
 
@@ -657,7 +669,7 @@ export async function searchPublicInternet(
         exintro: '1',
         explaintext: '1',
         elprotocol: 'https',
-        ellimit: '25',
+        ellimit: '100',
         format: 'json',
       }).toString()}`;
       const json = await fetchJsonWithSafety(detailUrl, fetchFn, dnsLookup, timeoutMs);
