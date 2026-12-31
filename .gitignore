@@ -29,3 +29,6 @@ __pycache__/
 
 # Local Wrangler build caches and temporary deployment bundles.
 .wrangler/tmp/
+
+# Manifest-allowlisted Firebase Hosting staging output.
+dist-firebase/
