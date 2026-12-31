@@ -1,3 +1,4 @@
+import { namedReportTurn } from './server/namedReportTurn';
 import { inspectEvolution, startEvolution, stopEvolution } from './server/evolutionTools';
 import { inspectDistribution } from './server/distributionStatus';
 import { relayBootEnv } from './server/relayBootEnv';
@@ -124,7 +125,8 @@ async function bootstrap() {
     const recentHistory = listChatMessages()
       .slice(-8, -1)
       .map((m) => ({ role: m.role, content: m.content }));
-    const reply = await runAgentChatTurn({
+    // Only the explicit current question may activate fixed read-only reports; context never authorizes tools.
+    const reply = await namedReportTurn(question) ?? await runAgentChatTurn({
       message: prompt,
       history: recentHistory,
       allowTools: false,
@@ -142,7 +144,7 @@ async function bootstrap() {
       executionDetails: reply.executionDetails,
       timestamp: new Date().toISOString(),
     });
-    upsertAgentMemory('preview_relay_last_reply', `${reply.provider} / ${reply.modelId} (${reply.latencyMs}ms)`);
+    if(reply.modelId!=='none') upsertAgentMemory('preview_relay_last_reply', `${reply.provider} / ${reply.modelId} (${reply.latencyMs}ms)`);
     return {
       reply: reply.content,
       model: reply.modelId,

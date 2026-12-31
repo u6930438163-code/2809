@@ -1,0 +1,8 @@
+# Raporty rzeczywiste przez AI Studio i prywatny tekstowy MCP
+Zwykła rozmowa przez prywatny relay pozostaje bez narzędzi. Tylko jawne bieżące pytanie o raport/status Mitek_1 lub ebon_hawk_28 uruchamia w serwerze stały odczyt. Wykonanie nie zależy od inferencji Gemini. Bezpośredni, uwierzytelniony czat operatora AI Studio i MCP named_host_report korzystają z identycznego odczytu. Historia nie autoryzuje połączenia, model nie wybiera dowolnego URL ani komendy.
+
+Mitek_1: publiczny GitHub i z góry zdefiniowany Worker. Odczyt /api/health i /api/status może wymagać osobnego tokena odczytu MITEK_1_REPORT_TOKEN ustawianego w zabezpieczonych Secrets. Nie używać hasła operatora, nie zgadywać tokena. Dostępny Worker nie dowodzi VM. Jeżeli API zwraca 401, raport wskazuje ten kod.
+
+ebon_hawk_28: wyłącznie jawne EBON_HAWK_28_MCP_URL HTTPS i EBON_HAWK_28_MCP_TOKEN (bez aliasu innych hostów i bez zapętlenia do lokalnego Worker). Bezpieczne initialize, tools/list, host_inspect po znalezieniu w katalogu. Zwrócone dane muszą identyfikować host; obcy/sandbox odrzucony. Alternatywa: jawne EBON_HAWK_28_HOST, SSH_USER i SSH_PRIVATE_KEY oraz VESSEL_SSH_HOST_SHA256 przypięty klucz hosta; tylko z góry ustalone read-only komendy po potwierdzeniu tożsamości. Nie utożsamiamy danych lokalnej piaskownicy z odległym hostem.
+
+Smoke test prawdziwych publicznych odczytów 31.12.2026: Worker Mitek_1 root HTTP 200; health/status HTTP 401; GitHub repo i commit HTTP 200. ebon_hawk_28 bez poświadczeń nie został odczytany. Testy regresji używają fixture i osobno rzeczywistego odczytu. Brak podłączenia nadal wymaga konfiguracji uprawnień, a nie symulacji.

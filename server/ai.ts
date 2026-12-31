@@ -1,3 +1,4 @@
+import { namedReportTurn } from './namedReportTurn';
 import { requestedPlusTools, plusChatDeclarations, createPlusChatExecutor, isPlusChatTool } from './plusChatTools';
 import { randomUUID } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
@@ -766,6 +767,9 @@ export async function runAgentChatTurn(params: {
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
+  if(params.operatorChat===true && params.allowTools!==false){
+    const report=await namedReportTurn(params.message);if(report)return report;
+  }
   const verification: Priorytet0Verification = cachedVerification ?? {
     API_CONNECTION_STATUS: cfg.geminiApiKey ? 'CONNECTED' : 'UNCONFIGURED',
     AUTHENTICATION_STATUS: cfg.geminiApiKey ? 'AUTHENTICATED' : 'MISSING_KEY',

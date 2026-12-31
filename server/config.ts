@@ -291,6 +291,7 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     process.env.RELAY_AGENT_TOKEN?.trim() || '',
     process.env.RELAY_AISTUDIO_AGENT_TOKEN?.trim() || '',
     process.env.RELAY_DEBIAN_AGENT_TOKEN?.trim() || '',
+    process.env.MITEK_1_REPORT_TOKEN?.trim() || '',
     cfg.mcpAuthToken,
     cfg.cfEdgeMcpToken,
     cfg.backendAuthToken,
