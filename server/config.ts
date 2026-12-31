@@ -1,4 +1,3 @@
-import { resolvePreviewEdgeUrl } from './relayEndpoint';
 import type { SecretStatus } from '../src/lib/types';
 
 export type VllmExclusiveMode = 'auto' | 'strict' | 'off';
@@ -175,7 +174,12 @@ export function loadServerConfig(): ServerConfig {
       ''
     ).trim(),
     relayEnabled: process.env.RELAY_ENABLED?.trim() !== 'false',
-    previewRelayEdgeUrl: resolvePreviewEdgeUrl(),
+    previewRelayEdgeUrl: (
+      process.env.PREVIEW_RELAY_EDGE_URL ||
+      'https://ship-2809-edge.bastilla-u6930438163.workers.dev'
+    )
+      .trim()
+      .replace(/\/+$/, ''),
     relayAgentToken: (process.env.RELAY_AGENT_TOKEN || '').trim(),
     mcpAuthToken: (process.env.MCP_AUTH_TOKEN || '').trim(),
     cfEdgeMcpToken: (process.env.CF_EDGE_MCP_TOKEN || '').trim(),

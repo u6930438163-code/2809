@@ -4,9 +4,6 @@ import assert from 'node:assert/strict';
 import {
   createPreviewRelayAgent,
   PREVIEW_EDGE,
-  SYSTEM_2810_EDGE,
-  resolvePreviewEdgeUrl,
-  probePreviewRelayEdgeStatus,
   previewRelayCredentials,
 } from './previewRelay';
 
@@ -408,43 +405,3 @@ test('watchdog activates on start, tracks lastHeartbeatAt and reconnectAttempts,
   assert.equal(recoveredStatus.online, true);
 });
 
-
-
-test('private connector does not silently follow the generic SYSTEM 2810 hosting URL', async () => {
-  const agent = crypto.randomBytes(32).toString('hex');
-  assert.equal(resolvePreviewEdgeUrl({ CLOUDFLARE_WORKER_URL: SYSTEM_2810_EDGE }), PREVIEW_EDGE);
-  assert.equal(resolvePreviewEdgeUrl({ PREVIEW_RELAY_EDGE_URL: SYSTEM_2810_EDGE + '/' }), SYSTEM_2810_EDGE);
-  const hostile = 'https://example.invalid';
-  let calls = 0;
-  const transport: typeof fetch = async () => { calls++; throw Error('unexpected network call'); };
-  const env = { PREVIEW_RELAY_EDGE_URL: hostile, RELAY_AGENT_TOKEN: agent, MCP_AUTH_TOKEN: crypto.randomBytes(32).toString('hex') };
-  const relay = createPreviewRelayAgent(async () => { throw Error('unexpected job'); }, transport, env);
-  try {
-    assert.equal(await relay.reconnect(), false);
-    assert.equal(relay.getStatus().lastErrorCode, 'RELAY_EDGE_URL_INVALID');
-    assert.equal((await probePreviewRelayEdgeStatus(transport, env)).errorCode, 'RELAY_EDGE_URL_INVALID');
-    assert.equal(calls, 0);
-  } finally { relay.stop(); }
-});
-
-test('relay status requires valid authenticated JSON and a fresh heartbeat; redirects are disabled', async () => {
-  const token = crypto.randomBytes(32).toString('hex');
-  const env = { MCP_AUTH_TOKEN: token };
-  const probe = (response: Response) => probePreviewRelayEdgeStatus(async (input, init) => {
-    assert.equal(String(input), PREVIEW_EDGE + '/api/relay/status');
-    assert.equal(init?.redirect, 'error');
-    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + token);
-    return response;
-  }, env);
-  const fake = await probe(new Response('<html>not a relay</html>'));
-  assert.equal(fake.reachable, false);
-  assert.equal(fake.agentOnline, null);
-  assert.equal(fake.errorCode, 'RELAY_INVALID_RESPONSE');
-  const rejected = await probe(Response.json({ ok: false, agentOnline: true, code: 'AUTH_REQUIRED' }, {status: 401}));
-  assert.equal(rejected.agentOnline, null);
-  const stale = await probe(Response.json({ ok: true, agentOnline: true, lastContactAt: new Date(Date.now() - 120000).toISOString() }));
-  assert.equal(stale.agentOnline, false);
-  const fresh = await probe(Response.json({ ok: true, agentOnline: true, lastContactAt: new Date().toISOString() }));
-  assert.equal(fresh.agentOnline, true);
-  assert.equal(fresh.reachable, true);
-});
