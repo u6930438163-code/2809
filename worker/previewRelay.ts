@@ -131,7 +131,7 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     if (!isWorkerJsonContentType(request)) {
       return jsonWithCors(request, env, 415, { ok: false, code: 'UNSUPPORTED_MEDIA_TYPE' });
     }
-    const maxBytes = subPath === 'agent/complete' ? 64 * 1024 : 32 * 1024;
+    const maxBytes = subPath === 'agent/complete' ? 128 * 1024 : 32 * 1024;
     const bounded = await readBoundedRequestText(request, maxBytes);
     if (!bounded.ok) {
       return jsonWithCors(request, env, bounded.status, { ok: false, code: 'PAYLOAD_TOO_LARGE', error: bounded.error });

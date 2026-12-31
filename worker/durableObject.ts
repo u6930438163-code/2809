@@ -31,6 +31,7 @@ interface RelayJob {
   fence?: string;
   failureCode?: string;
   result?: unknown;
+  resultMeta?: { model: string; provider: string; length: number };
   finished?: number;
 }
 
@@ -59,7 +60,10 @@ const relayImageKey = (id: string) => 'preview_relay_image_v1:' + id;
 const relayExecutionKey = async (id: string) => 'preview_relay_execution_v1:' + await sha256Hex(id);
 const ASDNS_KEY = 'asdns_ledger_v1';
 const WAL_KEY = 'wal_status_v1';
+const REVOKED_SESSIONS_KEY = 'mcp_revoked_sessions_v1';
+const RESEARCH_KEY = 'research_results_v1';
 const MAX_JOBS = 128;
+const MAX_RESEARCH_RESULTS = 50;
 const RETENTION_MS = 24 * 3600_000;
 const CONTENT_TTL_MS = 10 * 60_000;
 const ACTIVE_TTL_MS = 90_000;
@@ -119,6 +123,13 @@ export class System2810CoordinatorDO {
         head_seq INTEGER NOT NULL,
         head_hash TEXT NOT NULL,
         sync_head_sha TEXT
+      );
+      CREATE TABLE IF NOT EXISTS research_results (
+        run_id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        executed_at TEXT NOT NULL
       );
     `);
     this.sqlInitialized = true;
@@ -473,6 +484,128 @@ export class System2810CoordinatorDO {
         return Response.json({ ok: true, ...wal });
       }
 
+      if (path === '/do/mcp/revoke' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { sessionHash?: string; expiresAtMs?: number };
+        const hash = typeof body.sessionHash === 'string' ? body.sessionHash.trim() : '';
+        if (!/^[0-9a-f]{64}$/.test(hash)) {
+          return Response.json({ ok: false, code: 'INVALID_SESSION_HASH' }, { status: 400 });
+        }
+        const now = Date.now();
+        const exp = typeof body.expiresAtMs === 'number' && Number.isFinite(body.expiresAtMs)
+          ? Math.max(now + 60_000, Math.min(now + 2 * 3600_000, Math.round(body.expiresAtMs)))
+          : now + 30 * 60_000;
+        const map = (await this.state.storage.get<Record<string, number>>(REVOKED_SESSIONS_KEY)) ?? {};
+        for (const [k, v] of Object.entries(map)) {
+          if (v <= now) delete map[k];
+        }
+        map[hash] = exp;
+        const keys = Object.keys(map);
+        if (keys.length > 256) {
+          keys.sort((a, b) => map[a] - map[b]).slice(0, keys.length - 256).forEach((k) => delete map[k]);
+        }
+        await this.state.storage.put(REVOKED_SESSIONS_KEY, map);
+        return Response.json({ ok: true });
+      }
+
+      if (path === '/do/mcp/is-revoked' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { sessionHash?: string };
+        const hash = typeof body.sessionHash === 'string' ? body.sessionHash.trim() : '';
+        if (!/^[0-9a-f]{64}$/.test(hash)) {
+          return Response.json({ revoked: false });
+        }
+        const map = (await this.state.storage.get<Record<string, number>>(REVOKED_SESSIONS_KEY)) ?? {};
+        const exp = map[hash];
+        return Response.json({ revoked: typeof exp === 'number' && exp > Date.now() });
+      }
+
+      if (path === '/do/research/save' && request.method === 'POST') {
+        const body = (await request.json().catch(() => null)) as {
+          runId?: string;
+          projectId?: string;
+          sha256?: string;
+          executedAt?: string;
+          payload?: unknown;
+        } | null;
+        if (
+          !body ||
+          typeof body.runId !== 'string' ||
+          !/^[A-Za-z0-9_-]{8,80}$/.test(body.runId) ||
+          typeof body.projectId !== 'string' ||
+          !/^[a-z0-9-]{2,40}$/.test(body.projectId) ||
+          typeof body.sha256 !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(body.sha256)
+        ) {
+          return Response.json({ ok: false, code: 'INVALID_RESEARCH_RECORD' }, { status: 400 });
+        }
+        const executedAt = typeof body.executedAt === 'string' ? body.executedAt : new Date().toISOString();
+        const payloadJson = JSON.stringify(body.payload ?? {});
+        if (payloadJson.length > 32 * 1024) {
+          return Response.json({ ok: false, code: 'RESEARCH_PAYLOAD_TOO_LARGE' }, { status: 413 });
+        }
+        this.ensureSqlSchema();
+        if (this.state.storage.sql) {
+          this.state.storage.sql.exec(
+            'INSERT OR REPLACE INTO research_results (run_id, project_id, payload_json, sha256, executed_at) VALUES (?, ?, ?, ?, ?)',
+            body.runId,
+            body.projectId,
+            payloadJson,
+            body.sha256,
+            executedAt
+          );
+          this.state.storage.sql.exec(
+            'DELETE FROM research_results WHERE run_id NOT IN (SELECT run_id FROM research_results ORDER BY executed_at DESC LIMIT ?)',
+            MAX_RESEARCH_RESULTS
+          );
+        } else {
+          const list = (await this.state.storage.get<Array<{ runId: string; projectId: string; payloadJson: string; sha256: string; executedAt: string }>>(RESEARCH_KEY)) ?? [];
+          const filtered = list.filter((item) => item.runId !== body.runId);
+          filtered.unshift({ runId: body.runId, projectId: body.projectId, payloadJson, sha256: body.sha256, executedAt });
+          await this.state.storage.put(RESEARCH_KEY, filtered.slice(0, MAX_RESEARCH_RESULTS));
+        }
+        return Response.json({ ok: true, runId: body.runId });
+      }
+
+      if (path === '/do/research/list' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { projectId?: string; limit?: number };
+        const limit = Math.max(1, Math.min(MAX_RESEARCH_RESULTS, Number(body.limit || 20) || 20));
+        const projectId = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim().toLowerCase() : null;
+        this.ensureSqlSchema();
+        if (this.state.storage.sql) {
+          const rows = projectId
+            ? this.state.storage.sql
+                .exec<{ run_id: string; project_id: string; payload_json: string; sha256: string; executed_at: string }>(
+                  'SELECT run_id, project_id, payload_json, sha256, executed_at FROM research_results WHERE project_id = ? ORDER BY executed_at DESC LIMIT ?',
+                  projectId,
+                  limit
+                )
+                .toArray()
+            : this.state.storage.sql
+                .exec<{ run_id: string; project_id: string; payload_json: string; sha256: string; executed_at: string }>(
+                  'SELECT run_id, project_id, payload_json, sha256, executed_at FROM research_results ORDER BY executed_at DESC LIMIT ?',
+                  limit
+                )
+                .toArray();
+          return Response.json({
+            ok: true,
+            results: rows.map((r) => {
+              let parsed: unknown = null;
+              try { parsed = JSON.parse(r.payload_json); } catch { parsed = null; }
+              return { runId: r.run_id, projectId: r.project_id, sha256: r.sha256, executedAt: r.executed_at, result: parsed };
+            }),
+          });
+        }
+        const list = (await this.state.storage.get<Array<{ runId: string; projectId: string; payloadJson: string; sha256: string; executedAt: string }>>(RESEARCH_KEY)) ?? [];
+        const filtered = (projectId ? list.filter((item) => item.projectId === projectId) : list).slice(0, limit);
+        return Response.json({
+          ok: true,
+          results: filtered.map((r) => {
+            let parsed: unknown = null;
+            try { parsed = JSON.parse(r.payloadJson); } catch { parsed = null; }
+            return { runId: r.runId, projectId: r.projectId, sha256: r.sha256, executedAt: r.executedAt, result: parsed };
+          }),
+        });
+      }
+
       if (path.startsWith('/do/relay/')) {
         const sub = path.slice('/do/relay/'.length);
         const now = Date.now();
@@ -487,6 +620,29 @@ export class System2810CoordinatorDO {
             worker: this.env.CLOUDFLARE_WORKER_NAME || 'system-2810',
             ...await this.routingSnapshot(s, now),
           });
+        }
+        if (sub === 'history' && request.method === 'POST') {
+          const hBody = await request.json().catch(() => ({})) as { limit?: number };
+          const limit = Math.max(1, Math.min(50, Number(hBody?.limit || 20) || 20));
+          await this.saveRelay(s);
+          const entries = [...s.jobs]
+            .sort((a, b) => b.created - a.created)
+            .slice(0, limit)
+            .map((j) => ({
+              requestId: j.id,
+              state: j.state,
+              kind: j.kind ?? 'text',
+              hostId: claimHost(j) ?? null,
+              createdAt: new Date(j.created).toISOString(),
+              claimedAt: j.claimed ? new Date(j.claimed).toISOString() : null,
+              finishedAt: j.finished ? new Date(j.finished).toISOString() : null,
+              failureCode: j.failureCode ?? null,
+              hasResult: j.state === 'done' && j.result !== undefined,
+              model: j.resultMeta?.model ?? null,
+              provider: j.resultMeta?.provider ?? null,
+              resultLength: j.resultMeta?.length ?? null,
+            }));
+          return Response.json({ ok: true, count: entries.length, totalRetained: s.jobs.length, entries });
         }
         if (request.method !== 'POST') return reply(405, 'METHOD_NOT_ALLOWED');
         const b = await request.json().catch(() => null);
@@ -559,7 +715,7 @@ export class System2810CoordinatorDO {
           if (j.state === 'done' || j.state === 'failed') {
             return Response.json({ ok: j.state === 'done', requestId: j.id, state: j.state, ...(j.state === 'done' ? { result: j.result } : { code: j.failureCode ?? 'MODEL_UNAVAILABLE' }) });
           }
-          if (b.success && (!isRecord(b.result) || !bounded(b.result.reply,12000) || !bounded(b.result.model,200) || !bounded(b.result.provider,100) || b.result.image !== undefined)) {
+          if (b.success && (!isRecord(b.result) || !bounded(b.result.reply,48000) || !bounded(b.result.model,200) || !bounded(b.result.provider,100) || b.result.image !== undefined)) {
             return reply(400, 'INVALID_RESULT');
           }
           j.state = b.success ? 'done' : 'failed';
@@ -567,6 +723,7 @@ export class System2810CoordinatorDO {
           if (b.success && isRecord(b.result)) {
             j.result = { reply: b.result.reply, model: b.result.model, provider: b.result.provider,
               source: 'system-2810 authenticated external backend', hostId: 'external-direct' };
+            j.resultMeta = { model: String(b.result.model), provider: String(b.result.provider), length: String(b.result.reply).length };
           } else {
             j.failureCode = typeof b.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(b.code) ? b.code : 'DIRECT_MODEL_UNAVAILABLE_NO_RETRY';
           }
@@ -665,7 +822,7 @@ export class System2810CoordinatorDO {
             return reply(409, 'LEGACY_CLAIM_REQUIRED');
           }
           if (j.state === 'done' || j.state === 'failed') return Response.json({ ok: true, state: j.state });
-          if (b.success && (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100))) {
+          if (b.success && (!isRecord(b.result) || !bounded(b.result.reply, 48000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100))) {
             return reply(400, 'INVALID_RESULT');
           }
           let image: RelayImage | null = null;
@@ -690,6 +847,7 @@ export class System2810CoordinatorDO {
               source: j.kind === 'image_test' ? 'system-2810 Bastilla outbound-preview local diagnostic (no inference)' : 'system-2810 outbound-preview relay',
               ...(image ? { imageSha256: image.sha256 } : {}),
             };
+            j.resultMeta = { model: String(b.result.model), provider: String(b.result.provider), length: String(b.result.reply).length };
           }
           if (image) await this.state.storage.put(relayImageKey(j.id), image);
           try {
