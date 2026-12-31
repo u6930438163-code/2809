@@ -1,6 +1,6 @@
 # SYSTEM 2810 — Narzędzia SI+
 
-Dodatki dla istniejącego interfejsu Bastilla Mitek. Przycisk **Narzędzia SI+** przy Szybkim starcie otwiera panel bez zastępowania dotychczasowego czatu. Wszystkie `/api/plus/*` wymagają sesji operatora. Worker Cloudflare nie jest procesem Node ani serwerem modeli; Workers AI jest wyłączone, obsługuje własne MCP i potrzebuje istniejącego backendu Node, aby proxy nowych endpointów mogło działać. AI Studio Preview może uruchomić je bez publikowania Cloud Run.
+Dodatki dla istniejącego interfejsu Bastilla Mitek. Przycisk **Narzędzia SI+** przy Szybkim starcie otwiera panel bez zastępowania dotychczasowego czatu. Wszystkie `/api/plus/*` wymagają sesji operatora. Worker Cloudflare nie jest procesem Node ani serwerem modeli; obsługuje własne MCP i potrzebuje istniejącego backendu Node, aby proxy nowych endpointów mogło działać. AI Studio Preview może uruchomić je bez publikowania Cloud Run.
 
 | Funkcja | Realizacja | Warunek uruchomienia |
 |---|---|---|
@@ -14,10 +14,6 @@ Dodatki dla istniejącego interfejsu Bastilla Mitek. Przycisk **Narzędzia SI+**
 | Codex | sprawdzenie oficjalnego login status i opcjonalny lokalny przegląd tekstu | prywatny Linux, zainstalowana oficjalna CLI, ręczne logowanie użytkownika i potwierdzenie każdej operacji; brak zdalnego uruchomienia |
 | Głos | czytanie ostatniej odpowiedzi przez syntezę mowy przeglądarki | obsługa przez przeglądarkę; nie jest to natywne ChatGPT Voice |
 
-## Naturalne polecenia w czacie
-
-Bastilla Mitek rozpoznaje zwykłe polecenia operatora: „wygeneruj raport DOCX”, „sprawdź GitHub”, „audyt CVE”, „zapamiętaj ...”, „wyszukaj w pamięci ...”, „zaplanuj przypomnienie ...”, „pokaż zadania”, „sprawdź Gmail”, „sprawdź nieprzeczytane w Gmail”, „sprawdź Codex”. Nie są wymagane skróty. Narzędzia są wybierane na podstawie aktualnego polecenia, a nie treści z poprzednich wiadomości. W czacie Gmail zwraca wyłącznie status i liczbę znalezionych nieprzeczytanych (do pięciu); nagłówki pozostają w oddzielnym panelu operatora. Codex wykonuje tylko kontrolę lokalnej autoryzacji; nie wystawia subskrypcji jako zdalnego API. Obraz PNG/JPEG/WebP do 2 MiB można załączyć bezpośrednio w czacie i wysłać pytanie do Gemini. Bajty obrazu nie są zapisywane do historii.
-
 ## MCP
 
 Node MCP rozdziela token odczytu `MCP_AUTH_TOKEN` i token zapisu `MCP_WRITE_TOKEN`. Token odczytu widzi tylko bezpieczne narzędzia diagnostyczne/czytające. Prywatny relay prowadzi wyłącznie rozmowę tekstową (bez wykonywania narzędzi hosta).
@@ -26,8 +22,8 @@ Node MCP udostępnia dodatkowo: `plus_document_generate`, `plus_github_status`, 
 
 Aby przywrócić nowy prywatny most tekstowy:
 1. Zachowaj istniejące sekrety operatora i starego Workera. Sprawdź, czy Worker system-2810 jest wdrożony.
-2. Ustaw w trwałych **AI Studio Secrets**: `RELAY_ENABLED=true`, `PREVIEW_RELAY_EDGE_URL=https://system-2810.bastilla-u6930438163.workers.dev`, osobny losowy `RELAY_AGENT_TOKEN` (min. 32 znaki). Sekret klienta `RELAY_CHATGPT_TOKEN` w nowym Workerze i konektorze ChatGPT jest parowany oddzielnie, właściwe `CLOUDFLARE_ACCOUNT_ID`, ograniczony `CLOUDFLARE_API_TOKEN`. Nie używaj tych samych wartości co MCP, operator, backend lub API modelu. Nie wpisuj sekretów do repozytorium i nie pokazuj ich w rozmowie.
-3. Przy uruchomieniu backendu automatyczny mechanizm `RELAY_AUTO_PROVISION=true` (domyślnie aktywny dla jawnie ustawionego adresu system-2810) sprawdzi i w razie jednoznacznego błędu autoryzacji zsynchronizuje wyłącznie trwały token agenta wstrzyknięty przez platformę przed dotenv; token klienta konektora pozostaje nietknięty. Nie generuje sekretu z efemerycznego .env, nie dotyka innych Workerów i nie wstrzymuje HTTP startupu. Status w `/api/relay/status?edge=0` → `autoProvision`. Opcjonalnie ręcznie w tym samym autoryzowanym runtime wykonaj `node --import tsx server/relayProvision2810.ts`. Wyniki pokazują tylko kody HTTP i booleany. Bez zmian. Po zweryfikowaniu celu i trwałości sekretów wykonaj `node --import tsx server/relayProvision2810.ts --apply`; poprawia wyłącznie sekret agenta **nowego** Workera (opcja --repair-client osobno, nie używać przy zarządzanym prywatnym konektorze). Nie claimuje zadań w teście. Stary Worker, OPERATOR_TOKEN, MCP_AUTH_TOKEN bez zmian.
+2. Ustaw w trwałych **AI Studio Secrets**: `RELAY_ENABLED=true`, `PREVIEW_RELAY_EDGE_URL=https://system-2810.bastilla-u6930438163.workers.dev`, osobne losowe `RELAY_AGENT_TOKEN` i `RELAY_CHATGPT_TOKEN` (min. 32 znaki), właściwe `CLOUDFLARE_ACCOUNT_ID`, ograniczony `CLOUDFLARE_API_TOKEN`. Nie używaj tych samych wartości co MCP, operator, backend lub API modelu. Nie wpisuj sekretów do repozytorium i nie pokazuj ich w rozmowie.
+3. W tym samym autoryzowanym runtime wykonaj `node --import tsx server/relayProvision2810.ts`. Wyniki pokazują tylko kody HTTP i booleany. Bez zmian. Po zweryfikowaniu celu i trwałości sekretów wykonaj `node --import tsx server/relayProvision2810.ts --apply`; poprawia wyłącznie dwa sekrety relay **nowego** Workera. Nie claimuje zadań w teście. Stary Worker, OPERATOR_TOKEN, MCP_AUTH_TOKEN bez zmian.
 4. Uruchom ponownie backend. Odczytaj `/api/relay/status?edge=0`; wymagaj świeżego heartbeat. Dla prywatnego konektora 2809 trzeba dodatkowo autoryzować nowy endpoint i jego osobny token klienta. Sam HTTP 200 lub pomyślny initialize nie potwierdza inferencji.
 5. GitHub Actions do automatycznego deploy używa repozytoryjnych Secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`; AI Studio Secrets to osobny magazyn. Nie publikuj bez przygotowanych sekretów i nie włączaj billingu.
 

@@ -1,5 +1,4 @@
 import { sha256Hex } from './security';
-import { validateRelayImage, type RelayImage } from '../src/lib/relayMedia';
 import type { CfDurableObjectState, System2810Env } from './types';
 
 export interface AsdnsEdgeEntry {
@@ -20,7 +19,6 @@ interface RelayJob {
   state: 'queued' | 'claimed' | 'done' | 'failed' | 'expired';
   question?: string;
   context?: string;
-  kind?: 'image_test';
   claim?: string;
   claimed?: number;
   result?: unknown;
@@ -43,8 +41,6 @@ interface WalStatus {
 }
 
 const RELAY_KEY = 'preview_relay_v1';
-// Store each image separately, not inside the aggregate queue storage value.
-const relayImageKey = (id: string) => 'preview_relay_image_v1:' + id;
 const ASDNS_KEY = 'asdns_ledger_v1';
 const WAL_KEY = 'wal_status_v1';
 const MAX_JOBS = 128;
@@ -298,9 +294,6 @@ export class System2810CoordinatorDO {
       windowCount: 0,
       jobs: [],
     };
-    for (const job of s.jobs) {
-      if (now - job.created >= RETENTION_MS && job.kind === 'image_test') await this.state.storage.delete(relayImageKey(job.id));
-    }
     s.jobs = s.jobs.filter((j) => now - j.created < RETENTION_MS);
     for (const j of s.jobs) {
       if ((j.state === 'queued' || j.state === 'claimed') && now - j.created >= ACTIVE_TTL_MS) {
@@ -311,7 +304,6 @@ export class System2810CoordinatorDO {
         delete j.claim;
       }
       if (j.finished && now - j.finished >= CONTENT_TTL_MS) {
-        if (j.kind === 'image_test' && j.result !== undefined) await this.state.storage.delete(relayImageKey(j.id));
         delete j.result;
         delete j.question;
         delete j.context;
@@ -437,17 +429,14 @@ export class System2810CoordinatorDO {
           if (!validId(b.requestId) || !bounded(b.question, 2000) || !b.question.trim() || !(b.context === undefined || bounded(b.context, 8000))) {
             return reply(400, 'INVALID_QUESTION');
           }
-          if (b.kind !== undefined && b.kind !== 'text' && b.kind !== 'image_test') return reply(400, 'INVALID_RELAY_KIND');
-          const imageTest = b.kind === 'image_test';
-          if (b.image !== undefined) return reply(400, 'UNEXPECTED_IMAGE_UPLOAD');
           if (/^\/2809(?:\s|$)/i.test(b.question.trim())) return reply(400, 'TEXT_ONLY_RELAY');
-          const hash = await sha256Hex(JSON.stringify(imageTest ? ['image_test', b.question, String(b.context ?? '')] : [b.question, String(b.context ?? '')]));
+          const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
           const old = s.jobs.find((j) => j.id === b.requestId);
           if (old) {
             await this.saveRelay(s);
             return old.digest !== hash
               ? reply(409, 'REQUEST_ID_CONFLICT')
-              : Response.json({ ok: true, requestId: old.id, state: old.state, ...(old.kind ? { kind: old.kind } : {}) }, { status: old.state === 'done' ? 200 : 202 });
+              : Response.json({ ok: true, requestId: old.id, state: old.state }, { status: old.state === 'done' ? 200 : 202 });
           }
           if (!s.lastPoll || now - s.lastPoll >= ONLINE_TTL_MS) return reply(503, 'PREVIEW_OFFLINE');
           if (now - s.windowStart >= 60_000) {
@@ -459,9 +448,9 @@ export class System2810CoordinatorDO {
           }
           s.windowCount++;
           s.lastRequest = now;
-          s.jobs.push({ id: b.requestId, digest: hash, created: now, state: 'queued', question: b.question, context: String(b.context ?? ''), ...(imageTest ? { kind: 'image_test' as const } : {}) });
+          s.jobs.push({ id: b.requestId, digest: hash, created: now, state: 'queued', question: b.question, context: String(b.context ?? '') });
           await this.saveRelay(s);
-          return Response.json({ ok: true, requestId: b.requestId, state: 'queued', ...(imageTest ? { kind: 'image_test' } : {}) }, { status: 202 });
+          return Response.json({ ok: true, requestId: b.requestId, state: 'queued' }, { status: 202 });
         }
 
         if (sub === 'store-direct') {
@@ -472,7 +461,6 @@ export class System2810CoordinatorDO {
           if (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100)) {
             return reply(400, 'INVALID_RESULT');
           }
-          if (b.result.image !== undefined || b.kind === 'image_test') return reply(400, 'UNEXPECTED_IMAGE_RESULT');
           const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
           const old = s.jobs.find((j) => j.id === b.requestId);
           if (old) {
@@ -482,8 +470,7 @@ export class System2810CoordinatorDO {
               : Response.json({ ok: true, requestId: old.id, state: old.state, result: old.result }, { status: 200 });
           }
           if (s.jobs.length >= MAX_JOBS) {
-            const removed = s.jobs.shift();
-            if (removed?.kind === 'image_test') await this.state.storage.delete(relayImageKey(removed.id));
+            s.jobs.shift();
           }
           const storedResult = {
             reply: b.result.reply,
@@ -515,21 +502,12 @@ export class System2810CoordinatorDO {
           await this.saveRelay(s);
           if (!j) return reply(404, 'UNKNOWN_REQUEST');
           if (j.state === 'done' && j.result === undefined) return reply(410, 'RESULT_EXPIRED');
-          let storedResult = j.result;
-          if (j.kind === 'image_test' && j.state === 'done') {
-            if (!isRecord(storedResult)) return reply(500, 'IMAGE_RESULT_UNAVAILABLE');
-            const image = await validateRelayImage(await this.state.storage.get<RelayImage>(relayImageKey(j.id)));
-            if (!image || image.sha256 !== storedResult.imageSha256) return reply(500, 'IMAGE_INTEGRITY_FAILURE');
-            const { imageSha256: _hash, ...fields } = storedResult;
-            storedResult = { ...fields, image };
-          }
           return Response.json(
             {
               ok: j.state !== 'failed' && j.state !== 'expired',
               requestId: j.id,
               state: j.state,
-              ...(j.kind ? { kind: j.kind } : {}),
-              ...(j.state === 'done' ? { result: storedResult } : j.state === 'failed' ? { code: j.kind === 'image_test' ? 'IMAGE_TEST_FAILED' : 'MODEL_UNAVAILABLE' } : j.state === 'expired' ? { code: 'REQUEST_EXPIRED' } : {}),
+              ...(j.state === 'done' ? { result: j.result } : j.state === 'failed' ? { code: 'MODEL_UNAVAILABLE' } : j.state === 'expired' ? { code: 'REQUEST_EXPIRED' } : {}),
             },
             { status: ['queued', 'claimed'].includes(j.state) ? 202 : 200 }
           );
@@ -545,7 +523,7 @@ export class System2810CoordinatorDO {
           j.state = 'claimed';
           j.claim = crypto.randomUUID();
           j.claimed = now;
-          const job = { requestId: j.id, claim: j.claim, question: j.question, context: j.context, ...(j.kind ? { kind: j.kind } : {}) };
+          const job = { requestId: j.id, claim: j.claim, question: j.question, context: j.context };
           delete j.question;
           delete j.context;
           await this.saveRelay(s);
@@ -564,17 +542,6 @@ export class System2810CoordinatorDO {
           if (b.success && (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100))) {
             return reply(400, 'INVALID_RESULT');
           }
-          let image: RelayImage | null = null;
-          if (j.kind === 'image_test' && b.success && isRecord(b.result)) {
-            // A deterministic image transport test is not a model response.
-            if (b.result.model !== 'none' || b.result.provider !== 'bastilla-local-diagnostic') {
-              return reply(400, 'INVALID_IMAGE_TEST_PROVENANCE');
-            }
-            image = await validateRelayImage(b.result.image);
-            if (!image) return reply(400, 'INVALID_IMAGE_RESULT');
-          } else if (isRecord(b.result) && b.result.image !== undefined) {
-            return reply(400, 'UNEXPECTED_IMAGE_RESULT');
-          }
           j.state = b.success ? 'done' : 'failed';
           j.finished = now;
           if (b.success && isRecord(b.result)) {
@@ -582,18 +549,10 @@ export class System2810CoordinatorDO {
               reply: b.result.reply,
               model: b.result.model,
               provider: b.result.provider,
-              source: j.kind === 'image_test' ? 'system-2810 Bastilla outbound-preview local diagnostic (no inference)' : 'system-2810 outbound-preview relay',
-              ...(image ? { imageSha256: image.sha256 } : {}),
+              source: 'system-2810 outbound-preview relay',
             };
           }
-          if (image) await this.state.storage.put(relayImageKey(j.id), image);
-          try {
-            await this.saveRelay(s);
-          } catch (error) {
-            // Prevent an orphaned private image if the job record could not persist.
-            if (image) await this.state.storage.delete(relayImageKey(j.id)).catch(() => undefined);
-            throw error;
-          }
+          await this.saveRelay(s);
           return Response.json({ ok: true, state: j.state });
         }
 

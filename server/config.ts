@@ -292,8 +292,6 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.backendAuthToken,
     cfg.mcpWriteToken,
     cfg.relayChatgptToken,
-    process.env.GMAIL_CLIENT_SECRET?.trim() || '',
-    process.env.GMAIL_REFRESH_TOKEN?.trim() || '',
   ].filter((s) => s && s.length >= 6);
 
   for (const secret of secrets) {

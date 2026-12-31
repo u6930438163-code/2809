@@ -27,7 +27,11 @@
     "GITHUB_REPOSITORY": "u6930438163-code/2809",
     "GITHUB_BRANCH": "main",
     "LEGACY_WORKER_URL": "https://ship-2809-edge.bastilla-u6930438163.workers.dev",
-    "VLLM_MODEL": "openai/gpt-oss-20b"
+    "VLLM_MODEL": "openai/gpt-oss-20b",
+    "WORKERS_AI_MODEL": "@cf/openai/gpt-oss-20b"
+  },
+  "ai": {
+    "binding": "AI"
   },
   "kv_namespaces": [
     {

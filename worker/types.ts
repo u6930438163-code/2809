@@ -73,17 +73,23 @@ export interface CfD1Database {
   prepare(query: string): CfD1PreparedStatement;
 }
 
+export interface CfWorkersAi {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface System2810Env {
   ASSETS?: CfFetcher;
   SYSTEM_2810_DO?: CfDurableObjectNamespace;
   SYSTEM_2810_KV?: CfKvNamespace;
   SYSTEM_2810_DB?: CfD1Database;
+  AI?: CfWorkersAi;
 
   CLOUDFLARE_WORKER_NAME?: string;
   GITHUB_REPOSITORY?: string;
   GITHUB_BRANCH?: string;
   LEGACY_WORKER_URL?: string;
   CLOUDFLARE_ALLOWED_ORIGINS?: string;
+  WORKERS_AI_MODEL?: string;
 
   // Worker Secrets (never committed to repo)
   OPERATOR_TOKEN?: string;

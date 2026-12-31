@@ -399,7 +399,7 @@ export default function App() {
     } finally { continuing.current=null;setExpanding(false); }
   };
 
-  const handleSendMessage = async (text: string, image?:File) => {
+  const handleSendMessage = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || sendingChatRef.current || continuing.current) return;
     setContinuationNote('');
@@ -408,7 +408,7 @@ export default function App() {
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
-      content: image?'[Obraz Vision] '+trimmed:trimmed,
+      content: trimmed,
       timestamp: new Date().toISOString(),
     };
     const cleanHistory = messages
@@ -425,14 +425,6 @@ export default function App() {
     setSendingChat(true);
 
     try {
-      let vision: {mimeType:string;imageBase64:string}|undefined;
-      if(image){
-        if(image.size>2*1024*1024||!['image/png','image/jpeg','image/webp'].includes(image.type))throw Error('Nieprawidłowy obraz Vision.');
-        const bytes=new Uint8Array(await image.arrayBuffer());
-        let binary='';
-        for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-        vision={mimeType:image.type,imageBase64:btoa(binary)};
-      }
       const resp = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -440,7 +432,6 @@ export default function App() {
           message: trimmed,
           history: cleanHistory,
           clientMessageId: userMsg.id,
-          ...(vision?{vision}:{}),
         }),
       });
       const data = await resp.json();
@@ -762,7 +753,7 @@ export default function App() {
             note={continuationNote}
             onContinue={msg=>void extendReply(msg)}
             onStop={()=>continuing.current?.abort()}
-            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
+            onSendMessage={(txt) => void handleSendMessage(txt)}
             onVerificationUpdated={(v) => setVerification(v)}
             onClearHistory={() => void handleClearChat()}
           />

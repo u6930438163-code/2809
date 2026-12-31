@@ -393,22 +393,3 @@ test('text-only relay never offers tools, including technical chat instructions'
     assert.equal(r.executionDetails.length,0);
   }finally{if(prior===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=prior;}
 });
-
-test('operator natural request offers only the selected SI+ tool and handles its real failure',async()=>{
-  const prior=process.env.GMAIL_ENABLED;
-  process.env.GMAIL_ENABLED='false';
-  let calls=0;
-  try{
-    const stub={interactions:{create:async(req:{tools?:Array<{name:string}>;input:unknown})=>{
-      assert.deepEqual(req.tools?.map(x=>x.name),['plus_gmail_connection']);
-      if(calls++===0)return {model:'gemini-3.5-flash-lite',status:'completed',steps:[{type:'function_call',id:'gmail',name:'plus_gmail_connection',arguments:{}}]};
-      assert.ok(JSON.stringify(req.input).includes('GMAIL_NOT_CONFIGURED'));
-      return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Gmail wymaga konfiguracji.'};
-    }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
-    const reply=await runAgentChatTurn({message:'Sprawdź połączenie Gmail',history:[],operatorChat:true,geminiClient:stub});
-    assert.equal(reply.content,'Gmail wymaga konfiguracji.');
-    assert.equal(reply.executionDetails[0].tool,'plus_gmail_connection');
-    assert.equal(reply.executionDetails[0].exitCode,1);
-    assert.equal(calls,2);
-  }finally{if(prior===undefined)delete process.env.GMAIL_ENABLED;else process.env.GMAIL_ENABLED=prior;}
-});

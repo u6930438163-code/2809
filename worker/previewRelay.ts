@@ -7,7 +7,6 @@ import {
   readBoundedRequestText,
 } from './security';
 import type { System2810Env } from './types';
-import { makeRelayTestImage } from '../src/lib/relayMedia';
 
 function jsonWithCors(
   request: Request,
@@ -19,7 +18,6 @@ function jsonWithCors(
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
       ...buildWorkerCorsHeaders(request, env),
     },
   });
@@ -110,10 +108,17 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     return jsonWithCors(request, env, 403, { ok: false, code: 'ORIGIN_DENIED' });
   }
 
+  const stub = getRelayStub(env);
+  if (!stub) {
+    return jsonWithCors(request, env, 503, {
+      ok: false,
+      code: 'DURABLE_OBJECT_UNCONFIGURED',
+      error: 'SYSTEM_2810_DO Durable Object binding is missing.',
+    });
+  }
+
   const url = new URL(request.url);
   const subPath = url.pathname.slice('/api/relay/'.length);
-  // The DO's store-direct route is internal only; public clients cannot fabricate results.
-  if (!['status','ask','result','agent/poll','agent/complete','media-test'].includes(subPath)) return jsonWithCors(request,env,404,{ok:false,code:'UNKNOWN_RELAY_PATH'});
   const token = extractBearerToken(request);
   const isAgentRoute = subPath === 'agent/poll' || subPath === 'agent/complete';
 
@@ -125,25 +130,6 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     return jsonWithCors(request, env, auth.status, {
       ok: false,
       code: auth.code,
-    });
-  }
-
-  if (subPath === 'media-test') {
-    if (request.method !== 'GET') return jsonWithCors(request, env, 405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
-    // This verifies the Worker media transport, not availability of Bastilla or a model.
-    const image = await makeRelayTestImage();
-    return jsonWithCors(request, env, 200, {
-      ok: true, source: 'system-2810 worker transport only', agent: 'system-2810-worker',
-      inferenceUsed: false, image,
-    });
-  }
-
-  const stub = getRelayStub(env);
-  if (!stub) {
-    return jsonWithCors(request, env, 503, {
-      ok: false,
-      code: 'DURABLE_OBJECT_UNCONFIGURED',
-      error: 'SYSTEM_2810_DO Durable Object binding is missing.',
     });
   }
 
@@ -171,7 +157,6 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     status: doResp.status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
       ...buildWorkerCorsHeaders(request, env),
     },
   });
