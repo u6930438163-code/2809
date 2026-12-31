@@ -1,6 +1,11 @@
 import type { System2810Env } from './types';
 import { rawRelayAgentSecrets } from '../src/lib/relayHosts';
 
+export const DEFAULT_FIREBASE_HOSTING_ORIGINS = [
+  'https://gen-lang-client-0695096289.web.app',
+  'https://gen-lang-client-0695096289.firebaseapp.com',
+] as const;
+
 export function buildWorkerSecurityHeaders(isApi = true): Record<string, string> {
   const headers: Record<string, string> = {
     'X-Content-Type-Options': 'nosniff',
@@ -17,16 +22,35 @@ export function buildWorkerSecurityHeaders(isApi = true): Record<string, string>
   return headers;
 }
 
-export function isWorkerRequestOriginAllowed(request: Request, env: System2810Env): boolean {
-  const origin = request.headers.get('origin');
-  if (!origin) return true;
+export function getAllowedWorkerOrigins(request: Request, env: System2810Env): Set<string> {
   const reqOrigin = new URL(request.url).origin;
-  if (origin === reqOrigin) return true;
-  const extra = (env.CLOUDFLARE_ALLOWED_ORIGINS || '')
+  const allowed = new Set<string>([reqOrigin, ...DEFAULT_FIREBASE_HOSTING_ORIGINS]);
+  const rawExtras = [
+    env.CLOUDFLARE_ALLOWED_ORIGINS || '',
+    env.FIREBASE_HOSTING_ORIGIN || '',
+  ]
+    .join(',')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  return extra.includes(origin);
+  for (const item of rawExtras) {
+    try {
+      const parsed = new URL(item);
+      const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(parsed.hostname);
+      if (parsed.protocol === 'https:' || (isLocal && parsed.protocol === 'http:')) {
+        allowed.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
+  }
+  return allowed;
+}
+
+export function isWorkerRequestOriginAllowed(request: Request, env: System2810Env): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin) return true;
+  return getAllowedWorkerOrigins(request, env).has(origin);
 }
 
 export function buildWorkerCorsHeaders(request: Request, env: System2810Env): Record<string, string> {
@@ -34,17 +58,13 @@ export function buildWorkerCorsHeaders(request: Request, env: System2810Env): Re
   const base = buildWorkerSecurityHeaders(true);
   if (!origin) return base;
   const reqOrigin = new URL(request.url).origin;
-  const allowed = new Set<string>([
-    reqOrigin,
-    ...(env.CLOUDFLARE_ALLOWED_ORIGINS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  ]);
+  const allowed = getAllowedWorkerOrigins(request, env);
   if (!allowed.has(origin)) return base;
   return {
     ...base,
+    ...(origin !== reqOrigin ? { 'Cross-Origin-Resource-Policy': 'cross-origin' } : {}),
     'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Cache-Control, X-Requested-With',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version, Retry-After',
