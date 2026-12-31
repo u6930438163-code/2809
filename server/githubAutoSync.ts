@@ -1798,8 +1798,9 @@ export class BastillaGitHubAutoSync {
     };
 
     try {
+      const safeRelPath = relPath.split('/').map(encodeURIComponent).join('/');
       const existingResp = await fetch(
-        `https://api.github.com/repos/${repository}/contents/${relPath}?ref=${encodeURIComponent(targetBranch)}`,
+        `https://api.github.com/repos/${repository}/contents/${safeRelPath}?ref=${encodeURIComponent(targetBranch)}`,
         { headers, signal: AbortSignal.timeout(10_000) }
       );
       let existingSha: string | undefined;
@@ -1818,7 +1819,7 @@ export class BastillaGitHubAutoSync {
         }
       }
 
-      const putResp = await fetch(`https://api.github.com/repos/${repository}/contents/${relPath}`, {
+      const putResp = await fetch(`https://api.github.com/repos/${repository}/contents/${safeRelPath}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({
