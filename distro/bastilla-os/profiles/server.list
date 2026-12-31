@@ -1,8 +1,0 @@
-# Server utilities; remote access requires operator provisioning.
-openssh-server
-fail2ban
-logrotate
-# Local socket only, disabled until administrator enables it.
-cockpit-ws
-cockpit-system
-cockpit-storaged

@@ -1,860 +1,736 @@
-import { LogOut, Menu, Orbit, Palette, RefreshCw, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SubagentStatusSnapshot } from '../server/subagentBridge';
-import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
-import type { GitHubAuditStatus } from '../server/migration';
-import type { ProvisioningArtifact } from '../server/provisioning';
-import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
-import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
-import { AgentChatPanel } from './components/AgentChatPanel';
-import { CommandCenterShell, type CommandSection } from './components/CommandCenterShell';
-import { Alex1AuditPanel } from './components/Alex1AuditPanel';
-import { Ars360Panel } from './components/Ars360Panel';
-import { McpProvisioningPanel } from './components/McpProvisioningPanel';
-import { type AuthMode, OperatorAuthGate } from './components/OperatorAuthGate';
-import { OverviewPanel } from './components/OverviewPanel';
-import { StatusBadge } from './components/StatusBadge';
-import { TerminalWorkspace } from './components/TerminalWorkspace';
-import { evaluateAcceptanceMatrix } from './lib/ars360';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
-  apiFetch,
-  getOperatorSessionToken,
-  onOperatorUnauthorized,
-  setOperatorSessionToken,
-} from './lib/authClient';
-import type {
-  AcceptanceReportItem,
-  AcceptanceSuiteResult,
-  Ars360Report,
-  Audit2809Report,
-  ChatMessage,
-  InfrastructureProfile,
-  Priorytet0Verification,
-} from './lib/types';
+  DataStore,
+  INITIAL_DATA_STORE,
+  SYS_VERSION,
+  normalizeDataStore,
+} from './kernel/svlKernel';
+import { Header } from './components/Header';
+import { Navigation, TabId, initialTabFromLocation } from './components/Navigation';
+import { TerminalView } from './components/TerminalView';
+import { AgentCommsView } from './components/AgentCommsView';
+import { AiCapabilitiesView } from './components/AiCapabilitiesView';
+import { ChatApprovalsView } from './components/ChatApprovalsView';
+import { MonolithView } from './components/MonolithView';
+import { DataStoreView } from './components/DataStoreView';
+import { ChronolithView } from './components/ChronolithView';
+import { DiagnosticsView } from './components/DiagnosticsView';
+import { ReportModal } from './components/ReportModal';
+import { TaskProcessMatrix } from './components/TaskProcessMatrix';
+import { MemorySchemaGraph } from './components/MemorySchemaGraph';
+import { TemporalMatrix } from './components/TemporalMatrix';
+import { AstyriaMissionView } from './components/AstyriaMissionView';
+import { TriadVisualization } from './components/TriadVisualization';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { SystemHealthDock } from './components/SystemHealthDock';
+import { FileExplorer } from './components/FileExplorer';
+import { AppsStudioView } from './components/AppsStudioView';
+import { WithoutNlpView } from './components/WithoutNlpView';
+import { GitHubExportView } from './components/GitHubExportView';
+import { FleetView } from './components/FleetView';
+import { BastillaDashboard } from './components/BastillaDashboard';
+import {
+  AstyriaMissionAction,
+  AgentProtocolReply,
+  AgentProtocolRequest,
+  isAgentProtocolCommand,
+  isTriadAgent,
+  parseChatProtocolCommand,
+  TRIAD_AGENT_NAMES,
+} from './kernel/agentProtocol';
+import { ChatAttachment, formatChatMessage } from './kernel/chatAttachments';
+import { isChatSystemChange } from './kernel/chatChanges';
+import type { ChatSystemChange } from './kernel/chatChanges';
+import { canApplyPolledState, isKernelSnapshot } from './kernel/globalSync';
 
-type ActiveSection = CommandSection;
-const THEME_STORAGE_KEY = 'bastilla_command_center_theme_v1';
-type UiTheme = 'command' | 'classic';
-
-const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
-
-const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
-  { id: 'chat', label: 'Czat z Bastilla Mitek' },
-  { id: 'ebon_hawk_28', label: 'Statek ebon_hawk_28' },
-  { id: 'terminal', label: 'Terminal PTY' },
-  { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
-  { id: 'mcp', label: 'MCP i Provisioning' },
-  { id: 'verification', label: 'Weryfikacja i Stan' },
-];
+const LOCAL_STORAGE_KEY = 'svl_kernel_datastore_v8_6_0_without_nlp';
+const HYPERSPACE_ENTERED_KEY = 'bastilla_svl_hyperspace_entered_v1';
 
 export default function App() {
-  const [authChecking, setAuthChecking] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [authMode, setAuthMode] = useState<AuthMode>('env_token');
-  const [authMinLength, setAuthMinLength] = useState(12);
-
-  // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
-  const [section, setSection] = useState<ActiveSection>('chat');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [uiTheme,setUiTheme]=useState<UiTheme>(()=>{try{return localStorage.getItem(THEME_STORAGE_KEY)==='classic'?'classic':'command';}catch{return 'command';}});
-  function selectTheme(theme:UiTheme){setUiTheme(theme);try{localStorage.setItem(THEME_STORAGE_KEY,theme);}catch{/* preference is optional */}}
-
-  const [verification, setVerification] = useState<Priorytet0Verification | null>(null);
-  const [subagentStatus, setSubagentStatus] = useState<SubagentStatusSnapshot | null>(null);
-  const [infra, setInfra] = useState<InfrastructureProfile | null>(null);
-  const [audit2809, setAudit2809] = useState<Audit2809Report | null>(null);
-  const [resourcePlan, setResourcePlan] = useState<EbonHawk28ResourcePlan | null>(null);
-  const [vesselBridge, setVesselBridge] = useState<VesselBridgeStatus | null>(null);
-  const [testingBridge, setTestingBridge] = useState(false);
-  const [acceptanceSuite, setAcceptanceSuite] = useState<AcceptanceSuiteResult | null>(null);
-  const [arsReport, setArsReport] = useState<Ars360Report | null>(null);
-  const [artifacts, setArtifacts] = useState<ProvisioningArtifact[]>([]);
-  const [githubAudit, setGithubAudit] = useState<GitHubAuditStatus | null>(null);
-  const [githubAutoSync, setGithubAutoSync] = useState<GitHubAutoSyncStatus | null>(null);
-  const [syncingGithub, setSyncingGithub] = useState(false);
-  const [novncUrl, setNovncUrl] = useState<string | null>(null);
-
-  const [loadingVerification, setLoadingVerification] = useState(false);
-  const [loadingAudit, setLoadingAudit] = useState(false);
-  const [runningAcceptance, setRunningAcceptance] = useState(false);
-  const [runningArs, setRunningArs] = useState(false);
-  const [sendingChat, setSendingChat] = useState(false);
-  const sendingChatRef = useRef(false);
-  const continuing = useRef<AbortController|null>(null);
-  const [expanding,setExpanding]=useState(false);
-  const [continuationNote,setContinuationNote]=useState('');
-  useEffect(()=>()=>continuing.current?.abort(),[]);
-
-  const [terminalTested, setTerminalTested] = useState(false);
-  const markTerminalVerified = useCallback(()=>setTerminalTested(true),[]);
-  const [mcpTested, setMcpTested] = useState(false);
-  const [databaseReady,setDatabaseReady]=useState(false);
-
-  const parseStoredChatMessages = (raw: string | null): ChatMessage[] => {
-    if (!raw) return [];
+  const [rawDataStore, setRawDataStore] = useState<DataStore>(() => {
     try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (item): item is ChatMessage =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          typeof (item as ChatMessage).content === 'string' &&
-          ((item as ChatMessage).role === 'user' || (item as ChatMessage).role === 'assistant')
-      );
-    } catch {
-      return [];
-    }
-  };
-
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    try {
-      return parseStoredChatMessages(localStorage.getItem(CHAT_STORAGE_KEY));
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [messages]);
-
-  const loadAudit2809 = useCallback(async () => {
-    setLoadingAudit(true);
-    try {
-      const resp = await apiFetch('/api/audit/2809');
-      if (resp.ok) {
-        setAudit2809((await resp.json()) as Audit2809Report);
-      }
-    } catch {
-      // Ignore transient fetch failure
-    } finally {
-      setLoadingAudit(false);
-    }
-  }, []);
-
-  const loadInitialState = useCallback(async (refreshVerify = false) => {
-    setLoadingVerification(true);
-
-    if (refreshVerify) {
-      try {
-        let localSnapshot: ChatMessage[] = [];
-        try {
-          localSnapshot = parseStoredChatMessages(localStorage.getItem(CHAT_STORAGE_KEY));
-        } catch {
-          localSnapshot = [];
-        }
-        const resp = await apiFetch('/api/system/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clientMessages: localSnapshot }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.verification) setVerification(data.verification);
-          if (data.vesselBridge) setVesselBridge(data.vesselBridge as VesselBridgeStatus);
-          if (data.subagent) setSubagentStatus(data.subagent);
-          if (data.infra) setInfra(data.infra);
-          if (data.audit2809) setAudit2809(data.audit2809);
-          if (data.githubAudit) setGithubAudit(data.githubAudit);
-          if (data.githubAutoSync) setGithubAutoSync(data.githubAutoSync);
-          if (Array.isArray(data.artifacts)) setArtifacts(data.artifacts);
-          setNovncUrl(data.novncUrl || null);
-          if (Array.isArray(data.chatMessages) && data.chatMessages.length > 0) {
-            setMessages(data.chatMessages);
-          }
-          setLoadingVerification(false);
-          return;
-        }
-      } catch {
-        // Fall through to individual endpoints if sync fails
-      }
-    }
-
-    const infraTask = apiFetch('/api/infra')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d) setInfra(d);
-      })
-      .catch(() => {});
-
-    const provTask = apiFetch('/api/provisioning')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((p) => {
-        if (p) {
-          setArtifacts(p.artifacts || []);
-          setNovncUrl(p.novncUrl || null);
-        }
-      })
-      .catch(() => {});
-
-    const stateTask = apiFetch('/api/state')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((st) => {
-        setDatabaseReady(Boolean(st && Array.isArray(st.chatMessages) && Array.isArray(st.agentMemory) && Array.isArray(st.taskQueue)));
-        if (st && Array.isArray(st.chatMessages) && st.chatMessages.length > 0) {
-          setMessages(st.chatMessages);
-        }
-      })
-      .catch(() => {setDatabaseReady(false);});
-
-    const auditTask = apiFetch('/api/github/sync/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d?.autoSync) setGithubAutoSync(d.autoSync);
-        if (d?.audit) setGithubAudit(d.audit);
-      })
-      .catch(() => {
-        apiFetch('/api/migration/github-audit')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((a) => {
-            if (a) setGithubAudit(a);
-          })
-          .catch(() => {});
-      });
-
-    const audit2809Task = loadAudit2809();
-
-    const subagentTask = apiFetch('/api/subagent/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((s) => {
-        if (s) setSubagentStatus(s);
-      })
-      .catch(() => {});
-
-    const resourceTask = apiFetch('/api/ebon-hawk-28/resources')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((plan) => {
-        if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
-      })
-      .catch(() => {});
-
-    const bridgeTask = apiFetch(`/api/ebon-hawk-28/bridge/status${refreshVerify ? '?refresh=1' : ''}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((br) => {
-        if (br) setVesselBridge(br as VesselBridgeStatus);
-      })
-      .catch(() => {});
-
-    const verTask = apiFetch(`/api/verify${refreshVerify ? '?refresh=1' : ''}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((v) => {
-        if (v) setVerification(v);
-      })
-      .catch(() => {})
-      .finally(() => setLoadingVerification(false));
-
-    await Promise.all([
-      infraTask,
-      provTask,
-      stateTask,
-      auditTask,
-      audit2809Task,
-      subagentTask,
-      resourceTask,
-      bridgeTask,
-      verTask,
-    ]);
-  }, [loadAudit2809]);
-
-  const handleTestVesselBridge = useCallback(async () => {
-    setTestingBridge(true);
-    try {
-      const resp = await apiFetch('/api/ebon-hawk-28/bridge/test', { method: 'POST' });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          bridge?: VesselBridgeStatus;
-          verification?: Priorytet0Verification;
-        };
-        if (data.bridge) setVesselBridge(data.bridge);
-        if (data.verification) setVerification(data.verification);
-      }
-    } catch {
-      // Keep previous bridge snapshot
-    } finally {
-      setTestingBridge(false);
-    }
-  }, []);
-
-  const handleChangeVesselBridgeMode = useCallback(async (mode: VesselBridgeMode) => {
-    setTestingBridge(true);
-    try {
-      const resp = await apiFetch('/api/ebon-hawk-28/bridge/mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          bridge?: VesselBridgeStatus;
-          verification?: Priorytet0Verification;
-        };
-        if (data.bridge) setVesselBridge(data.bridge);
-        if (data.verification) setVerification(data.verification);
-      }
-    } catch {
-      // Keep previous bridge snapshot
-    } finally {
-      setTestingBridge(false);
-    }
-  }, []);
-
-  const checkAuthStatus = useCallback(async () => {
-    setAuthChecking(true);
-    try {
-      const resp = await apiFetch('/api/auth/status');
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          authenticated?: boolean;
-          mode?: AuthMode;
-          minLength?: number;
-        };
-        setAuthMode(data.mode || 'env_token');
-        setAuthMinLength(typeof data.minLength === 'number' ? data.minLength : 12);
-        setAuthenticated(Boolean(data.authenticated));
-      } else {
-        setAuthenticated(false);
-      }
-    } catch {
-      setAuthenticated(false);
-    } finally {
-      setAuthChecking(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void checkAuthStatus();
-    return onOperatorUnauthorized(() => {
-      setAuthenticated(false);
-      void checkAuthStatus();
-    });
-  }, [checkAuthStatus]);
-
-  useEffect(() => {
-    if (authenticated) {
-      void loadInitialState(false);
-    }
-  }, [authenticated, loadInitialState]);
-
-  const handleLogout = async () => {
-    continuing.current?.abort();
-    try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore transient network errors on logout
-    } finally {
-      setOperatorSessionToken(null);
-      setAuthenticated(false);
-      void checkAuthStatus();
-    }
-  };
-
-  const handleRunAcceptance = async () => {
-    setRunningAcceptance(true);
-    try {
-      const resp = await apiFetch('/api/acceptance/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ terminalTested, mcpTested }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as AcceptanceSuiteResult;
-        setAcceptanceSuite(data);
-      }
-    } finally {
-      setRunningAcceptance(false);
-    }
-  };
-
-  const handleRunArs360 = async () => {
-    setRunningArs(true);
-    try {
-      const resp = await apiFetch('/api/ars360/run', { method: 'POST' });
-      if (resp.ok) {
-        setArsReport(await resp.json());
-      }
-    } finally {
-      setRunningArs(false);
-    }
-  };
-
-  const extendReply = async (msg:ChatMessage) => {
-    if (continuing.current) return;
-    const controller=new AbortController();
-    continuing.current=controller;
-    setExpanding(true);
-    setContinuationNote('');
-    let length=msg.content.length;
-    try {
-      while(!controller.signal.aborted) {
-        const response=await apiFetch('/api/chat/continue',{
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({id:msg.id,length}), signal:controller.signal
-        });
-        if (!response.ok) throw Error(response.status===409?'Treść zmieniła się. Odśwież czat.':'Nie udało się dokończyć odpowiedzi. Dotychczasowy tekst jest zapisany.');
-        const part=await response.json();
-        if (!part.delta) { setContinuationNote('Model nie zwrócił nowej treści.'); break; }
-        length+=part.delta.length;
-        setMessages(prev=>prev.map(m=>m.id===msg.id ? {...m,content:m.content+part.delta,latencyMs:(m.latencyMs||0)+part.elapsed}:m));
-        if(!part.needsContinuation) break;
+      localStorage.removeItem('svl_kernel_datastore_v8_5_1_desktop_ready');
+      const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        return normalizeDataStore(parsed);
       }
     } catch (e) {
-      setContinuationNote(controller.signal.aborted?'Zatrzymano kontynuację.':e instanceof Error?e.message:'Błąd kontynuacji');
-    } finally { continuing.current=null;setExpanding(false); }
-  };
+      console.warn('Failed to parse cached DATA_STORE from localStorage:', e);
+    }
+    return INITIAL_DATA_STORE;
+  });
 
-  const handleSendMessage = async (text: string, image?:File) => {
-    const trimmed = text.trim();
-    if (!trimmed || sendingChatRef.current || continuing.current) return;
-    setContinuationNote('');
-    sendingChatRef.current = true;
+  const dataStore = useMemo(() => normalizeDataStore(rawDataStore), [rawDataStore]);
+  const syncGenerationRef = useRef(0);
+  const [kernelSyncStatus, setKernelSyncStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
 
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      content: image?'[Obraz Vision] '+trimmed:trimmed,
-      timestamp: new Date().toISOString(),
-    };
-    const cleanHistory = messages
-      .filter(
-        (m) =>
-          m.content.trim().length > 0 &&
-          m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
-          !m.content.trim().startsWith('Błąd wykonania:')
-      )
-      .slice(-14)
-      .map((m) => ({ role: m.role, content: m.content.slice(-16000) }));
+  const setDataStore: React.Dispatch<React.SetStateAction<DataStore>> = useCallback((updater) => {
+    // Invalidate poll responses started before any user action or server write.
+    syncGenerationRef.current += 1;
+    setRawDataStore((prev) => {
+      const safePrev = normalizeDataStore(prev);
+      const next = typeof updater === 'function' ? (updater as (p: DataStore) => DataStore)(safePrev) : updater;
+      // Avoid unnecessary writes to localStorage and cross-tab re-fetch loops.
+      if (JSON.stringify(safePrev) === JSON.stringify(next)) return prev;
+      return normalizeDataStore(next);
+    });
+  }, []);
 
-    setMessages((prev) => [...prev, userMsg]);
-    setSendingChat(true);
+  const [activeTab, setActiveTab] = useState<TabId>(initialTabFromLocation);
+  const [hasEnteredHyperspace, setHasEnteredHyperspace] = useState(() => {
+    try { return localStorage.getItem(HYPERSPACE_ENTERED_KEY) === 'true'; } catch { return false; }
+  });
+  const [isAgentLoading, setIsAgentLoading] = useState(false);
+  const activeChatRequestRef = useRef<AbortController | null>(null);
+  const [canCancelChat, setCanCancelChat] = useState(false);
+  const cancelChatRequest = () => activeChatRequestRef.current?.abort();
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [chatSystemChange, setChatSystemChange] = useState<ChatSystemChange | null>(null);
+  const [showReportModal, setShowReportModal] = useState(false);
 
-    try {
-      let vision: {mimeType:string;imageBase64:string}|undefined;
-      if(image){
-        if(image.size>2*1024*1024||!['image/png','image/jpeg','image/webp'].includes(image.type))throw Error('Nieprawidłowy obraz Vision.');
-        const bytes=new Uint8Array(await image.arrayBuffer());
-        let binary='';
-        for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
-        vision={mimeType:image.type,imageBase64:btoa(binary)};
-      }
-      const resp = await apiFetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: trimmed,
-          history: cleanHistory,
-          clientMessageId: userMsg.id,
-          ...(vision?{vision}:{}),
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'Błąd komunikacji z backendem SI');
-      }
+  // Expose navigation to window for internal component linking
+  useEffect(() => {
+    (window as any).setActiveTab = setActiveTab;
+  }, []);
 
-      const aiMsg: ChatMessage = {
-        id: data.assistantMessage?.id || `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'assistant',
-        content: data.content,
-        provider: data.provider,
-        modelId: data.modelId,
-        requestedAgent: data.requestedAgent,
-        fallbackUsed: data.fallbackUsed,
-        fallbackReason: data.fallbackReason,
-        latencyMs: data.latencyMs,
-        timestamp: data.assistantMessage?.timestamp || new Date().toISOString(),
-        executionDetails: data.executionDetails || [],
-      };
-      setMessages((prev) => [...prev, aiMsg]);
-      if(data.needsContinuation) await extendReply(aiMsg);
+  // Ref mirrors isAgentLoading so in-flight polls never overwrite a freshly returned chat state
+  const isAgentLoadingRef = useRef(isAgentLoading);
+  useEffect(() => {
+    isAgentLoadingRef.current = isAgentLoading;
+  }, [isAgentLoading]);
 
-      // Refresh background telemetry only if session is still active
-      if (getOperatorSessionToken()) {
-        apiFetch('/api/subagent/status')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((s) => {
-            if (s) setSubagentStatus(s);
-          })
-          .catch(() => {});
-
-        if (Array.isArray(aiMsg.executionDetails) && aiMsg.executionDetails.length > 0) {
-          apiFetch('/api/verify?refresh=1')
-            .then((r) => (r.ok ? r.json() : null))
-            .then((v) => {
-              if (v) setVerification(v);
-            })
-            .catch(() => {});
-          apiFetch('/api/infra')
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d) => {
-              if (d) setInfra(d);
-            })
-            .catch(() => {});
+  // Server state is authoritative. Poll without overlapping requests and refresh
+  // immediately when a tab becomes active or another tab changes its local cache.
+  useEffect(() => {
+    let mounted = true;
+    let inFlight = false;
+    const fetchState = async () => {
+      if (!mounted || inFlight || isAgentLoadingRef.current) return;
+      inFlight = true;
+      const startedGeneration = syncGenerationRef.current;
+      try {
+        const response = await fetch('/api/kernel/state', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Kernel HTTP ' + response.status);
+        const snapshot: unknown = await response.json();
+        if (!isKernelSnapshot(snapshot)) throw new Error('Invalid kernel snapshot');
+        if (!mounted) return;
+        setKernelSyncStatus('online');
+        if (canApplyPolledState(startedGeneration, syncGenerationRef.current, isAgentLoadingRef.current)) {
+          const incoming = normalizeDataStore(snapshot.store);
+          setDataStore((previous) =>
+            JSON.stringify(previous) === JSON.stringify(incoming) ? previous : incoming
+          );
         }
+      } catch {
+        if (mounted) setKernelSyncStatus('offline');
+      } finally {
+        inFlight = false;
       }
-    } catch (err: unknown) {
-      const errMsg: ChatMessage = {
-        id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'assistant',
-        content: `Błąd wykonania: ${err instanceof Error ? err.message : 'Nieznany błąd'}`,
-        provider: 'System Error',
-        modelId: 'none',
-        timestamp: new Date().toISOString(),
-        executionDetails: [],
-      };
-      setMessages((prev) => [...prev, errMsg]);
-    } finally {
-      sendingChatRef.current = false;
-      setSendingChat(false);
-    }
-  };
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void fetchState();
+    };
+    const refreshOnStorage = (event: StorageEvent) => {
+      if (event.key === LOCAL_STORAGE_KEY) void fetchState();
+    };
+    void fetchState();
+    const interval = window.setInterval(() => void fetchState(), 4000);
+    // Server-sent events notify all tabs after confirmed HTTP mutations.
+    // A subsequent GET still checks authoritative kernel data; SSE itself
+    // is not proof that a host-side operation succeeded.
+    const stream = typeof EventSource !== 'undefined'
+      ? new EventSource('/api/sync/events')
+      : null;
+    stream?.addEventListener('change', () => {
+      window.dispatchEvent(new Event('svl:global-sync'));
+      void fetchState();
+    });
 
-  const handleClearChat = async () => {
-    continuing.current?.abort();
-    setMessages([]);
-    await apiFetch('/api/chat', { method: 'DELETE' }).catch(() => {});
-  };
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    window.addEventListener('focus', refreshWhenVisible);
+    window.addEventListener('storage', refreshOnStorage);
+    return () => {
+      mounted = false;
+      window.clearInterval(interval);
+      stream?.close();
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+      window.removeEventListener('focus', refreshWhenVisible);
+      window.removeEventListener('storage', refreshOnStorage);
+    };
+  }, [setDataStore]);
 
-  const handleExportMigrationState = async () => {
-    const localSnapshot: Record<string, unknown> = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k) localSnapshot[k] = localStorage.getItem(k);
+  // Sync with LocalStorage whenever dataStore changes
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(dataStore));
+    } catch (e) {
+      console.error('LocalStorage write failed:', e);
     }
-    const resp = await apiFetch('/api/migration/export', {
+  }, [dataStore]);
+
+  // Execute terminal command directly on Python SVL Kernel
+  const handleExecutePythonCommand = async (command: string) => {
+    const res = await fetch('/api/kernel/command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(localSnapshot),
+      body: JSON.stringify({ command }),
     });
-    if (!resp.ok) return;
-    const bundle = await resp.json();
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `bastilla-migration-state-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (!res.ok) {
+      throw new Error(`Błąd polecenia jądra: ${res.statusText}`);
+    }
+    const data = await res.json();
+    if (data.state?.store) {
+      setDataStore(normalizeDataStore(data.state.store));
+    }
+    return data;
   };
 
-  const handleRunGitHubSync = async () => {
-    setSyncingGithub(true);
+  // "Synchronizuj" must refresh the persisted kernel state, not run an
+  // Astyria mission that rewrites system configuration and snapshots.
+  const handleSyncSystem = async (): Promise<void> => {
     try {
-      const resp = await apiFetch('/api/github/sync/run', { method: 'POST' });
-      const data = await resp.json().catch(() => null);
-      if (data?.autoSync) setGithubAutoSync(data.autoSync);
-      if (data?.audit) setGithubAudit(data.audit);
-    } finally {
-      setSyncingGithub(false);
+      const response = await fetch('/api/kernel/state?fresh=1', { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Odczyt jądra nie powiódł się (HTTP ${response.status}).`);
+      const snapshot: unknown = await response.json();
+      if (!isKernelSnapshot(snapshot)) {
+        throw new Error('Serwer nie zwrócił prawidłowego stanu DATA_STORE.');
+      }
+      setDataStore(normalizeDataStore(snapshot.store));
+      setKernelSyncStatus('online');
+      window.dispatchEvent(new Event('svl:global-sync'));
+    } catch (error) {
+      setKernelSyncStatus('offline');
+      throw error;
     }
   };
 
-  const handleToggleGitHubAutoSync = async (enabled: boolean) => {
-    setSyncingGithub(true);
+  const handleForceSync = async () => {
     try {
-      const resp = await apiFetch('/api/github/sync/config', {
+      await handleSyncSystem();
+      setAgentError(null);
+    } catch (error) {
+      setAgentError(error instanceof Error ? error.message : 'Synchronizacja jądra nie powiodła się.');
+    }
+  };
+
+  const handleSendProtocol = async (request: AgentProtocolRequest): Promise<AgentProtocolReply | undefined> => {
+    setIsAgentLoading(true);
+    setAgentError(null);
+
+    try {
+      if (
+        !request ||
+        !isAgentProtocolCommand(request.command) ||
+        (request.agent !== 'triad' && !isTriadAgent(request.agent))
+      ) {
+        throw new Error('Nieprawidłowe polecenie protokołu operatora.');
+      }
+
+      const response = await fetch('/api/triad/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify(request),
       });
-      const data = await resp.json().catch(() => null);
-      if (data?.autoSync) setGithubAutoSync(data.autoSync);
+
+      if (!response.ok) {
+        let message = `Serwer zwrócił błąd HTTP ${response.status}`;
+        try {
+          const errorData: unknown = await response.json();
+          if (
+            errorData &&
+            typeof errorData === 'object' &&
+            'error' in errorData &&
+            typeof errorData.error === 'string'
+          ) {
+            message = errorData.error;
+          }
+        } catch {}
+        throw new Error(message);
+      }
+
+      const result: unknown = await response.json();
+      const resultRecord = result && typeof result === 'object' ? result as Record<string, unknown> : null;
+      const stateRecord = resultRecord?.state && typeof resultRecord.state === 'object'
+        ? resultRecord.state as Record<string, unknown>
+        : null;
+      const returnedStore = stateRecord?.store;
+      if (
+        !returnedStore ||
+        typeof returnedStore !== 'object' ||
+        Array.isArray(returnedStore) ||
+        !('config' in returnedStore) ||
+        !('chat_history' in returnedStore) ||
+        !('update_history' in returnedStore) ||
+        !returnedStore.config ||
+        typeof returnedStore.config !== 'object' ||
+        !Array.isArray(returnedStore.chat_history) ||
+        !Array.isArray(returnedStore.update_history)
+      ) {
+        throw new Error('Serwer zwrócił nieprawidłowy stan DATA_STORE dla polecenia protokołu.');
+      }
+
+      let agentReply: AgentProtocolReply | undefined;
+      if (request.agent !== 'triad') {
+        const replyRecord = resultRecord?.reply;
+        if (
+          !replyRecord ||
+          typeof replyRecord !== 'object' ||
+          Array.isArray(replyRecord) ||
+          !('agent' in replyRecord) ||
+          replyRecord.agent !== request.agent ||
+          !('command' in replyRecord) ||
+          replyRecord.command !== request.command ||
+          !('data' in replyRecord) ||
+          !replyRecord.data ||
+          typeof replyRecord.data !== 'object' ||
+          Array.isArray(replyRecord.data)
+        ) {
+          throw new Error('Serwer nie zwrócił prawidłowej odpowiedzi wybranego agenta.');
+        }
+        agentReply = {
+          agent: request.agent,
+          command: request.command,
+          data: replyRecord.data as Record<string, unknown>,
+        };
+      }
+
+      const normalized = normalizeDataStore(returnedStore as DataStore);
+      setDataStore(normalized);
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+      return agentReply;
+    } catch (err) {
+      setAgentError(err instanceof Error ? err.message : 'Nie udało się wykonać polecenia protokołu.');
+      throw err;
     } finally {
-      setSyncingGithub(false);
+      setIsAgentLoading(false);
     }
   };
 
-  const acceptanceReport: AcceptanceReportItem[] =
-    acceptanceSuite?.report ??
-    (infra && verification
-      ? evaluateAcceptanceMatrix({
-          infra,
-          verification,
-          terminalTested,
-          mcpTested,
-          guiAvailable: Boolean(verification?.graphicsDesktopUrl || novncUrl),
-          githubSynced: Boolean(
-            (githubAudit?.gitInitialized && githubAudit?.remoteConfigured) ||
-              githubAutoSync?.lastStatus === 'SYNCED'
-          ),
-          databaseReady,
-          privateAccessUrl: verification?.graphicsDesktopUrl || null,
-        })
-      : []);
+  const handleRunAstyriaMission = async (action: AstyriaMissionAction) => {
+    setIsAgentLoading(true);
+    setAgentError(null);
+    try {
+      const response = await fetch('/api/astyria/mission', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.success !== true || typeof result.reply !== 'string') {
+        throw new Error(result.error || `Nie udało się wykonać misji Astyrii (HTTP ${response.status}).`);
+      }
+      const store = result.state?.store;
+      if (
+        !store ||
+        typeof store !== 'object' ||
+        !Array.isArray(store.chat_history) ||
+        !store.chat_history.some((message: unknown) =>
+          message !== null &&
+          typeof message === 'object' &&
+          'agent' in message &&
+          'tekst' in message &&
+          (message as { agent?: unknown }).agent === 'Astyria' &&
+          (message as { tekst?: unknown }).tekst === result.reply
+        )
+      ) {
+        throw new Error('Misja zwróciła wynik, ale nie potwierdziła zapisu odpowiedzi Astyrii w historii czatu.');
+      }
+      const normalized = normalizeDataStore(store as DataStore);
+      setDataStore(normalized);
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Nie udało się wykonać misji Astyrii.';
+      setAgentError(message);
+      throw error;
+    } finally {
+      setIsAgentLoading(false);
+    }
+  };
 
-  const vesselConnected =
-    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH' ||
-    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_MCP' ||
-    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH_AND_MCP' ||
-    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_LOCAL_VM';
+  const handleSendMessage = async (
+    message: string,
+    chatAgent: AgentProtocolRequest['agent'] = 'triad',
+    attachments: ChatAttachment[] = [],
+  ) => {
+    const protocolCommand = attachments.length === 0
+      ? parseChatProtocolCommand(message, chatAgent)
+      : null;
+    if (protocolCommand) {
+      await handleSendProtocol(protocolCommand);
+      return;
+    }
 
-  if (authChecking || !authenticated) {
+    setIsAgentLoading(true);
+    setAgentError(null);
+    const chatController = new AbortController();
+    activeChatRequestRef.current = chatController;
+    setCanCancelChat(true);
+    try {
+      const normalizedCommand = message
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLocaleLowerCase('pl-PL')
+        .replace(/\s+/g, ' ');
+      const isFullChatRepair = attachments.length === 0 && [
+        'napraw to',
+        'napraw czat',
+        'pelna naprawa czatu',
+        'odpowiedz pelna naprawa czatu',
+      ].includes(normalizedCommand);
+      const response = await fetch(isFullChatRepair ? '/api/astyria/mission' : '/api/triad/message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isFullChatRepair
+          ? { action: 'full_system_app_chat_repair', userMessage: message.trim() }
+          : { message, agent: chatAgent, attachments }),
+        signal: chatController.signal,
+      });
+      const result = await response.json();
+      if (!response.ok || result.success !== true || typeof result.reply !== 'string') {
+        throw new Error(result.error || `Nie udało się wysłać wiadomości (HTTP ${response.status}).`);
+      }
+      const normalized = normalizeDataStore(result.state?.store);
+      const expectedAgentReplies = isFullChatRepair
+        ? [{ agent: 'Astyria', tekst: result.reply }]
+        : chatAgent === 'triad'
+        ? TRIAD_AGENT_NAMES.map((agent) => ({
+            agent,
+            tekst: result.replies?.[agent],
+          }))
+        : [{ agent: chatAgent, tekst: result.reply }];
+      if (expectedAgentReplies.some((entry) => typeof entry.tekst !== 'string' || !entry.tekst.trim())) {
+        throw new Error('Nie otrzymano odpowiedzi wszystkich wybranych agentów.');
+      }
+      const expectedTranscript = [
+        {
+          agent: 'Mateusz Mitek',
+          tekst: attachments.length > 0
+            ? formatChatMessage(message, attachments)
+            : message.startsWith('/propose write-file ')
+            ? message
+            : message.trim(),
+        },
+        ...expectedAgentReplies,
+      ];
+      const history = normalized.chat_history;
+      const persisted = history.some((entry, start) =>
+        expectedTranscript.every((expected, index) =>
+          history[start + index]?.agent === expected.agent &&
+          history[start + index]?.tekst === expected.tekst
+        )
+      );
+      if (!persisted) {
+        throw new Error('Serwer nie potwierdził zapisu wiadomości i odpowiedzi.');
+      }
+      setDataStore(normalized);
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+      setChatSystemChange(isChatSystemChange(result.change) ? result.change : null);
+    } catch (error) {
+      const cancelled = error instanceof Error && error.name === 'AbortError';
+      const messageText = cancelled
+        ? 'Przerwano oczekiwanie na odpowiedź. Możesz ponownie wysłać zachowaną wiadomość.'
+        : error instanceof Error ? error.message : 'Nie udało się wysłać wiadomości.';
+      setAgentError(messageText);
+      throw error;
+    } finally {
+      if (activeChatRequestRef.current === chatController) activeChatRequestRef.current = null;
+      setCanCancelChat(false);
+      setIsAgentLoading(false);
+    }
+  };
+
+  // A new chat is a session boundary, not a destructive clear operation.
+  // The kernel retains previous transcripts, and the backend excludes them
+  // from model context after the SVL_SESSION marker.
+  const handleNewChat = async (): Promise<void> => {
+    if (isAgentLoadingRef.current) throw new Error('Zakończ bieżącą odpowiedź przed utworzeniem nowego czatu.');
+    setAgentError(null);
+    const response = await fetch('/api/triad/chat/new-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok || result.success !== true || !result.state?.store) {
+      throw new Error(result.error || 'Nie udało się utworzyć nowego czatu.');
+    }
+    const normalized = normalizeDataStore(result.state.store);
+    if (!normalized.chat_history.some((entry) => entry.agent === 'SVL_SESSION' && entry.id === result.sessionId)) {
+      throw new Error('Serwer nie potwierdził zapisu granicy nowego czatu.');
+    }
+    setDataStore(normalized);
+  };
+
+  const handleProvisionGeminiVm = async (): Promise<{ status: string; sshCommand: string }> => {
+    const response = await fetch('/api/vm-gemini-4/provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        operation: 'create',
+        confirmation: 'CREATE_VM_GEMINI_4',
+      }),
+    });
+    const result: unknown = await response.json();
+    if (
+      !response.ok ||
+      !result ||
+      typeof result !== 'object' ||
+      !('success' in result) ||
+      result.success !== true ||
+      !('status' in result) ||
+      typeof result.status !== 'string' ||
+      !('sshCommand' in result) ||
+      typeof result.sshCommand !== 'string'
+    ) {
+      const error = result && typeof result === 'object' && 'error' in result && typeof result.error === 'string'
+        ? result.error
+        : `Nie udało się utworzyć VM (HTTP ${response.status}).`;
+      throw new Error(error);
+    }
+    return { status: result.status, sshCommand: result.sshCommand };
+  };
+
+  const handleClearHistory = async () => {
+    setDataStore((prev) => ({
+      ...prev,
+      chat_history: []
+    }));
+
+    try {
+      await fetch('/api/kernel/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: 'clear_chat' })
+      });
+    } catch (e) {
+      console.warn('Backend clear_chat failed:', e);
+    }
+  };
+
+  const handleResetToDefault = async () => {
+    if (!confirm(`Przywrócić ustawienia fabryczne SVL v${SYS_VERSION}? Historia czatu i wydań zostanie wyczyszczona.`)) return;
+    setIsAgentLoading(true);
+    setAgentError(null);
+    try {
+      const response = await fetch('/api/kernel/save-store', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ store: INITIAL_DATA_STORE }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.success !== true || !result.state?.store) {
+        throw new Error(result.error || `Reset nie powiódł się (HTTP ${response.status}).`);
+      }
+      const normalized = normalizeDataStore(result.state.store);
+      setDataStore(normalized);
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalized));
+    } catch (error) {
+      setAgentError(error instanceof Error ? error.message : 'Nie udało się przywrócić ustawień fabrycznych.');
+    } finally {
+      setIsAgentLoading(false);
+    }
+  };
+
+  const enterHyperspace = () => {
+    try { localStorage.setItem(HYPERSPACE_ENTERED_KEY, 'true'); } catch {}
+    setHasEnteredHyperspace(true);
+  };
+
+  if (!hasEnteredHyperspace) {
     return (
-      <div data-bastilla-theme={uiTheme} className={uiTheme==='command'?'bastilla-auth-theme':''}><OperatorAuthGate
-        mode={authMode}
-        minLength={authMinLength}
-        checking={authChecking}
-        onAuthenticated={(nextMode) => {
-          setAuthMode(nextMode);
-          setAuthenticated(true);
-        }}
-      /></div>
+      <ErrorBoundary>
+        <main className="hyperspace-screen relative isolate flex min-h-dvh w-full items-center justify-center overflow-hidden bg-[#030712] px-5 py-12 text-slate-100">
+          <div className="hyperspace-stars" aria-hidden="true" />
+          <div className="hyperspace-orbit" aria-hidden="true"><span /><i /></div>
+          <div className="relative z-10 mx-auto flex w-full max-w-3xl flex-col items-center text-center">
+            <div className="mb-8 flex items-center gap-3 rounded-full border border-cyan-300/20 bg-slate-950/60 px-4 py-2 text-[11px] font-medium uppercase tracking-[0.28em] text-cyan-100/75 shadow-[0_0_36px_rgba(34,211,238,0.08)]">
+              <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)]" />
+              Świeży punkt startowy <span className="text-slate-600">/</span> SVL System
+            </div>
+            <div className="mb-5 grid h-20 w-20 place-items-center rounded-[1.7rem] border border-cyan-200/20 bg-cyan-300/[0.07] text-3xl font-light text-cyan-100 shadow-[0_0_55px_rgba(34,211,238,0.17),inset_0_0_30px_rgba(34,211,238,0.08)]">B</div>
+            <p className="mb-3 text-xs font-semibold uppercase tracking-[0.48em] text-cyan-200/65">Bastilla OS</p>
+            <h1 className="text-balance text-4xl font-semibold tracking-[-0.055em] sm:text-6xl">SVL_System</h1>
+            <p className="mt-5 max-w-xl text-pretty text-sm leading-7 text-slate-400 sm:text-base">Nowy start systemu. Wybierz wejście, aby otworzyć pulpit Bastilla i dostępne moduły SVL.</p>
+            <button type="button" onClick={enterHyperspace} className="group mt-10 inline-flex min-h-14 items-center gap-4 rounded-full border border-cyan-200/40 bg-cyan-300/[0.09] px-8 text-sm font-semibold tracking-[0.18em] text-cyan-50 shadow-[0_0_42px_rgba(34,211,238,0.13)] transition duration-300 hover:border-cyan-100/80 hover:bg-cyan-200/[0.16] hover:shadow-[0_0_64px_rgba(34,211,238,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200 focus-visible:ring-offset-4 focus-visible:ring-offset-slate-950">
+              <span>ENTER HYPERSPACE</span><span aria-hidden="true" className="text-lg text-cyan-200 transition-transform group-hover:translate-x-1">→</span>
+            </button>
+            <div className="mt-12 grid w-full max-w-xl grid-cols-1 gap-3 text-left sm:grid-cols-3">
+              <div className="rounded-2xl border border-white/[0.08] bg-slate-950/55 px-4 py-3"><p className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Interfejs</p><p className="mt-1 text-xs text-slate-200">Bastilla Dashboard</p></div>
+              <div className="rounded-2xl border border-white/[0.08] bg-slate-950/55 px-4 py-3"><p className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Jądro</p><p className="mt-1 text-xs text-slate-200">SVL Kernel UI</p></div>
+              <div className="rounded-2xl border border-white/[0.08] bg-slate-950/55 px-4 py-3"><p className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Tryb startu</p><p className="mt-1 text-xs text-emerald-300">Lokalna aplikacja</p></div>
+            </div>
+            <p className="mt-8 text-[10px] uppercase tracking-[0.22em] text-slate-600">Repozytorium aplikacji · main</p>
+          </div>
+        </main>
+      </ErrorBoundary>
     );
   }
 
-  const workspace = <>
-        {section === 'chat' && (
-          <AgentChatPanel
-            messages={messages}
-            verification={verification}
-            subagentStatus={subagentStatus}
-            sending={sendingChat || expanding}
-            expanding={expanding}
-            note={continuationNote}
-            onContinue={msg=>void extendReply(msg)}
-            onStop={()=>continuing.current?.abort()}
-            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
-            onVerificationUpdated={(v) => setVerification(v)}
-            onClearHistory={() => void handleClearChat()}
-          />
-        )}
-
-        {section === 'ebon_hawk_28' && (
-          <Alex1AuditPanel
-            audit={audit2809}
-            infra={infra}
-            verification={verification}
-            resourcePlan={resourcePlan}
-            subagentStatus={subagentStatus}
-            vesselBridge={vesselBridge}
-            testingBridge={testingBridge}
-            loading={loadingAudit}
-            onTestBridge={() => void handleTestVesselBridge()}
-            onChangeBridgeMode={(mode) => void handleChangeVesselBridgeMode(mode)}
-            onRefreshAudit={() => {
-              void loadAudit2809();
-              void handleTestVesselBridge();
-              apiFetch('/api/ebon-hawk-28/resources')
-                .then((r) => (r.ok ? r.json() : null))
-                .then((plan) => {
-                  if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
-                })
-                .catch(() => {});
-            }}
-            onNavigateTab={(tab) => setSection(tab)}
-          />
-        )}
-
-        {section === 'terminal' && (
-          <TerminalWorkspace
-            infra={infra}
-            novncUrl={novncUrl}
-            onTerminalVerified={markTerminalVerified}
-          />
-        )}
-
-        {section === 'ars360' && (
-          <Ars360Panel
-            report={arsReport}
-            running={runningArs}
-            onRunArs360={() => void handleRunArs360()}
-          />
-        )}
-
-        {section === 'mcp' && (
-          <McpProvisioningPanel
-            artifacts={artifacts}
-            githubAudit={githubAudit}
-            githubAutoSync={githubAutoSync}
-            syncingGithub={syncingGithub}
-            onRunGitHubSync={() => void handleRunGitHubSync()}
-            onToggleGitHubAutoSync={(enabled) => void handleToggleGitHubAutoSync(enabled)}
-            onMcpTested={() => setMcpTested(true)}
-            onExportMigrationState={() => void handleExportMigrationState()}
-          />
-        )}
-
-        {section === 'verification' && (
-          <OverviewPanel
-            verification={verification}
-            infra={infra}
-            acceptanceReport={acceptanceReport}
-            acceptanceSuite={acceptanceSuite}
-            loadingVerification={loadingVerification}
-            runningAcceptance={runningAcceptance}
-            onRefreshVerification={() => void loadInitialState(true)}
-            onRunAcceptanceSuite={() => void handleRunAcceptance()}
-          />
-        )}
-  </>;
-
-  if (uiTheme === 'command') return <CommandCenterShell section={section} onNavigate={setSection}
-    onRefresh={()=>void loadInitialState(true)} onLogout={()=>void handleLogout()} onClassic={()=>selectTheme('classic')}
-    loading={loadingVerification} verification={verification} infra={infra} vesselBridge={vesselBridge} githubAutoSync={githubAutoSync}
-    novncUrl={novncUrl || verification?.graphicsDesktopUrl || null}>{workspace}</CommandCenterShell>;
-
   return (
-    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
-      {/* Bastilla OS 3-Zone Top Bar */}
-      <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          {/* Zone 1: SYSTEM 2810 wordmark */}
-          <div
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
-            role="img"
-            aria-label="SYSTEM 2810 · Bastilla OS"
-          >
-            <span className="grid place-items-center w-9 h-9 border border-cyan-500/50 bg-cyan-500/10 text-cyan-300">
-              <Orbit className="w-5 h-5" aria-hidden="true" />
-            </span>
-            <span className="flex flex-col leading-none">
-              <span className="font-mono text-[9px] font-semibold tracking-[0.24em] text-cyan-400">
-                SYSTEM
-              </span>
-              <span className="font-display text-lg font-bold tracking-[0.08em] text-white">
-                2810
-              </span>
-            </span>
-          </div>
+    <ErrorBoundary>
+      <div className="flex min-h-dvh min-w-0 max-w-full flex-col overflow-x-hidden bg-[#050b18] font-sans text-slate-100 selection:bg-cyan-400/30 selection:text-cyan-100">
+        <Header
+          dataStore={dataStore}
+          onReset={handleResetToDefault}
+          onShowReport={() => setShowReportModal(true)}
+          onSyncSystem={handleSyncSystem}
+          kernelSyncStatus={kernelSyncStatus}
+        />
 
-          {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
-          <nav className="hidden xl:flex items-center gap-4" aria-label="Nawigacja główna">
-            {NAV_ITEMS.map((item) => {
-              const active = section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => setSection(item.id)}
-                  className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                    active
-                      ? 'text-cyan-400 border-cyan-400'
-                      : 'text-slate-300 border-transparent hover:text-white hover:border-slate-600'
-                  }`}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+          <Navigation
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            messageCount={dataStore?.chat_history?.length || 0}
+            versionCount={dataStore?.update_history?.length || 0}
+          />
+
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
+          {activeTab === 'home' && (
+            <BastillaDashboard
+              dataStore={dataStore}
+              onNavigate={setActiveTab}
+              onSendMessage={handleSendMessage}
+              onProvisionGeminiVm={handleProvisionGeminiVm}
+            />
+          )}
+
+          {activeTab === 'ai_tools' && <AiCapabilitiesView />}
+
+          {activeTab === 'comms' && (
+            <AgentCommsView
+              dataStore={dataStore}
+              onSendProtocol={handleSendProtocol}
+              onSendMessage={handleSendMessage}
+              onRunAstyriaMission={handleRunAstyriaMission}
+              isLoading={isAgentLoading}
+              sendError={agentError}
+              canCancelMessage={canCancelChat}
+              onCancelMessage={cancelChatRequest}
+              onClearHistory={handleClearHistory}
+              onNewChat={handleNewChat}
+              onForceSync={handleForceSync}
+            />
+          )}
+
+          {activeTab === 'approvals' && (
+            <ChatApprovalsView
+              onUpdateDataStore={setDataStore}
+              onChatChange={setChatSystemChange}
+            />
+          )}
+
+          {activeTab === 'process_matrix' && (
+            <TaskProcessMatrix />
+          )}
+
+          {activeTab === 'astyria_mission' && (
+            <AstyriaMissionView
+              dataStore={dataStore}
+              onUpdateDataStore={setDataStore}
+            />
+          )}
+
+          {activeTab === 'schema_graph' && (
+            <MemorySchemaGraph dataStore={dataStore} />
+          )}
+
+          {activeTab === 'temporal' && (
+            <TemporalMatrix
+              dataStore={dataStore}
+              onRestoreSnapshot={(restored) => setDataStore(restored)}
+              onAddUpdate={(ver, desc) => {
+                handleExecutePythonCommand(`bump ${ver} ${desc}`);
+              }}
+            />
+          )}
+
+          {activeTab === 'terminal' && (
+            <TerminalView
+              dataStore={dataStore}
+              onUpdateDataStore={setDataStore}
+              onSendProtocol={handleSendProtocol}
+              onExecutePythonCommand={handleExecutePythonCommand}
+            />
+          )}
+
+          {activeTab === 'monolith' && (
+            <MonolithView
+              dataStore={dataStore}
+              onSetDataStore={setDataStore}
+            />
+          )}
+
+          {activeTab === 'datastore' && (
+            <DataStoreView
+              dataStore={dataStore}
+              onUpdateDataStore={setDataStore}
+            />
+          )}
+
+          {activeTab === 'diagnostics' && (
+            <DiagnosticsView dataStore={dataStore} />
+          )}
+
+          {activeTab === 'visualizer' && (
+            <TriadVisualization />
+          )}
+
+          {activeTab === 'file_explorer' && (
+            <FileExplorer />
+          )}
+
+          {activeTab === 'apps' && (
+            <AppsStudioView
+              chatChange={chatSystemChange}
+              onChatChangeApplied={() => setChatSystemChange(null)}
+            />
+          )}
+
+          {activeTab === 'fleet' && <FleetView />}
+
+          {activeTab === 'hyper_com' && (
+            <section className="flex min-h-0 flex-1 flex-col bg-slate-950">
+              <header className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-2">
+                <h1 className="text-xs font-semibold text-cyan-200">HyperCom — konsola transmisji</h1>
+                <a
+                  href="/api/apps/preview/hyper_com_module/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] text-cyan-300 hover:text-cyan-100"
                 >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+                  Otwórz osobno
+                </a>
+              </header>
+              <iframe
+                src="/api/apps/preview/hyper_com_module/"
+                title="HyperCom — konsola transmisji"
+                className="min-h-0 w-full flex-1 border-0"
+                sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
+              />
+            </section>
+          )}
 
-          {/* Zone 3: CTAs + Mobile Menu */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden 2xl:flex items-center gap-2 text-xs font-mono text-slate-400">
-              {verification && <StatusBadge status={verification.EBON_HAWK_28_CONNECTION_STATUS} />}
-            </div>
+          {activeTab === 'without_nlp' && (
+            <WithoutNlpView onSendProtocol={handleSendProtocol} />
+          )}
 
-            <button
-              type="button"
-              onClick={() => void loadInitialState(true)}
-              disabled={loadingVerification}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-cyan-700/70 bg-cyan-950/30 text-cyan-200 hover:border-cyan-400 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingVerification ? 'animate-spin' : ''}`} />
-              <span>Odśwież stan</span>
-            </button>
-
-            <button type="button" onClick={()=>selectTheme('command')} aria-label="Przełącz na Bastilla Command Center" title="Bastilla Command Center" className="p-2 border border-slate-700 text-cyan-300 cursor-pointer"><Palette className="w-4 h-4"/></button>
-
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              aria-label="Wyloguj operatora"
-              title="Wyloguj"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-700 bg-[#0d1118] text-slate-300 hover:border-rose-500/70 hover:text-rose-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Wyloguj</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label={mobileMenuOpen ? 'Zamknij menu' : 'Otwórz menu'}
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="xl:hidden p-2 border border-slate-800 text-slate-200 hover:text-white cursor-pointer"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
+          {activeTab === 'github' && (
+            <GitHubExportView />
+          )}
+        </main>
         </div>
 
-        {/* Mobile / Tablet Navigation Bar */}
-        {mobileMenuOpen && (
-          <nav className="xl:hidden border-t border-slate-800 px-4 py-2.5 flex flex-wrap gap-2 bg-[#0a0e16]">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  section === item.id
-                    ? 'bg-cyan-500 text-slate-950 font-semibold'
-                    : 'text-slate-300 border border-slate-800 bg-[#0d1118]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-        )}
-      </header>
+        <ReportModal
+          isOpen={showReportModal}
+          onClose={() => setShowReportModal(false)}
+          dataStore={dataStore}
+        />
 
-      {/* Compact Bastilla OS Status Strip (Honest Real Telemetry) */}
-      <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className={vesselConnected || vesselBridge?.allOperational ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-              {vesselBridge?.effectiveState === 'HYBRID_DUAL_ACTIVE'
-                ? '● HYBRYDA SSH+MCP (DUAL-ACTIVE) · EBON_HAWK_28 POŁĄCZONY'
-                : vesselBridge?.effectiveState === 'HYBRID_SSH_TUNNEL_MCP'
-                ? '● HYBRYDA SSH→MCP (TUNEL) · EBON_HAWK_28 POŁĄCZONY'
-                : vesselConnected || vesselBridge?.allOperational
-                ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (SSH / MCP AKTYWNY)'
-                : `○ HOST: ${infra?.osName || 'BRAK ODCZYTU'} · MOST EBON_HAWK_28 (${vesselBridge?.preferredMode?.toUpperCase() || 'NIEZWERYFIKOWANY'}): ${vesselBridge?.effectiveState || verification?.EBON_HAWK_28_CONNECTION_STATUS || 'BRAK ODCZYTU'}`}
-            </span>
-            <span className="hidden sm:inline text-cyan-300">
-              {infra?.environmentClass || 'BRAK POMIARU'} · {infra?.hostname || 'host nieznany'}
-            </span>
-            <span className="hidden lg:inline text-slate-400">
-              Ostatni test: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {section !== 'ebon_hawk_28' && (
-              <button
-                type="button"
-                onClick={() => setSection('ebon_hawk_28')}
-                className="px-2 py-0.5 border border-slate-700 bg-[#0b1018] text-slate-200 hover:border-cyan-500 cursor-pointer"
-              >
-                Mostek / Audyt ebon_hawk_28
-              </button>
-            )}
-            {section !== 'verification' && (
-              <button
-                type="button"
-                onClick={() => setSection('verification')}
-                className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-600/80 text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
-              >
-                Panel Weryfikacji
-              </button>
-            )}
-          </div>
-        </div>
+        <SystemHealthDock />
       </div>
-
-      {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
-        {workspace}
-      </main>
-    </div>
+    </ErrorBoundary>
   );
 }

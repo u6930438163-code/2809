@@ -1,7 +1,0 @@
-# Services remain disabled in live/profile builds until configured.
-nginx
-postgresql
-redis-server
-podman
-docker.io
-cloud-init

@@ -1,80 +1,53 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 
-interface ErrorBoundaryProps {
+interface Props {
   children: ReactNode;
 }
 
-interface ErrorBoundaryState {
+interface State {
   hasError: boolean;
-  message: string;
+  error: Error | null;
 }
 
-export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  state: ErrorBoundaryState = {
+export class ErrorBoundary extends Component<Props, State> {
+  public state: State = {
     hasError: false,
-    message: '',
+    error: null,
   };
 
-  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    const message =
-      error instanceof Error && error.message
-        ? error.message
-        : 'Wystąpił nieoczekiwany błąd renderowania interfejsu.';
-    return { hasError: true, message };
+  public static getDerivedStateFromError(error: Error): State {
+    return { hasError: true, error };
   }
 
-  componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('SYSTEM 2810 UI ErrorBoundary:', error, info.componentStack);
+  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error('Uncaught UI error:', error, errorInfo);
   }
 
-  private handleReload = () => {
-    window.location.reload();
-  };
-
-  private handleResetCacheAndReload = () => {
-    try {
-      localStorage.removeItem('bastilla_system2810_chat_v1');
-    } catch {
-      // Ignore storage access errors
-    }
-    window.location.reload();
-  };
-
-  render() {
-    if (!this.state.hasError) {
-      return this.props.children;
-    }
-
-    return (
-      <div className="min-h-screen bg-[#07090e] text-slate-100 flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-lg border border-rose-500/40 bg-[#0a0e16] p-6 shadow-2xl space-y-4">
-          <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-rose-400">
-            SYSTEM 2810 · TRYB AWARYJNY INTERFEJSU
-          </div>
-          <h1 className="font-display text-lg font-bold text-white">
-            Wykryto błąd renderowania aplikacji
-          </h1>
-          <p className="text-xs leading-relaxed text-slate-300 font-mono break-words border border-slate-800 bg-[#070a10] p-3">
-            {this.state.message}
+  public render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex flex-col items-center justify-center h-screen bg-slate-950 p-6 text-center space-y-4">
+          <AlertTriangle className="w-16 h-16 text-rose-500" />
+          <h1 className="text-xl font-bold text-slate-100">Wystąpił błąd renderowania</h1>
+          <p className="text-slate-400 text-sm max-w-md">
+            System napotkał błąd krytyczny podczas renderowania komponentu. 
+            Przekazuję informację do Triady.
           </p>
-          <div className="flex flex-wrap gap-3 pt-1">
-            <button
-              type="button"
-              onClick={this.handleReload}
-              className="px-4 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition-colors cursor-pointer"
-            >
-              Przeładuj interfejs
-            </button>
-            <button
-              type="button"
-              onClick={this.handleResetCacheAndReload}
-              className="px-4 py-2 border border-slate-700 hover:border-cyan-400 text-slate-200 hover:text-white font-medium text-xs transition-colors cursor-pointer"
-            >
-              Wyczyść pamięć podręczną czatu i przeładuj
-            </button>
-          </div>
+          <pre className="text-rose-400 bg-rose-950/30 p-4 rounded text-xs overflow-auto max-w-full">
+            {this.state.error?.message}
+          </pre>
+          <button
+            onClick={() => window.location.reload()}
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold rounded transition cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Zrestartuj instancję
+          </button>
         </div>
-      </div>
-    );
+      );
+    }
+
+    return this.props.children;
   }
 }

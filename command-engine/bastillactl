@@ -1,3 +1,0 @@
-#!/bin/sh
-# Fixed installed absolute Python path. No command construction by the shell.
-exec /usr/bin/python3 -I /usr/lib/bastilla-command/engine.py "$@"

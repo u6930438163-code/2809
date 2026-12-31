@@ -1,65 +1,226 @@
 @import "tailwindcss";
-@import "@openai/apps-sdk-ui/css";
-@source "../node_modules/@openai/apps-sdk-ui";
-@import "@xterm/xterm/css/xterm.css";
-@custom-variant dark (&:where(.dark, .dark *));
 
-@layer base {
-  :root {
-    --font-display: "Chakra Petch", "IBM Plex Sans", sans-serif;
-    --font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
-    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-    --system-2810-bg: #07090e;
-  }
+/* Futuristic Cybernetic & Glassmorphic Variables */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --neon-cyan: #06b6d4;
+  --neon-emerald: #10b981;
+  --neon-purple: #a855f7;
+  --neon-amber: #f59e0b;
+}
 
-  html {
-    color-scheme: dark;
-    font-family: var(--font-sans);
-    background-color: var(--system-2810-bg);
-    color: #e2e8f0;
-  }
+html, body {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  background-color: #020617; /* Deep Cyber Void */
+  background-image: 
+    radial-gradient(circle at 50% 0%, rgba(6, 182, 212, 0.08) 0%, transparent 60%),
+    radial-gradient(circle at 100% 100%, rgba(168, 85, 247, 0.05) 0%, transparent 50%),
+    radial-gradient(circle at 0% 100%, rgba(16, 185, 129, 0.05) 0%, transparent 50%);
+  background-attachment: fixed;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
 
-  body {
-    background-color: var(--system-2810-bg);
-    color: #e2e8f0;
-    margin: 0;
-  }
+#root {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
 
-  h1, h2, h3, h4, .font-display {
-    font-family: var(--font-display);
-  }
+/* Subtle futuristic background cyber-grid */
+.cyber-grid {
+  background-size: 32px 32px;
+  background-image: 
+    linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+}
 
-  code, pre, .font-mono {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
+/* Glowing Neon Borders & Holographic Cards */
+.cyber-card {
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(51, 65, 85, 0.4);
+  box-shadow: 0 4px 24px -1px rgba(0, 0, 0, 0.6);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cyber-card:hover {
+  border-color: rgba(6, 182, 212, 0.45);
+  box-shadow: 0 0 20px -3px rgba(6, 182, 212, 0.2), inset 0 0 12px rgba(6, 182, 212, 0.05);
+}
+
+.cyber-badge {
+  text-shadow: 0 0 8px currentColor;
+}
+
+/* Prevent Android Chrome / Huawei Browser auto-zoom on input focus, prevent mirror typing, and enforce strict LTR */
+input, select, textarea {
+  direction: ltr !important;
+  text-align: left !important;
+  unicode-bidi: isolate !important;
+  writing-mode: horizontal-tb !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  caret-color: #34d399 !important;
+}
+
+@media (max-width: 640px) {
+  input, select, textarea {
+    font-size: 16px !important;
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-.bh-lattice-grid {
-  background-image:
-    linear-gradient(to right, rgb(34 211 238 / 5%) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(34 211 238 / 5%) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
+/* Custom smooth futuristic scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #07090e;
+  background: rgba(2, 6, 23, 0.8);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
+  background: rgba(51, 65, 85, 0.8);
+  border-radius: 9999px;
+  border: 1px solid rgba(148, 163, 184, 0.1);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: rgba(6, 182, 212, 0.7);
+  box-shadow: 0 0 8px rgba(6, 182, 212, 0.5);
+}
+
+/* Touch friendly utility */
+.touch-callout-none {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+/* KaTeX custom dark theme styling */
+.katex {
+  font-size: 1.05em;
+  color: #f1f5f9;
+}
+
+.katex-display {
+  margin: 0.6em 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5em 0.8em;
+  border-radius: 0.5rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  box-shadow: 0 0 15px -3px rgba(16, 185, 129, 0.15);
+}
+
+.katex-display > .katex {
+  color: #6ee7b7; /* Emerald neon tint for math display */
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.katex-html {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Pulse glow keyframes */
+@keyframes neonPulse {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 6px currentColor);
+  }
+  50% {
+    opacity: 0.6;
+    filter: drop-shadow(0 0 2px currentColor);
+  }
+}
+
+.animate-neon-pulse {
+  animation: neonPulse 2.5s infinite ease-in-out;
+}
+
+
+
+/* Bastilla OS — fresh-install hyperspace entry */
+.hyperspace-screen::before,
+.hyperspace-screen::after {
+  position: absolute;
+  z-index: -1;
+  content: "";
+  pointer-events: none;
+}
+
+.hyperspace-screen::before {
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 50%, rgba(8, 47, 73, 0.38), transparent 48%),
+    radial-gradient(ellipse at 50% 110%, rgba(8, 145, 178, 0.13), transparent 52%),
+    linear-gradient(180deg, #030712 0%, #07111f 54%, #030712 100%);
+}
+
+.hyperspace-screen::after {
+  inset: 0;
+  opacity: 0.25;
+  background-image: linear-gradient(rgba(103, 232, 249, 0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(103, 232, 249, 0.045) 1px, transparent 1px);
+  background-size: 62px 62px;
+  mask-image: radial-gradient(ellipse at center, #000 0%, transparent 74%);
+}
+
+.hyperspace-stars {
+  position: absolute;
+  inset: -25%;
+  z-index: -1;
+  opacity: 0.46;
+  background-image: radial-gradient(1px 1px at 12% 23%, #bae6fd 95%, transparent), radial-gradient(1px 1px at 78% 31%, #fff 95%, transparent), radial-gradient(1px 1px at 66% 78%, #67e8f9 95%, transparent), radial-gradient(1px 1px at 31% 72%, #fff 95%, transparent), radial-gradient(2px 2px at 88% 65%, #a5f3fc 95%, transparent), radial-gradient(1px 1px at 48% 12%, #fff 95%, transparent);
+  background-size: 420px 360px;
+  animation: hyperspace-drift 42s linear infinite;
+}
+
+.hyperspace-orbit {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  width: min(82vw, 760px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(103, 232, 249, 0.08);
+  border-radius: 50%;
+  box-shadow: 0 0 100px rgba(8, 145, 178, 0.06), inset 0 0 90px rgba(8, 145, 178, 0.035);
+}
+
+.hyperspace-orbit::before,
+.hyperspace-orbit::after,
+.hyperspace-orbit span,
+.hyperspace-orbit i {
+  position: absolute;
+  inset: 9%;
+  border: 1px solid rgba(103, 232, 249, 0.08);
+  border-radius: 50%;
+  content: "";
+}
+
+.hyperspace-orbit::after { inset: 21%; border-color: rgba(34, 211, 238, 0.1); }
+.hyperspace-orbit span { inset: 32%; border-color: rgba(103, 232, 249, 0.12); }
+.hyperspace-orbit i { inset: 43%; border-color: rgba(165, 243, 252, 0.16); }
+
+@keyframes hyperspace-drift {
+  from { transform: translate3d(0, 0, 0) rotate(0deg); }
+  to { transform: translate3d(2%, -1%, 0) rotate(4deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hyperspace-stars { animation: none; }
 }

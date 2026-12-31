@@ -1,8 +1,11 @@
 {
-  "name": "Bastilla OS — SYSTEM 2810",
-  "description": "SYSTEM 2810 infrastructure control plane for Alex_1 Debian 13 Trixie orchestration, MCP bridge, interactive PTY terminal, ARS-360 Kobayashi Maru V4 diagnostics, and GPT-OSS 20B / Gemini AI operations.",
+  "name": "SVL System",
+  "description": "Local web application for the SVL system kernel, structured Alex, Astyria and Aurelius commands, Gemini chat, and application management.",
   "requestFramePermissions": [],
   "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+    "GEMINI_CHAT",
+    "STRUCTURED_TRIAD_COMMANDS",
+    "LOCAL_KERNEL_STATE",
+    "APPLICATION_MANAGEMENT"
   ]
 }

@@ -1,8 +1,0 @@
-# Scientific computing and reproducible plots.
-python3-numpy
-python3-scipy
-python3-sympy
-python3-matplotlib
-python3-pandas
-gfortran
-r-base-core

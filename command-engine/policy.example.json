@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "allowed_users": ["bastilla-agent"],
-  "install_packages": [],
-  "upgrade_packages": [],
-  "manage_services": [],
-  "allow_index_update": false
-}
