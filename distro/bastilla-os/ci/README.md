@@ -100,3 +100,25 @@ when Unix sockets are permitted, the actual daemon CLI. It requires the success
 envelope, a running scheduler with concurrency 2, SQLite WAL, no scheduler
 error, and unpaused fresh state. Invalid/missing fields, duplicate keys and
 malformed replies fail closed. No earlier VM run is retroactively passed.
+
+## Explicit native desktop build
+
+The Bastilla-only workflow runs an ISO build on pushes that change the checked-in
+`ci/build-request.json` manifest. Ordinary code pushes no longer rebuild a
+large ISO. The initial request selects desktop once; future authorized builds
+can use workflow_dispatch if available or deliberately update that manifest.
+No ISO upload happens on push. The sandboxed build checks runner disk space,
+uses the ordinary public Linux runner and does not request paid storage.
+
+Desktop/KDE/full-infrastructure builds check the installed ISO package
+inventory for native Plasma 6, SDDM, Dolphin, Konsole, Kate, the local
+Cockpit packages and the Bastilla core. The report retains actual package
+versions. BIOS and UEFI still need the existing kernel + systemd + actual
+daemon IPC proof. An independent third UART additionally records the running
+guest graphical.target, actual SDDM display-manager service and its real
+process, plus whether plasmashell was observed. The two proof records must
+have the same guest boot ID. The guest service is Type=simple so it cannot
+deadlock graphical.target waiting for itself. This verifies desktop service
+startup, not a visible desktop, logged-in graphical user session, rendering,
+interactive applications, installation or Secure Boot. A missing proof fails
+the desktop gate. No screenshot is manufactured.

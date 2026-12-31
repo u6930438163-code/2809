@@ -24,3 +24,16 @@ class BootProofTest(unittest.TestCase):
 
     def test_console_cannot_supply_proof(self):
         self.assertIsNone(proof(b"", "bios", b"Linux version 6.12\n" + self.record()))
+
+    def test_graphical_proof_independent_and_same_boot(self):
+        from boot_smoke import desktop_proof
+        boot_id = "12345678-1234-1234-1234-123456789abc"
+        line = (f"BASTILLA_DESKTOP_PROOF_V1 mode=bios graphical_target=active display_manager=sddm process=observed plasma_process=not-observed boot_id={boot_id}\n").encode()
+        result = desktop_proof(line, "bios", boot_id)
+        self.assertEqual(result["display_manager"], "sddm")
+        self.assertFalse(result["visible_gui_verified"])
+        self.assertEqual(result["plasma_process"], "not-observed")
+        self.assertIsNone(desktop_proof(line, "uefi", boot_id))
+        self.assertIsNone(desktop_proof(line, "bios", "different"))
+        self.assertIsNone(desktop_proof(line * 2, "bios", boot_id))
+        self.assertIsNone(desktop_proof(self.record(), "bios", boot_id))

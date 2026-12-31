@@ -180,6 +180,12 @@ build_iso() {
     install -D -m 0644 "$here/ci/live-boot-proof.service" config/includes.chroot/etc/systemd/system/bastilla-live-boot-proof.service
     mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
     ln -s ../bastilla-live-boot-proof.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/bastilla-live-boot-proof.service
+    case "$profile" in desktop|kde|full-infrastructure)
+      install -D -m 0755 "$here/ci/live-desktop-proof.sh" config/includes.chroot/usr/libexec/bastilla-live-desktop-proof
+      install -D -m 0644 "$here/ci/live-desktop-proof.service" config/includes.chroot/etc/systemd/system/bastilla-live-desktop-proof.service
+      mkdir -p config/includes.chroot/etc/systemd/system/graphical.target.wants
+      ln -s ../bastilla-live-desktop-proof.service config/includes.chroot/etc/systemd/system/graphical.target.wants/bastilla-live-desktop-proof.service
+    ;; esac
     lb build
   )
   mapfile -d '' -t isos < <(find "$build" -maxdepth 1 -type f -name '*.iso' -print0)

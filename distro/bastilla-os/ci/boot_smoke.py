@@ -11,7 +11,18 @@ import tempfile
 import time
 
 PROOF = re.compile(rb"^BASTILLA_BOOT_PROOF_V1 mode=(bios|uefi) kernel=([0-9][A-Za-z0-9.+_-]*) pid1=systemd daemon=ipc-ok boot_id=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\r?$", re.M)
+DESKTOP_PROOF = re.compile(rb"^BASTILLA_DESKTOP_PROOF_V1 mode=(bios|uefi) graphical_target=active display_manager=sddm process=observed plasma_process=(observed|not-observed) boot_id=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\r?$", re.M)
 MAX_LOG = 32 * 1024 * 1024
+
+
+def desktop_proof(log, mode, boot_id):
+    matches = list(DESKTOP_PROOF.finditer(log))
+    if len(matches) != 1 or matches[0][1].decode() != mode or matches[0][3].decode() != boot_id:
+        return None
+    return {"graphical_target": "active", "display_manager": "sddm",
+            "display_manager_process": "observed", "plasma_process": matches[0][2].decode(),
+            "visible_gui_verified": False}
+
 
 
 def proof(log, mode, kernel_log):
@@ -28,16 +39,19 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
+def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars, desktop=False):
     serial = out / (mode + "-serial.log")
     monitor = out / (mode + "-qemu.log")
     proof_serial = out / (mode + "-proof.log")
+    desktop_serial = out / (mode + "-desktop.log")
     command = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=multi",
-               "-cpu", "max", "-smp", "2", "-m", "2048", "-nic", "none",
+               "-cpu", "max", "-smp", "2", "-m", "4096" if desktop else "2048", "-nic", "none",
                "-display", "none", "-serial", f"file:{serial}",
                "-serial", f"file:{proof_serial}", "-monitor", "stdio",
                "-boot", "order=d,menu=off", "-no-reboot", "-no-shutdown",
                "-drive", f"file={iso},media=cdrom,format=raw,readonly=on"]
+    if desktop:
+        command += ["-serial", f"file:{desktop_serial}"]
     with tempfile.TemporaryDirectory(prefix="bastilla-qemu-") as temp:
         if mode == "uefi":
             vars_copy = Path(temp) / "vars.fd"
@@ -53,13 +67,22 @@ def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
                 while time.monotonic() - begin < timeout:
                     if proc.poll() is not None:
                         raise RuntimeError(f"{mode}: QEMU exited {proc.returncode}")
-                    if any(p.exists() and p.stat().st_size > MAX_LOG for p in (serial, proof_serial, monitor)):
+                    if any(p.exists() and p.stat().st_size > MAX_LOG for p in (serial, proof_serial, monitor, desktop_serial)):
                         raise RuntimeError(f"{mode}: output exceeded safety cap")
                     content = serial.read_bytes() if serial.exists() else b""
                     evidence = proof_serial.read_bytes() if proof_serial.exists() else b""
                     if b"BASTILLA_BOOT_PROOF_FAILED stage=" in evidence:
                         raise RuntimeError(f"{mode}: guest rejected live proof; see dedicated proof log")
                     result = proof(evidence, mode, content)
+                    if desktop:
+                        desktop_evidence = desktop_serial.read_bytes() if desktop_serial.exists() else b""
+                        if b"BASTILLA_DESKTOP_PROOF_FAILED stage=" in desktop_evidence:
+                            raise RuntimeError(f"{mode}: desktop target or SDDM proof rejected")
+                        graphical = desktop_proof(desktop_evidence, mode, result["boot_id"]) if result else None
+                        if result and graphical:
+                            result.update(graphical)
+                        elif result:
+                            result = None
                     if result:
                         result["elapsed_seconds"] = round(time.monotonic() - begin, 1)
                         break
@@ -81,6 +104,8 @@ def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
                     proc.wait(5)
         result["serial_sha256"] = digest(serial)
         result["proof_sha256"] = digest(proof_serial)
+        if desktop:
+            result["desktop_sha256"] = digest(desktop_serial)
         return result
 
 
@@ -89,6 +114,7 @@ def main():
     parser.add_argument("iso", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--timeout", type=int, default=540)
+    parser.add_argument("--desktop", action="store_true", help="Require actual graphical target and SDDM process evidence")
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     args = parser.parse_args()
@@ -103,15 +129,17 @@ def main():
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = digest(iso)
     report = {"iso_sha256": before, "status": "FAILED", "boot_verified": False,
-              "installation_verified": False, "secure_boot_verified": False, "guests": []}
+              "installation_verified": False, "secure_boot_verified": False,
+              "desktop_startup_verified": False, "visible_gui_verified": False, "guests": []}
     try:
         for mode in ("bios", "uefi"):
-            report["guests"].append(boot(iso, out, mode, args.timeout, args.ovmf_code, args.ovmf_vars))
+            report["guests"].append(boot(iso, out, mode, args.timeout, args.ovmf_code, args.ovmf_vars, args.desktop))
         if digest(iso) != before:
             raise RuntimeError("ISO digest changed during boot tests")
         if report["guests"][0]["boot_id"] == report["guests"][1]["boot_id"]:
             raise RuntimeError("Both runs have identical guest boot ID")
-        report.update(status="EXPERIMENTAL_LIVE_BOOT_VERIFIED", boot_verified=True)
+        report.update(status="EXPERIMENTAL_LIVE_BOOT_VERIFIED", boot_verified=True,
+                      desktop_startup_verified=args.desktop)
     finally:
         (out / "boot-report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report, indent=2))
