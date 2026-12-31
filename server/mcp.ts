@@ -1163,6 +1163,7 @@ export async function callMcpTool(
         message: prompt,
         history: [],
         readOnlySyncStatusQuestion: question,
+        readOnlyArs28Question: question,
         readOnlyGmailStatusQuestion: question,
         readOnlyNetworkQuestion: question,
       });
@@ -1875,7 +1876,7 @@ export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2024-11-05'
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
+  'distribution_status','ars28_plan','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
   'plus_github_status','plus_cve_audit','abarkus_query','web_search','web_fetch','network_ping',
   'research_catalog','research_results',
 ]);
