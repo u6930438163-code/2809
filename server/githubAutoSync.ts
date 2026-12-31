@@ -685,7 +685,7 @@ export class BastillaGitHubAutoSync {
     const changed = new Set((await this.runGitRaw(['diff','--no-renames','--name-only','-z',base,next])).split('\0'));
     // A stale preview may have an older tree after reanchoring. Never allow
     // automatic removal of the new distribution's source, packages or tests.
-    const distributionPaths=/^(?:distro\/bastilla-os\/|deploy\/(?:daemon|debian13)\/|command-engine\/|continuous-evolution\/|knowledge-engine\/|kernel\/|migration\/|backup\/|deploy\/systemd\/bastilla-autonomous\.service$|\.github\/workflows\/bastilla-distro\.yml$|server\/(?:distributionStatus|evolutionTools)\.ts$)/;
+    const distributionPaths=/^(?:ars28\/|distro\/bastilla-os\/|deploy\/(?:daemon|debian13)\/|command-engine\/|continuous-evolution\/|knowledge-engine\/|kernel\/|migration\/|backup\/|deploy\/systemd\/bastilla-autonomous\.service$|\.github\/workflows\/bastilla-distro\.yml$|server\/(?:distributionStatus|evolutionTools|ars28Runtime)\.ts$)/;
     for (const file of changed) {
       if (!distributionPaths.test(file)) continue;
       const previous=await this.runGit(['cat-file','-e',base+':'+file]).then(()=>true).catch(()=>false);
@@ -693,7 +693,7 @@ export class BastillaGitHubAutoSync {
       if(previous&&!present) throw new Error('Konflikt ochrony 0D: '+file+' — automatyczne usunięcie źródła dystrybucji zablokowane.');
     }
     const controls: Record<string,string[]> = {
-      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution','readOnlyGmailStatusQuestion: question','readOnlyNetworkQuestion: question'],
+      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution','readOnlyGmailStatusQuestion: question','readOnlyNetworkQuestion: question','readOnlyArs28Question: question'],
       'server/terminal.ts':['--no-new-privs','hostVerifier'],
       'server/infra.ts':['isSymbolicLink()', 'verifyVesselHost'],
       'server/access.ts':['OPERATOR_SETUP_KEY','OPERATOR_TOKEN'],
@@ -701,12 +701,19 @@ export class BastillaGitHubAutoSync {
       'server/sphere.ts':['planSphere'],
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
-      'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint','diagnosePlusGmail','parsePingRequest'],
-      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status'],
+      'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint','diagnosePlusGmail','parsePingRequest','explicitArs28Question','ars28Intent','selfReflectionHint','ars28ParameterQuestion','ars28DigitalIntent'],
+      'server/ars28Runtime.ts':['inspectArs28Parameters','buildParameterReport'],
+      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status','ars28_plan','readOnlyArs28Question: question'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],
-      'package.json':['node --import tsx server.ts','"pdfmake"'],
+      'package.json':['node --import tsx server.ts','"pdfmake"','ars28/cli.ts','ars28/*.test.ts'],
+      'worker/durableObject.ts':['RETAINED_HISTORY_LIMIT','retryAt','capacity'],
+      'worker/mcpServer.ts':['capacity'],
+      'worker/previewRelay.ts':['capacity'],
+      'tsconfig.json':['"windows-app"'],
+      '.github/workflows/cloudflare-sync.yml':['ars28/*.test.ts'],
+      '.github/workflows/system-2810.yml':['ars28/*.test.ts'],
       'src/components/PdfStudio.tsx':['function PdfStudio'],
       'src/lib/pdfProject.ts':['function makePdf'],
       'src/lib/pdfBlocks.ts':['function projectBlock'],

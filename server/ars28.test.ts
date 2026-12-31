@@ -40,3 +40,13 @@ test('MCP tool is real bounded local planner',async()=>{
  assert.equal(r.ok,true);assert.equal((r.output as {bestScore:number}).bestScore,3);
  const bad=await callMcpTool('ars28_plan',{...payload,extra:'no'});assert.equal(bad.ok,false);
 });
+
+test('natural language parameter report bypasses model with bounded observations',async()=>{
+ const r=await runAgentChatTurn({message:'Pokaż parametry Bastilli',history:[],operatorChat:true,geminiClient:failModel});
+ const output=JSON.parse(r.content);
+ assert.equal(output.scope,'ARS28_EVIDENCE_BASED_PARAMETER_REPORT');
+ assert.equal(output.parameters.find((x:{id:string})=>x.id==='live_model_inference').state,'UNKNOWN');
+ assert.equal(output.parameters.find((x:{id:string})=>x.id==='subjective_consciousness').state,'UNKNOWN');
+ assert.ok(output.parameters.find((x:{id:string})=>x.id==='rss_bytes').value>0);
+ assert.equal(r.executionDetails[0].tool,'ars28_parameters');assert.equal(output.autoApplied,false);
+});

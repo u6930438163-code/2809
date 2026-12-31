@@ -62,3 +62,20 @@ ordering, and sphere/antisphere invariants. 4 integration tests verify exact
 operator chat, private relay context isolation, exclusive tool selection and
 local MCP invocation. Existing AI chat regressions remain intact. Provider
 round-trip integration tests use a stub, not a live Gemini completion.
+
+## Parametry SI i naturalne polecenia
+
+`ARS28 parametry`, `ARS28 samoocena` i „Pokaż parametry Bastilli”
+wywołują deterministyczny odczyt bieżącego procesu oraz istniejącego lokalnego
+rejestru ewolucji (bez dodatkowej inferencji, bez zapisu). Sfera zawiera wyłącznie
+potwierdzone obserwacje ze wskazanym zakresem; antysfera obejmuje stany UNKNOWN,
+FAIL i CONFLICT. Sam klucz modelu oznacza konfigurację, nie potwierdzone
+wnioskowanie. Świeży test połączenia ma ważność 5 minut. Wagi, ogólna
+inteligencja i subiektywna świadomość pozostają UNKNOWN bez odpowiedniego
+pomiaru. Nie automatyzujemy niezweryfikowanych zmian parametrów.
+
+Naturalne sformułowania typu „zmień relacje przestrzeni cyfrowej” wybierają
+ARS28 bez konieczności wpisywania prefiksu. Inne autoryzowane polecenia nadal
+przechodzą przez istniejący interpreter i narzędzia; nieznana operacja wymaga
+jasnego planu zamiast dowolnego wykonania kodu. Autoryzacja, limity, izolacja,
+zgody i wszystkie istniejące zabezpieczenia są zachowane.

@@ -136,6 +136,7 @@ async function bootstrap() {
       history: recentHistory,
       allowTools: false,
       readOnlyGmailStatusQuestion: question,
+      readOnlyArs28Question: question,
       readOnlyNetworkQuestion: question,
     });
     saveChatMessage({
