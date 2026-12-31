@@ -14,7 +14,7 @@ const axes = [
   ['zegar', /^(czas|godzin\p{L}*|zegar\p{L}*)$/u],
 ] as const;
 
-export function contextEvidence(history: readonly ContextTurn[], message: string) {
+export function contextEvidence(history: readonly ContextTurn[], message: string, explicitFocus = false) {
   const attraction = axes.map(() => 0);
   const repulsion = axes.map(() => 0);
   const turns = history.slice(-10).filter(t => t?.role === 'user' && typeof t.content === 'string');
@@ -41,6 +41,12 @@ export function contextEvidence(history: readonly ContextTurn[], message: string
     const continuation = followUpPattern.test(turn.content.trim().toLowerCase().replace(/[?.!]+$/u, '').trim());
     const reset = positives > 1 || signs.some(s => s.positive && s.negative)
       || (!positives && !negatives && !continuation);
+    // An explicit choice supersedes stale evidence. A negative-only
+    // correction keeps unrelated focus; it cannot resurrect an old topic.
+    if (explicitFocus && positives === 1) {
+      attraction.fill(0);
+      repulsion.fill(0);
+    }
     signs.forEach(({positive, negative}, i) => {
       attraction[i] = reset ? 0 : attraction[i] / 2 + Number(positive);
       repulsion[i] = reset ? 0 : repulsion[i] / 2 + Number(negative);
@@ -59,8 +65,8 @@ export function classifyContext(vector: number[], followUp: boolean) {
   return { vector, distance, topic, status };
 }
 
-export function harmonizeContext(history: readonly ContextTurn[], message: string) {
-  const { attraction, repulsion, followUp } = contextEvidence(history, message);
+export function harmonizeContext(history: readonly ContextTurn[], message: string, explicitFocus = true) {
+  const { attraction, repulsion, followUp } = contextEvidence(history, message, explicitFocus);
   const vector = attraction.map((p, i) => phaseScore(p, repulsion[i]));
   return classifyContext(vector, followUp);
 }
