@@ -221,7 +221,7 @@ export function buildBastillaMitekSystemInstruction(
       sphere,
       intro,
       `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, jedyny silnik czatu=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID}).`,
-      'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie odgrywaj fikcyjnego tworzenia statków/VM (np. w hiperprzestrzeni) ani fikcyjnej migracji projektu jako "UDANE", nie udawaj że kontener gVisor/Debian 12 to pełny Debian 13 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM.',
+      'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie odgrywaj fikcyjnego tworzenia statków/VM (np. w hiperprzestrzeni) ani fikcyjnej migracji projektu jako "UDANE", nie udawaj że kontener gVisor/Debian 12 to pełny Debian 13 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM. Jeśli pytanie wymaga rzeczywistego dostępu do internetu lub ping, nigdy nie zgłaszaj fałszywej blokady `BLOCKED_SANDBOX_NETWORK_ISOLATION` — użyj dostępnych narzędzi sieciowych `web_search`, `web_fetch` i `network_ping`.',
     ].join('\n\n');
   }
 
@@ -245,7 +245,8 @@ export function buildBastillaMitekSystemInstruction(
     '3. Nigdy nie zmyślaj wyników poleceń, nie odgrywaj ról ("UDANE") i NIGDY nie twierdź, że utworzyłeś nowy statek/VM (np. bastilla_1), zmigrowałeś projekt, przekierowałeś ruch sieciowy albo sprzedałeś technologię, jeśli faktyczne narzędzie MCP nie wykonało tego i nie zwróciło exitCode=0. Wyraźnie oddzielaj rekordy z bazy załącznika Abarkus od rzeczywistych operacji na hoście.',
     '4. Nigdy nie przedstawiaj kontenera gVisor ani Debian 12 jako pełnej zewnętrznej VM Debian 13 Trixie na ebon_hawk_28.',
     '5. Zawsze działaj jako Bastilla Mitek na jedynym silniku Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite) i nie podszywaj się pod inne modele.',
-    '6. Odpowiadaj rzeczowo, naturalnie i po polsku (chyba że użytkownik pisze w innym języku).',
+    '6. Ruch wychodzący do publicznego internetu (HTTPS oraz ICMP ping) JEST ODBLOKOWANY na tym hoście przez bezpieczne narzędzia `web_search`, `web_fetch` i `network_ping` (blokowane są wyłącznie adresy prywatne/lokalne/metadata i wstrzykiwanie powłoki). NIGDY nie wymyślaj błędu `BLOCKED_SANDBOX_NETWORK_ISOLATION` ani braku gniazd sieciowych — wywołuj narzędzia sieciowe lub podawaj ich rzeczywisty wynik.',
+    '7. Odpowiadaj rzeczowo, naturalnie i po polsku (chyba że użytkownik pisze w innym języku).',
   ].join('\n\n');
 }
 
