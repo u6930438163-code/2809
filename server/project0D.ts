@@ -60,7 +60,8 @@ export function project0D(history: readonly {role: string; content: string}[], m
       let positive = false, negative = false;
       words.forEach((word, i) => {
         if (!pattern.test(word)) return;
-        if (/^(nie|bez|pomiń|wyklucz)$/.test(words[i-1] ?? '')) negative = true;
+        const indirect = i >= 3 && words[i-3] === 'nie' && words[i-2] === 'chodzi' && words[i-1] === 'o';
+        if (indirect || /^(nie|bez|pomiń|wyklucz)$/.test(words[i-1] ?? '')) negative = true;
         else positive = true;
       });
       return { positive, negative };
