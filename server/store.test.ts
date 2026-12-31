@@ -62,3 +62,31 @@ test('syncClientChatMessages merges without duplicating and checkpointDatabase f
 
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
+
+test('exportFullState redacts environment secrets from state dumps', async () => {
+  const secretDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-scrub-test-'));
+  const oldDataDir = process.env.BASTILLA_DATA_DIR;
+  process.env.BASTILLA_DATA_DIR = secretDir;
+
+  const secretToken = 'sec_' + 'x'.repeat(40);
+  process.env.OPERATOR_TOKEN = secretToken;
+
+  const { saveChatMessage, exportFullState } = await import('./store');
+  saveChatMessage({
+    id: 'sec-msg-1',
+    role: 'user',
+    content: `My secret token is ${secretToken} and should not leak`,
+    timestamp: '2026-12-28T10:05:00.000Z',
+  });
+
+  const exported = exportFullState();
+  const exportedJson = JSON.stringify(exported);
+  assert.ok(!exportedJson.includes(secretToken), 'Exported state must not contain environment secret');
+  assert.ok(exportedJson.includes('[REDACTED]'), 'Exported state must contain redacted placeholder');
+
+  if (oldDataDir) process.env.BASTILLA_DATA_DIR = oldDataDir;
+  else delete process.env.BASTILLA_DATA_DIR;
+  delete process.env.OPERATOR_TOKEN;
+  fs.rmSync(secretDir, { recursive: true, force: true });
+});
+
