@@ -12,7 +12,6 @@ import {
 import { getSecretsInventory, loadServerConfig, sanitizeOutput } from './config';
 import { collectInfrastructureProfile, isSshConfigured } from './infra';
 import { MCP_TOOLS } from './mcp';
-import { dispatchCommandToEbonHawk28Subagent } from './ebonHawkSubagentDispatcher';
 import { probeEbonHawk28Bridge } from './vesselBridge';
 
 import type { VllmExclusiveMode } from './config';
@@ -622,75 +621,6 @@ export async function getVllmEngineStatus(forceProbe = false): Promise<VllmEngin
           : 'Brak VLLM_BASE_URL (oraz VLLM_API_KEY dla zdalnego hosta) w panelu Google AI Studio Secrets.'),
     checkedAt: healthy ? verifiedVllmLock!.verifiedAt : lastVllmProbeAt,
     ebonHawk28SshConfigured: isSshConfigured(),
-  };
-}
-
-async function probeGptOssEndpoint(cfg: ReturnType<typeof loadServerConfig>) {
-  if (isVllmEndpointConfigured(cfg)) {
-    const vllmProbe = await probeVllmServer(cfg);
-    if (vllmProbe.ok || cfg.vllmExclusiveMode === 'strict') {
-      return vllmProbe;
-    }
-    if (verifiedVllmLock && verifiedVllmLock.endpoint === cfg.gptOssBaseUrl && cfg.vllmExclusiveMode === 'auto') {
-      return vllmProbe;
-    }
-  }
-
-  if (cfg.vllmExclusiveMode !== 'strict' && cfg.cloudflareAccountId && cfg.cloudflareApiToken) {
-    const started = Date.now();
-    try {
-      const resp = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflareAccountId)}/ai/run/@cf/openai/gpt-oss-20b`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.cloudflareApiToken}`,
-          },
-          body: JSON.stringify({
-            messages: [{ role: 'user', content: 'Reply strictly with: BASTILLA_OK' }],
-            max_tokens: 16,
-          }),
-          signal: AbortSignal.timeout(8000),
-        }
-      );
-      const latencyMs = Date.now() - started;
-      if (resp.ok) {
-        return {
-          ok: true,
-          latencyMs,
-          provider: 'Cloudflare Workers AI',
-          modelId: '@cf/openai/gpt-oss-20b',
-          error: null as string | null,
-        };
-      }
-      const errText = sanitizeOutput(await resp.text(), cfg).slice(0, 240);
-      return {
-        ok: false,
-        latencyMs,
-        provider: 'Cloudflare Workers AI',
-        modelId: '@cf/openai/gpt-oss-20b',
-        error: `Cloudflare HTTP ${resp.status}: ${errText}`,
-      };
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        latencyMs: Date.now() - started,
-        provider: 'Cloudflare Workers AI',
-        modelId: '@cf/openai/gpt-oss-20b',
-        error: sanitizeOutput(err instanceof Error ? err.message : 'Cloudflare connection failed', cfg),
-      };
-    }
-  }
-
-  return {
-    ok: false,
-    latencyMs: null as number | null,
-    provider: 'Unconfigured',
-    modelId: cfg.gptOssModel,
-    error:
-      lastVllmProbeError ||
-      'Brak skonfigurowanego serwera vLLM (VLLM_BASE_URL + VLLM_API_KEY) na ebon_hawk_28 w panelu Secrets.',
   };
 }
 

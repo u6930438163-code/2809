@@ -12,6 +12,7 @@ export function StatusBadge({ status }: StatusBadgeProps) {
     upper === 'PASS' ||
     upper === 'CONNECTED' ||
     upper === 'AUTHENTICATED' ||
+    upper === 'GEMINI_ACTIVE' ||
     upper === 'GPT_OSS_ACTIVE' ||
     upper === 'CONNECTED_SSH' ||
     upper === 'CONNECTED_MCP' ||

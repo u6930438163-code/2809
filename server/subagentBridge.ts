@@ -198,11 +198,6 @@ export function buildBastillaMitekSystemInstruction(
   const profile = getActiveSubagentProfile();
   const memories = listAgentMemory().slice(0, 10);
   const recentTasks = listBackgroundTasks().slice(0, 5);
-  const isVllmExclusive = Boolean(
-    options.vllmExclusiveActive ||
-      (verification.AGENT_CONNECTION_STATUS === 'GPT_OSS_ACTIVE' &&
-        /vllm/i.test(verification.ACTUAL_PROVIDER))
-  );
 
   const memoryBlock =
     memories.length > 0
