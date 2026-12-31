@@ -436,3 +436,67 @@ export function appendReply(id:string, previous:string, delta:string, elapsed:nu
   return db.prepare(`UPDATE chat_messages SET content=content || ?, latency_ms=COALESCE(latency_ms,0)+?
     WHERE id=? AND role='assistant' AND content=?`).run(delta,elapsed,id,previous).changes===1;
 }
+
+// Durable research experiment log for Bastilla Mitek (bounded, deterministic SHA-256).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS research_results (
+    run_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    executed_at TEXT NOT NULL
+  );
+`);
+
+export function saveResearchResult(record: {
+  runId: string;
+  projectId: string;
+  sha256: string;
+  executedAt: string;
+  payload: unknown;
+}): void {
+  const payloadJson = JSON.stringify(record.payload ?? {});
+  db.prepare(
+    'INSERT OR REPLACE INTO research_results (run_id, project_id, payload_json, sha256, executed_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(record.runId, record.projectId, payloadJson, record.sha256, record.executedAt);
+  db.exec(
+    'DELETE FROM research_results WHERE run_id NOT IN (SELECT run_id FROM research_results ORDER BY executed_at DESC LIMIT 100)'
+  );
+}
+
+export function listResearchResults(projectId?: string, limit = 20): Array<{
+  runId: string;
+  projectId: string;
+  sha256: string;
+  executedAt: string;
+  result: unknown;
+}> {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+  const rows = projectId
+    ? (db
+        .prepare(
+          'SELECT run_id, project_id, payload_json, sha256, executed_at FROM research_results WHERE project_id = ? ORDER BY executed_at DESC LIMIT ?'
+        )
+        .all(projectId.trim().toLowerCase(), safeLimit) as Array<Record<string, unknown>>)
+    : (db
+        .prepare(
+          'SELECT run_id, project_id, payload_json, sha256, executed_at FROM research_results ORDER BY executed_at DESC LIMIT ?'
+        )
+        .all(safeLimit) as Array<Record<string, unknown>>);
+  return rows.map((r) => {
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(String(r.payload_json || 'null'));
+    } catch {
+      parsed = null;
+    }
+    return {
+      runId: String(r.run_id),
+      projectId: String(r.project_id),
+      sha256: String(r.sha256),
+      executedAt: String(r.executed_at),
+      result: parsed,
+    };
+  });
+}
+

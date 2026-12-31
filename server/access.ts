@@ -344,6 +344,23 @@ export function secureOperator(
     }
 
     // 2. Machine-to-machine MCP endpoints (/api/mcp and Streamable HTTP /mcp) via MCP_WRITE_TOKEN or MCP_AUTH_TOKEN Bearer
+    if (req.method === 'OPTIONS' && (req.path === '/api/mcp' || req.path === '/mcp')) {
+      if (req.headers.origin && !isSameOrigin(req)) {
+        return res.sendStatus(403);
+      }
+      if (req.headers.origin) {
+        res.set('Access-Control-Allow-Origin', req.headers.origin);
+        res.set('Vary', 'Origin');
+      }
+      res
+        .set('Access-Control-Allow-Methods', 'POST, DELETE, OPTIONS')
+        .set(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Cache-Control, X-Requested-With'
+        )
+        .set('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version, Retry-After');
+      return res.status(204).end();
+    }
     const bearer = extractBearerToken(req);
     if (
       (req.path === '/api/mcp' || req.path === '/mcp') &&
