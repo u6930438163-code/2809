@@ -48,3 +48,49 @@ Natywny generator obrazów ChatGPT, głos ChatGPT, Deep Research, ChatGPT Memory
 `node --import tsx --test server/plus*.test.ts server/relayProvision2810.test.ts server/previewRelay.test.ts worker/worker.test.ts`
 
 Testy lokalne sprawdzają rzeczywiste pliki, SQLite, zakresy, protokół, mockowane odpowiedzi dostawców i błędy. Test dostawcy w produkcji wymaga osobnego rzeczywistego wywołania z autoryzowanego hosta. Status konfiguracji nie jest deklaracją dostępności modelu.
+
+### Diagnostyka Gmail z czatu i uruchomienie
+
+Polecenie `status Gmail` lub `Sprawdź połączenie Gmail` uruchamia bezpośrednio
+backendowy test OAuth/profilu, bez interpretacji modelu. Prywatny tekstowy relay
+może zwrócić wyłącznie status i nazwy brakujących zmiennych; nie otrzymuje
+adresu skrzynki ani wiadomości. W zalogowanym czacie operatora polecenie
+`Sprawdź nieprzeczytane w Gmail` wykorzystuje wyłącznie ograniczoną listę
+maks. pięciu identyfikatorów (do modelu/id raportu nie trafiają identyfikatory
+ani nagłówki). Panel operatora zachowuje osobny odczyt nagłówków.
+
+Jeżeli AI Studio oferuje Gmail w Settings → Integrations, użyj jego oficjalnego
+mechanizmu Google Workspace OAuth. Własny adapter z Secrets opisany powyżej
+nadal wymaga poprawnych poświadczeń OAuth, jeśli natywna integracja nie zapewnia
+ich w tym adapterze. Nie zakładaj, że sam przełącznik Integrations uzupełni
+zmienne środowiskowe. Nie kopiuj wartości tokenów do repozytorium lub czatu.
+Włącz tylko zakres `gmail.metadata` i potwierdź własne konto w Google.
+
+Błędy: `GMAIL_NOT_CONFIGURED` (lista nazw, nie wartości),
+`GMAIL_REAUTHORIZE_REQUIRED` (wygasłe/cofnięte uprawnienie, ponów zgodę w Google),
+`GMAIL_CLIENT_INVALID`, `GMAIL_SCOPE_REQUIRED`, `GMAIL_API_DISABLED`,
+`GMAIL_ACCOUNT_MISMATCH`. W trybie testowym zewnętrznego klienta Google
+refresh token dla Gmail zwykle wygasa po 7 dniach. Brak autoryzacji nie oznacza
+awarii Gemini/MCP. Nie włączamy wysyłania, modyfikacji ani płatnych zasobów.
+
+### Automatyczne pobranie zmian i aktywna wersja runtime
+
+Po utracie lokalnego `.git` mechanizm wykorzystuje **ostatnio zweryfikowaną bazę**
+z chronionego katalogu `data/`, jeśli jest przodkiem aktualnego GitHub HEAD i
+dotyczy tego samego repo/gałęzi. Wtedy działa zwykłe 3-way merge. Gdy baza
+jest nieznana, stary snapshot nie jest interpretowany jako nowe edycje:
+różniące się bezpieczne pliki mają prywatną kopię w `data/sync-bootstrap-*/`,
+a wersja GitHub zostaje przywrócona. Nieznane lokalne dodatki są zachowane w
+tej kopii, nie są samoczynnie publikowane. Konflikt lub chroniona ścieżka blokuje
+push; zwykła synchronizacja z potwierdzoną wspólną bazą nadal działa dwukierunkowo.
+
+Polecenia `npm run dev` i `npm start` uruchamiają własny supervisor Node.
+Po zweryfikowanym HEAD, zmianach kodu i pomyślnych lokalnych lint/build
+supervisor restartuje wyłącznie swój proces backendu. Jeśli kandydat nie
+przechodzi weryfikacji, bieżący proces nie jest restartowany. Zmiana
+platformowego polecenia startu wymaga pierwszego uruchomienia z nowym skryptem;
+nie oznacza to automatycznego sterowania zamkniętym edytorem AI Studio.
+
+W prywatnym MCP polecenie `status synchronizacji` zwraca deterministyczne
+`headSha`, `remoteSha`, `shaVerified`, `runtimeSha` i `runtimeRestartPending`.
+Zgodność HEAD nie jest dowodem działania nowego backendu.

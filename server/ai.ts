@@ -1,3 +1,4 @@
+import { diagnosePlusGmail, parseGmailDiagnostic } from './plusGmail';
 import {
   executePublicPing,
   fetchPublicWebPage,
@@ -24,6 +25,7 @@ import { collectInfrastructureProfile, isSshConfigured } from './infra';
 import { MCP_TOOLS } from './mcp';
 import { probeEbonHawk28Bridge } from './vesselBridge';
 import { evaluateAbarkusBestFit, formatAbarkusContextPromptHint } from './abarkusKernel';
+import { bastillaGitHubAutoSync } from './githubAutoSync';
 
 import type { VllmExclusiveMode } from './config';
 
@@ -844,9 +846,60 @@ export async function runAgentChatTurn(params: {
   operatorChat?: boolean;
   operatorRequestId?: string;
   readOnlyNetworkQuestion?: string;
+  readOnlyGmailStatusQuestion?: string;
+  readOnlySyncStatusQuestion?: string;
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
+  const syncQuestion = (params.readOnlySyncStatusQuestion ?? (params.operatorChat === true ? params.message : '')).trim();
+  if (/^(?:status synchronizacji|status github sync|runtime status)[.!?]?$/i.test(syncQuestion)) {
+    const started = Date.now();
+    const status = bastillaGitHubAutoSync.getStatus();
+    const summary = {
+      status: status.lastStatus,
+      repository: status.repository,
+      branch: status.branch,
+      headSha: status.headSha,
+      remoteSha: status.remoteSha,
+      shaVerified: status.shaVerified,
+      runtimeSha: status.runtimeSha,
+      runtimeRestartPending: status.runtimeRestartPending,
+      lastSyncedAt: status.lastSyncedAt,
+    };
+    return {
+      content: JSON.stringify(summary),
+      provider: 'Local Git runtime diagnostic',
+      modelId: 'none (sync status)',
+      requestedAgent: 'Bastilla Mitek · GitHub Sync',
+      fallbackUsed: false,
+      fallbackReason: null,
+      needsContinuation: false,
+      exclusiveEngine: false,
+      latencyMs: Date.now() - started,
+      executionDetails: [
+        {
+          tool: 'github_sync_status',
+          command: 'github_sync_status',
+          durationMs: Date.now() - started,
+          hostId: 'operator-local',
+          exitCode: status.shaVerified ? 0 : 1,
+          output: JSON.stringify(summary),
+        },
+      ],
+    };
+  }
+  const gmailMode=parseGmailDiagnostic(params.readOnlyGmailStatusQuestion ?? (params.operatorChat===true?params.message:''), params.operatorChat===true);
+  if(gmailMode) {
+    const started=Date.now();
+    const result=await diagnosePlusGmail({},gmailMode);
+    const explanation=result.ok?'Autoryzacja Gmail potwierdzona przez Google API.': 'Gmail: '+result.code+(result.missing.length?' — wymagane Secrets: '+result.missing.join(', '):'');
+    const count='unreadFoundUpToFive' in result?'\nNieprzeczytane w skrzynce (maks. 5 wykrytych): '+result.unreadFoundUpToFive:'';
+    const name=gmailMode==='count'?'plus_gmail_unread_summary':'plus_gmail_connection';
+    return {content:explanation+count+'\nZakres: metadane tylko do odczytu. Wysyłanie wyłączone.',
+      provider:'Gmail OAuth diagnostic',modelId:'none (real API status)',requestedAgent:'Bastilla Mitek · Gmail',
+      fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:false,latencyMs:Date.now()-started,
+      executionDetails:[{tool:name,command:name,durationMs:Date.now()-started,hostId:'operator-local',exitCode:result.ok?0:1,output:JSON.stringify(result)}]};
+  }
   // The text relay stays without system tools. Only an explicit, bounded,
   // read-only diagnostic or public-page read from the current question is routed.
   const networkQuestion = params.readOnlyNetworkQuestion ?? (params.operatorChat === true ? params.message : '');

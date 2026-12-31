@@ -93,9 +93,9 @@ export function createPlusChatExecutor(names:Set<string>,requestId:string,deps:D
         case 'plus_gmail_connection':
         case 'plus_gmail_unread_summary':{
           const summary=name==='plus_gmail_unread_summary';
-          const r=await (deps.gmail??inspectPlusGmail)({},summary);
+          const r=await (deps.gmail??inspectPlusGmail)({},summary?'count':false);
           // No email address, subjects, senders, bodies or message IDs enter the model or trace.
-          return r.ok?done({ok:true,connected:true,scope:'metadata-read-only',...(summary?{unreadFoundUpToFive:r.messages?.length??0}:{}),messageDetails:'operator-only Gmail panel'},true):done({ok:false,code:r.code,connected:false},false);
+          return r.ok?done({ok:true,connected:true,scope:'metadata-read-only',...(summary?{unreadFoundUpToFive:r.unreadFoundUpToFive??r.messages?.length??0}:{}),messageDetails:'operator-only Gmail panel'},true):done({ok:false,code:r.code,connected:false},false);
         }
         case 'plus_codex_connection':{
           const status=await(deps.codex??getPlusCodexStatus)();

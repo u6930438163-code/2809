@@ -1060,7 +1060,13 @@ export async function callMcpTool(
       }
       const { runAgentChatTurn } = await import('./ai');
       const prompt = context ? `Kontekst z mostu MCP:\n${context}\n\nZapytanie:\n${question}` : question;
-      const reply = await runAgentChatTurn({ message: prompt, history: [] });
+      const reply = await runAgentChatTurn({
+        message: prompt,
+        history: [],
+        readOnlySyncStatusQuestion: question,
+        readOnlyGmailStatusQuestion: question,
+        readOnlyNetworkQuestion: question,
+      });
       return {
         ok: true,
         output: {

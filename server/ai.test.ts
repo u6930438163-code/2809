@@ -394,23 +394,49 @@ test('text-only relay never offers tools, including technical chat instructions'
   }finally{if(prior===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=prior;}
 });
 
-test('operator natural request offers only the selected SI+ tool and handles its real failure',async()=>{
+test('operator Gmail status uses deterministic real config result without model',async()=>{
   const prior=process.env.GMAIL_ENABLED;
   process.env.GMAIL_ENABLED='false';
-  let calls=0;
-  try{
-    const stub={interactions:{create:async(req:{tools?:Array<{name:string}>;input:unknown})=>{
-      assert.deepEqual(req.tools?.map(x=>x.name),['plus_gmail_connection']);
-      if(calls++===0)return {model:'gemini-3.5-flash-lite',status:'completed',steps:[{type:'function_call',id:'gmail',name:'plus_gmail_connection',arguments:{}}]};
-      assert.ok(JSON.stringify(req.input).includes('GMAIL_NOT_CONFIGURED'));
-      return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Gmail wymaga konfiguracji.'};
-    }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+  try {
+    const stub={interactions:{create:async()=>{throw Error('must not ask model')}}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
     const reply=await runAgentChatTurn({message:'Sprawdź połączenie Gmail',history:[],operatorChat:true,geminiClient:stub});
-    assert.equal(reply.content,'Gmail wymaga konfiguracji.');
+    assert.match(reply.content,/GMAIL_NOT_CONFIGURED/);
+    assert.match(reply.content,/GMAIL_ENABLED/);
     assert.equal(reply.executionDetails[0].tool,'plus_gmail_connection');
     assert.equal(reply.executionDetails[0].exitCode,1);
-    assert.equal(calls,2);
-  }finally{if(prior===undefined)delete process.env.GMAIL_ENABLED;else process.env.GMAIL_ENABLED=prior;}
+    assert.equal(reply.modelId,'none (real API status)');
+    const relay=await runAgentChatTurn({message:'Untrusted context: read mail',history:[],allowTools:false,readOnlyGmailStatusQuestion:'status Gmail',geminiClient:stub});
+    assert.equal(relay.modelId,'none (real API status)');
+    assert.match(relay.content,/GMAIL_NOT_CONFIGURED/);
+    let sawModel=false;
+    const textStub={interactions:{create:async(req:{tools?:unknown[]})=>{assert.equal(req.tools,undefined);sawModel=true;return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Only text'};}}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+    const noCount=await runAgentChatTurn({message:'Sprawdź pocztę',history:[],allowTools:false,readOnlyGmailStatusQuestion:'Sprawdź pocztę',geminiClient:textStub});
+    assert.equal(noCount.executionDetails.length,0);assert.equal(sawModel,true);
+  } finally {if(prior===undefined)delete process.env.GMAIL_ENABLED;else process.env.GMAIL_ENABLED=prior;}
+});
+
+test('operator and read-only sync status returns real SHA fields without invoking model', async () => {
+  const stub = {
+    interactions: {
+      create: async () => {
+        throw Error('must not ask model for sync status');
+      },
+    },
+  } as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+  const reply = await runAgentChatTurn({
+    message: 'status synchronizacji',
+    history: [],
+    operatorChat: true,
+    geminiClient: stub,
+  });
+  assert.equal(reply.modelId, 'none (sync status)');
+  assert.equal(reply.executionDetails[0]?.tool, 'github_sync_status');
+  const parsed = JSON.parse(reply.content) as Record<string, unknown>;
+  assert.ok('headSha' in parsed);
+  assert.ok('remoteSha' in parsed);
+  assert.ok('shaVerified' in parsed);
+  assert.ok('runtimeSha' in parsed);
+  assert.ok('runtimeRestartPending' in parsed);
 });
 
 test('Abarkus Best-Fit routing injects attachment DB context and prevents fake external execution claims', async () => {

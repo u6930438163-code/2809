@@ -539,3 +539,50 @@ test('auto-sync protects distribution source against stale snapshot deletion', a
     const remote=runGit(fx.bareDir,['show','system-2810:distro/bastilla-os/build.sh']);assert.match(remote,/echo safe/);
   } finally {fx.cleanup()}
 });
+
+test('unknown AI Studio snapshot cannot revert newer remote content or republish local-only old files',async()=>{
+  const fx=createTempRepoFixture();
+  try{
+    runGit(fx.root,['clone',fx.bareDir,fx.peerDir]);
+    runGit(fx.peerDir,['config','user.name','Peer']);
+    runGit(fx.peerDir,['config','user.email','peer@example.test']);
+    fs.writeFileSync(path.join(fx.peerDir,'server.ts'),'new Gmail diagnostic\n');
+    fs.writeFileSync(path.join(fx.peerDir,'remote-add.txt'),'new remote file\n');
+    runGit(fx.peerDir,['add','.']);runGit(fx.peerDir,['commit','-m','actual latest backend']);runGit(fx.peerDir,['push','origin','system-2810']);
+    const upstream=runGit(fx.peerDir,['rev-parse','HEAD']);
+    fs.writeFileSync(path.join(fx.workspaceDir,'server.ts'),'old preview source\n');
+    fs.writeFileSync(path.join(fx.workspaceDir,'local-only.txt'),'unbased local content\n');
+    const syncer=new BastillaGitHubAutoSync({cwd:fx.workspaceDir,remoteUrlOverride:fx.bareDir,repositoryOverride:'u6930438163-code/2809',branchOverride:'system-2810',tokenOverride:'test-token-value',persistPreferences:false,watchWorkspace:false});
+    const result=await syncer.runNow();
+    assert.equal(result.lastStatus,'SYNCED',result.lastDetail||'');
+    assert.equal(runGit(fx.bareDir,['rev-parse','system-2810']),upstream);
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir,'server.ts'),'utf8'),'new Gmail diagnostic\n');
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir,'remote-add.txt'),'utf8'),'new remote file\n');
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir,'local-only.txt')),false);
+    const dir=fs.readdirSync(path.join(fx.workspaceDir,'data')).find(x=>x.startsWith('sync-bootstrap-'))!;
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir,'data',dir,'server.ts'),'utf8'),'old preview source\n');
+    assert.equal(fs.readFileSync(path.join(fx.workspaceDir,'data',dir,'local-only.txt'),'utf8'),'unbased local content\n');
+    const again=await syncer.runNow();
+    assert.equal(again.lastStatus,'SYNCED');assert.equal(again.lastPushedCommits,0);
+    assert.equal(runGit(fx.bareDir,['rev-parse','system-2810']),upstream);
+  }finally{fx.cleanup();}
+});
+
+test('verified base survives git metadata loss while remote advances; merge non-conflicting edits without revert',async()=>{
+  const fx=createTempRepoFixture();
+  try{
+    const options={cwd:fx.workspaceDir,remoteUrlOverride:fx.bareDir,repositoryOverride:'u6930438163-code/2809',branchOverride:'system-2810',tokenOverride:'test-token-value',persistPreferences:false,watchWorkspace:false};
+    fs.writeFileSync(path.join(fx.workspaceDir,'remote.ts'),'old\n');
+    fs.writeFileSync(path.join(fx.workspaceDir,'local.ts'),'before\n');
+    const init=await new BastillaGitHubAutoSync(options).runNow();assert.equal(init.lastStatus,'SYNCED');
+    runGit(fx.root,['clone',fx.bareDir,fx.peerDir]);
+    runGit(fx.peerDir,['config','user.name','Peer']);runGit(fx.peerDir,['config','user.email','peer@example.test']);
+    fs.writeFileSync(path.join(fx.peerDir,'remote.ts'),'new\n');runGit(fx.peerDir,['add','remote.ts']);runGit(fx.peerDir,['commit','-m','remote fix']);runGit(fx.peerDir,['push']);
+    fs.rmSync(path.join(fx.workspaceDir,'.git'),{recursive:true,force:true});
+    fs.writeFileSync(path.join(fx.workspaceDir,'local.ts'),'local valid edit\n');
+    const result=await new BastillaGitHubAutoSync(options).runNow();
+    assert.equal(result.lastStatus,'SYNCED',result.lastDetail||'');
+    assert.equal(runGit(fx.bareDir,['show','system-2810:remote.ts']),'new');
+    assert.equal(runGit(fx.bareDir,['show','system-2810:local.ts']),'local valid edit');
+  }finally{fx.cleanup();}
+});

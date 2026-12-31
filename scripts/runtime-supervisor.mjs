@@ -33,7 +33,7 @@ function start(){
         proc.once('error',()=>{clearTimeout(timer);resolve(false)});
         proc.once('exit',code=>{clearTimeout(timer);resolve(code===0)});
       });
-      if(!await check('lint') || revision()!==candidate || !await check('build') || revision()!==candidate || child!==launched || stopping){
+      if(!await check('lint') || revision()!==candidate || !await check('build') || revision()!==candidate || !await check('test') || revision()!==candidate || child!==launched || stopping){
         pending=false;console.error('BASTILLA_RESTART_BLOCKED: validation failed or revision changed');return;
       }
       restartSha=candidate;
