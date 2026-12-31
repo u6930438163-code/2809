@@ -44,6 +44,11 @@ export interface ServerConfig {
   backendAuthToken: string;
   mcpWriteToken: string;
   relayChatgptToken: string;
+  oracleHost: string;
+  oracleSshPort: number;
+  oracleSshUser: string;
+  oracleSshPrivateKey: string;
+  oracleSshHostSha256: string;
 }
 
 function parseVllmExclusiveMode(raw: string | undefined): VllmExclusiveMode {
@@ -186,6 +191,11 @@ export function loadServerConfig(): ServerConfig {
     ).trim(),
     mcpWriteToken: (process.env.MCP_WRITE_TOKEN || '').trim(),
     relayChatgptToken: (process.env.RELAY_CHATGPT_TOKEN || '').trim(),
+    oracleHost: (process.env.ORACLE_HOST || process.env.OCI_INSTANCE_IP || '').trim(),
+    oracleSshPort: Number(process.env.ORACLE_SSH_PORT || '22') || 22,
+    oracleSshUser: (process.env.ORACLE_SSH_USER || '').trim(),
+    oracleSshPrivateKey: (process.env.ORACLE_SSH_PRIVATE_KEY || '').trim(),
+    oracleSshHostSha256: (process.env.ORACLE_SSH_HOST_SHA256 || '').trim(),
   };
 }
 
@@ -266,6 +276,11 @@ export function getSecretsInventory(cfg: ServerConfig = loadServerConfig()): Sec
       configured: cfg.githubToken.length > 0,
       requiredFor: `Automatyczna synchronizacja obustronna z ${cfg.githubRepo} (${cfg.githubBranch})`,
     },
+    {
+      name: 'ORACLE_HOST / ORACLE_SSH_USER / KEY',
+      configured: Boolean(cfg.oracleHost && cfg.oracleSshUser && cfg.oracleSshPrivateKey),
+      requiredFor: 'Automatyczna migracja SSH/SFTP na instancję Oracle Cloud Always Free (ARM64 / AMD64)',
+    },
   ];
 }
 
@@ -284,6 +299,7 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.githubToken,
     cfg.githubWebhookSecret,
     cfg.vesselSshPrivateKey,
+    cfg.oracleSshPrivateKey,
     cfg.vesselMcpToken,
     cfg.vesselAgentToken,
     cfg.relayAgentToken,

@@ -83,6 +83,38 @@ export interface EbonHawk28MigrationReport {
   checkedAt: string;
 }
 
+export interface OracleMigrationReport {
+  status:
+    | 'BLOCKED_MISSING_ORACLE_CREDENTIALS'
+    | 'BLOCKED_INVALID_TARGET_HOST'
+    | 'SSH_UNREACHABLE'
+    | 'DEPLOYED_VERIFIED'
+    | 'FAILED';
+  targetHost: string | null;
+  sshUser: string | null;
+  sshConnected: boolean;
+  ociMetadataVerified: boolean;
+  architecture: string | null;
+  osName: string | null;
+  healthVerified: boolean;
+  publicUrl: string | null;
+  missingSecrets: string[];
+  readyArtifacts: Array<{ path: string; present: boolean; syntaxOk: boolean }>;
+  stateSnapshotSummary: {
+    chatMessagesCount: number;
+    agentMemoryCount: number;
+    taskQueueCount: number;
+    approxJsonKb: number;
+  };
+  freeTierRecommendations: Array<{
+    shape: string;
+    specs: string;
+    cost: string;
+  }>;
+  steps: Array<{ step: string; ok: boolean; detail: string }>;
+  checkedAt: string;
+}
+
 export type AcceptanceKey =
   | 'EXTERNAL_VM_VERIFIED'
   | 'DEBIAN_13_INSTALLED'
