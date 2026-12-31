@@ -37,18 +37,18 @@ test('no legacy worker or shared token can be modified',async()=>{
 
 test('startup repair runs once, reconnects only after verified credentials',async()=>{
   let repaired=false;const names:string[]=[];let reconnected=0;
-  const controller=createRelayAutoProvisioner({env,reconnect:async()=>{reconnected++;return true;},transport:async(input,init)=>{
+  const controller=createRelayAutoProvisioner({env:{...env,RELAY_CHATGPT_TOKEN:''},reconnect:async()=>{reconnected++;return true;},transport:async(input,init)=>{
     const url=String(input);
     if(url.includes('api.cloudflare.com')){
       const body=JSON.parse(String(init?.body));names.push(body.name);
-      if(names.length===2)repaired=true;
+      if(names.length===1)repaired=true;
       return Response.json({success:true});
     }
     if(!repaired)return Response.json({code:url.endsWith('/poll')?'RELAY_AGENT_TOKEN_UNCONFIGURED':'RELAY_CLIENT_TOKENS_UNCONFIGURED'},{status:503});
     return url.endsWith('/poll')?Response.json({code:'INVALID_REQUEST'},{status:400}):Response.json({ok:true,agentOnline:false});
   }});
   await Promise.all([controller.start(),controller.start()]);
-  assert.deepEqual(names,['RELAY_AGENT_TOKEN','RELAY_CHATGPT_TOKEN']);
+  assert.deepEqual(names,['RELAY_AGENT_TOKEN']);
   assert.equal(reconnected,1);assert.equal(controller.status().state,'verified');assert.equal(controller.status().agentOnline,true);
   assert.ok(!JSON.stringify(controller.status()).includes(env.RELAY_AGENT_TOKEN));
 });

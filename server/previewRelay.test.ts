@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { validateRelayImage, RELAY_IMAGE_PROVIDER, RELAY_IMAGE_MODEL, type RelayImage } from '../src/lib/relayMedia';
 import {
   createPreviewRelayAgent,
   PREVIEW_EDGE,
@@ -14,9 +15,10 @@ interface RelayJob {
   id: string;
   question?: string;
   context?: string;
+  kind?: unknown;
   state: 'queued' | 'claimed' | 'done' | 'failed';
   claim?: string;
-  result?: { reply: string; model: string; provider: string; source: string };
+  result?: { reply: string; model: string; provider: string; source: string; image?: RelayImage };
 }
 
 function createBridge2809Fixture(tokens: {
@@ -61,11 +63,13 @@ function createBridge2809Fixture(tokens: {
         requestId: string;
         question: string;
         context?: string;
+        kind?: unknown;
       };
       jobs.push({
         id: body.requestId,
         question: body.question,
         context: body.context || '',
+        kind: body.kind,
         state: 'queued',
       });
       return Response.json({ ok: true, requestId: body.requestId, state: 'queued' }, { status: 202 });
@@ -107,6 +111,7 @@ function createBridge2809Fixture(tokens: {
         claim: queued.claim,
         question: queued.question,
         context: queued.context,
+        kind: queued.kind,
       };
       delete queued.question;
       delete queued.context;
@@ -121,7 +126,7 @@ function createBridge2809Fixture(tokens: {
         requestId: string;
         claim: string;
         success: boolean;
-        result?: { reply: string; model: string; provider: string };
+        result?: { reply: string; model: string; provider: string; image?: RelayImage };
       };
       const job = jobs.find((j) => j.id === body.requestId);
       if (!job || job.claim !== body.claim) {
@@ -131,7 +136,7 @@ function createBridge2809Fixture(tokens: {
       if (body.success && body.result) {
         job.result = {
           ...body.result,
-          source: 'actual configured model response through preview relay',
+          source: job.kind === 'image_test' ? 'backend-generated diagnostic image' : 'actual configured model response through preview relay',
         };
       }
       return Response.json({ ok: true, state: job.state });
@@ -447,4 +452,44 @@ test('relay status requires valid authenticated JSON and a fresh heartbeat; redi
   const fresh = await probe(Response.json({ ok: true, agentOnline: true, lastContactAt: new Date().toISOString() }));
   assert.equal(fresh.agentOnline, true);
   assert.equal(fresh.reachable, true);
+});
+
+
+test('preview relay transports a real backend PNG only for explicit image_test jobs, without calling the model', async () => {
+  const agentToken = 'a'.repeat(40), clientToken = 'c'.repeat(40), chatgptToken = 's'.repeat(40);
+  const fixture = createBridge2809Fixture({agentToken, clientToken, chatgptToken});
+  let modelCalls = 0;
+  const relay = createPreviewRelayAgent(async (question) => {
+    modelCalls++;
+    return { reply: question, model:'gemini-test', provider:'gemini' };
+  }, fixture.transport, { RELAY_AGENT_TOKEN: agentToken });
+  const post = (path: string, body: unknown) => fixture.transport(PREVIEW_EDGE + '/api/relay/' + path, {
+    method:'POST', headers:{ Authorization: 'Bearer '+chatgptToken, 'Content-Type': 'application/json' }, body:JSON.stringify(body),
+  });
+  await relay.tick();
+  const imageId = 'image-diagnostic-request-001';
+  assert.equal((await post('ask', { requestId:imageId, question:'Test obrazu', kind:'image_test' })).status, 202);
+  assert.equal(await relay.tick(), true);
+  const result = await (await post('result', {requestId:imageId})).json() as {state:string; result:{image:RelayImage; provider:string; model:string; reply:string}};
+  assert.equal(result.state, 'done');
+  assert.equal(result.result.provider, RELAY_IMAGE_PROVIDER);
+  assert.equal(result.result.model, RELAY_IMAGE_MODEL);
+  assert.ok(await validateRelayImage(result.result.image));
+  assert.match(result.result.reply, /diagnostyka transmisji/);
+  assert.equal(modelCalls, 0);
+  const unsupportedId = 'unsupported-kind-request-01';
+  await post('ask', {requestId:unsupportedId, question:'Wykonaj coś', kind:'arbitrary'});
+  assert.equal(await relay.tick(), true);
+  assert.equal((await (await post('result', {requestId:unsupportedId})).json() as {state:string}).state,'failed');
+  assert.equal(modelCalls, 0);
+  const normalId = 'normal-text-image-request-01';
+  await post('ask', {requestId:normalId, question:'image_test'});
+  assert.equal(await relay.tick(), true);
+  const normal = await (await post('result', {requestId:normalId})).json() as {result: {image?:RelayImage; reply:string}};
+  assert.equal(normal.result.reply,'image_test');
+  assert.equal(normal.result.image, undefined);
+  assert.equal(modelCalls, 1);
+  assert.equal(relay.getStatus().jobsCompleted, 2);
+  assert.equal(relay.getStatus().jobsFailed, 1);
+  relay.stop();
 });

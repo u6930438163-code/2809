@@ -5,17 +5,18 @@ import { pathToFileURL } from 'node:url';
 import { SYSTEM_2810_EDGE } from './relayEndpoint';
 const ACCOUNT = '8b4fc8cc0b4ff64c37b130683d86face';
 const CF = 'https://api.cloudflare.com/client/v4/accounts/' + ACCOUNT + '/workers/scripts/system-2810/secrets';
-type Opts = { env?:NodeJS.ProcessEnv; transport?:typeof fetch; apply?:boolean };
+type Opts = { env?:NodeJS.ProcessEnv; transport?:typeof fetch; apply?:boolean; agentOnly?:boolean };
 const forbidden = ['OPERATOR_TOKEN','MCP_AUTH_TOKEN','MCP_WRITE_TOKEN','CF_EDGE_MCP_TOKEN','BACKEND_AUTH_TOKEN','CF_EDGE_BACKEND_TOKEN','GEMINI_API_KEY','GITHUB_TOKEN','CLOUDFLARE_API_TOKEN','GPT_OSS_API_KEY','VLLM_API_KEY','VLLM_FALLBACK_API_KEY','ORIGIN_2809_TOKEN','OPERATOR_SETUP_KEY','EBON_HAWK_28_MCP_TOKEN','ALEX_1_MCP_TOKEN','GMAIL_REFRESH_TOKEN','GMAIL_CLIENT_SECRET'];
 export async function provisionRelay2810(options: Opts = {}) {
   const env = options.env ?? process.env, transport = options.transport ?? fetch;
-  const agent = env.RELAY_AGENT_TOKEN?.trim() || '', client = env.RELAY_CHATGPT_TOKEN?.trim() || '';
+  const agentOnly=options.agentOnly===true;
+  const agent = env.RELAY_AGENT_TOKEN?.trim() || '', client = agentOnly?'':env.RELAY_CHATGPT_TOKEN?.trim() || '';
   const token = env.CLOUDFLARE_API_TOKEN?.trim() || '';
   const errors: string[] = [];
   if (env.PREVIEW_RELAY_EDGE_URL?.trim().replace(/\/+$/,'') !== SYSTEM_2810_EDGE) errors.push('SET_EXPLICIT_PREVIEW_RELAY_EDGE_URL_TO_SYSTEM_2810');
-  if (agent.length < 32 || client.length < 32) errors.push('PERSIST_DISTINCT_RELAY_SECRETS_IN_AI_STUDIO');
+  if (agent.length < 32 || (!agentOnly&&client.length < 32)) errors.push(agentOnly?'PERSIST_RELAY_AGENT_TOKEN_IN_AI_STUDIO':'PERSIST_DISTINCT_RELAY_SECRETS_IN_AI_STUDIO');
   const reserved = forbidden.map(k=>env[k]?.trim()).filter(Boolean);
-  if (agent === client || reserved.includes(agent) || reserved.includes(client)) errors.push('RELAY_CREDENTIAL_SCOPE_COLLISION');
+  if (reserved.includes(agent)||(!agentOnly&&(agent===client||reserved.includes(client)))) errors.push('RELAY_CREDENTIAL_SCOPE_COLLISION');
   if (env.CLOUDFLARE_ACCOUNT_ID !== ACCOUNT || !token) errors.push('CLOUDFLARE_ADMIN_CREDENTIALS_REQUIRED');
   if (errors.length) return { ok:false, errors, changed:[] };
   async function send(url:string,init:RequestInit) {
@@ -25,13 +26,13 @@ export async function provisionRelay2810(options: Opts = {}) {
   async function probe() {
     // Invalid poll body: authorized requests yield HTTP 400 before any claim/heartbeat.
     const a=await send(SYSTEM_2810_EDGE+'/api/relay/agent/poll',{method:'POST',headers:{Authorization:'Bearer '+agent,'Content-Type':'application/json'},body:'null'});
-    const c=await send(SYSTEM_2810_EDGE+'/api/relay/status',{method:'GET',headers:{Authorization:'Bearer '+client,Accept:'application/json'}});
+    const c=agentOnly?{status:0,body:{} as Record<string,unknown>}:await send(SYSTEM_2810_EDGE+'/api/relay/status',{method:'GET',headers:{Authorization:'Bearer '+client,Accept:'application/json'}});
     return {
       agentVerified:a.status===400&&a.body.code==='INVALID_REQUEST',agentStatus:a.status,
-      clientVerified:c.status===200&&c.body.ok===true&&typeof c.body.agentOnline==='boolean',clientStatus:c.status,
+      clientVerified:!agentOnly&&c.status===200&&c.body.ok===true&&typeof c.body.agentOnline==='boolean',clientStatus:agentOnly?null:c.status,
       agentOnline:c.status===200&&c.body.ok===true&&c.body.agentOnline===true,
       repairableAgent:(a.status===401&&a.body.code==='INVALID_RELAY_AGENT_TOKEN')||(a.status===503&&a.body.code==='RELAY_AGENT_TOKEN_UNCONFIGURED'),
-      repairableClient:(c.status===401&&c.body.code==='INVALID_RELAY_CLIENT_TOKEN')||(c.status===503&&c.body.code==='RELAY_CLIENT_TOKENS_UNCONFIGURED')
+      repairableClient:!agentOnly&&((c.status===401&&c.body.code==='INVALID_RELAY_CLIENT_TOKEN')||(c.status===503&&c.body.code==='RELAY_CLIENT_TOKENS_UNCONFIGURED'))
     };
   }
   const changed:string[]=[];
@@ -49,7 +50,7 @@ export async function provisionRelay2810(options: Opts = {}) {
       }
       verified=await probe();
     }
-    return {ok:verified.agentVerified&&verified.clientVerified,changed,verified,mode:options.apply?'apply':'check'};
+    return {ok:verified.agentVerified&&(agentOnly||verified.clientVerified),changed,verified,mode:options.apply?'apply':'check'};
   } catch { return {ok:false,errors:['RELAY_OR_CLOUDFLARE_UNAVAILABLE'],changed}; }
 }
 
@@ -81,7 +82,7 @@ export function createRelayAutoProvisioner(options:StartupOptions) {
     }
     state={...state,state:'running',reason:null,checkedAt:new Date().toISOString()};
     try {
-      const result=await provisionRelay2810({env,transport:options.transport,apply:true});
+      const result=await provisionRelay2810({env,transport:options.transport,apply:true,agentOnly:true});
       if(stopped)return state;
       const verified=Boolean(result.ok);
       state={...state,state:verified?'verified':result.errors?.length?'blocked':'failed',
@@ -105,7 +106,7 @@ export function createRelayAutoProvisioner(options:StartupOptions) {
 
 if(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // Do not load ephemeral .env: only secrets already injected in the runtime.
-  const result=await provisionRelay2810({apply:process.argv.includes('--apply')});
+  const result=await provisionRelay2810({apply:process.argv.includes('--apply'),agentOnly:!process.argv.includes('--repair-client')});
   console.log(JSON.stringify(result,null,2));
   process.exitCode=result.ok?0:1;
 }

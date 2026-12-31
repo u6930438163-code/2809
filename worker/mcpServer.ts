@@ -9,6 +9,7 @@ import {
   verifyWorkerApiAuth,
 } from './security';
 import type { System2810Env } from './types';
+import { validateRelayImage } from '../src/lib/relayMedia';
 
 export const WORKER_SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
@@ -86,13 +87,14 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'si2809_ask',
-    description: 'Kieruje tekst do skonfigurowanego backendu Bastilla Mitek lub kolejkuje żądanie przez uwierzytelniony relay; wynik pod requestId.',
+    description: 'Kieruje tekst do skonfigurowanego backendu Bastilla Mitek lub kolejkuje żądanie przez uwierzytelniony relay; wynik pod requestId; kind=image_test zleca bezpieczny test PNG do Bastilli bez inferencji.',
     inputSchema: {
       type: 'object',
       properties: {
         question: { type: 'string', maxLength: 2000 },
         context: { type: 'string', maxLength: 8000 },
         requestId: { type: 'string', maxLength: 128 },
+        kind: { type: 'string', enum: ['text', 'image_test'] },
       },
       required: ['question'],
       additionalProperties: false,
@@ -101,7 +103,7 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'si2809_result',
-    description: 'Odczytuje wynik lub status żądania wykonanego przez si2809_ask z trwałej pamięci Durable Object.',
+    description: 'Odczytuje wynik/status si2809_ask z Durable Object; zwraca prawdziwy blok obrazu PNG dla zweryfikowanego testu.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -587,11 +589,12 @@ async function queueRelay(
   env: System2810Env,
   requestId: string,
   question: string,
-  context: string
+  context: string,
+  kind?: 'image_test'
 ): Promise<WorkerToolResult> {
   if (!relayAgentConfigured(env)) return toolFailure('RELAY_AGENT_TOKEN_UNCONFIGURED_OR_COLLISION', 'system-2810-do');
   const response = await stub.fetch('https://do.internal/do/relay/ask', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, question, context }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, question, context, ...(kind ? { kind } : {}) }),
   });
   const result = asRecord(await response.json().catch(() => null));
   const ok = response.ok && result?.ok === true;
@@ -827,6 +830,13 @@ export async function callWorkerMcpTool(
       const requestId = typeof args.requestId === 'string' ? args.requestId.trim() : `req_${crypto.randomUUID().replace(/-/g, '')}`;
       if (name === 'si2809_ask' && !stub) return toolFailure('DO_MISSING');
 
+      if (args.kind !== undefined && args.kind !== 'text' && args.kind !== 'image_test') return toolFailure('INVALID_RELAY_KIND');
+      if (args.kind === 'image_test') {
+        if (name !== 'si2809_ask' || !stub) return toolFailure('IMAGE_TEST_REQUIRES_RELAY');
+        // Explicit diagnostic jobs always travel to the authenticated Bastilla
+        // relay; never silently replace them with a model or Worker image.
+        return queueRelay(stub, env, requestId, question, context, 'image_test');
+      }
       // Never re-run a model for a known request ID; callers retrieve the stored
       // result explicitly. A relay queue uses its own atomic deduplication.
       if (name === 'si2809_ask' && stub && (getVllmConfig(env).configured || getOriginConfig(env).configured)) {
@@ -1149,13 +1159,34 @@ export async function handleWorkerMcpJsonRpc(
         requestUrl,
         principal
       );
+      const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/png' }> = [];
+      let output = res.output;
+      let toolOk = res.ok;
+      if (params.name.trim() === 'si2809_result' && res.ok) {
+        const envelope = asRecord(output);
+        const result = asRecord(envelope?.result);
+        if (result?.image !== undefined || (envelope?.kind === 'image_test' && envelope.state === 'done')) {
+          const image = envelope?.kind === 'image_test' && envelope.state === 'done' && result?.provider === 'bastilla-local-diagnostic' && result.model === 'none'
+            ? await validateRelayImage(result.image) : null;
+          if (!image) {
+            output = { ok: false, code: 'IMAGE_INTEGRITY_FAILURE' };
+            toolOk = false;
+          } else {
+            // Keep the text metadata compact; the actual image is carried once
+            // as an MCP-native image content block.
+            output = { ...envelope, result: { ...result, image: { mimeType: image.mimeType, sha256: image.sha256 } } };
+            content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+          }
+        }
+      }
+      content.unshift({ type: 'text', text: JSON.stringify(output, null, 2) });
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(res.output, null, 2) }],
-          isError: !res.ok,
-          meta: { hostId: res.hostId, exitCode: res.exitCode },
+          content,
+          isError: !toolOk,
+          meta: { hostId: res.hostId, exitCode: toolOk ? res.exitCode : 1 },
         },
       };
     }

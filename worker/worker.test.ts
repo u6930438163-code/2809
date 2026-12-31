@@ -803,3 +803,124 @@ test('Worker direct mode uses only explicit external vLLM and validates model-li
   assert.equal(repeated.error, true);
   assert.equal(calls, 2);
 });
+
+test('authenticated image transport returns true PNG only, validates the relay image and emits native MCP image content', async (t) => {
+  const { makeRelayTestImage, validateRelayImage } = await import('../src/lib/relayMedia');
+  const { env, tokens, close } = makeEnv({
+    // image_test must never call a direct model even when one is configured.
+    VLLM_BASE_URL: 'https://trusted-vllm.example/v1',
+    VLLM_MODEL: 'openai/gpt-oss-20b',
+  });
+  t.after(close);
+  let externalCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { externalCalls++; throw Error('unexpected network or model call'); });
+  const base = 'https://system-2810.bastilla-u6930438163.workers.dev';
+  const client = tokens.chatgpt;
+  const agent = tokens.relayAgent;
+  const req = (path: string, method: 'GET' | 'POST', token?: string, body?: unknown) => handleWorkerFetch(new Request(base + path, {
+    method,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  }), env);
+  const post = (path: string, token: string, body: unknown) => req('/api/relay/' + path, 'POST', token, body);
+  const expected = await makeRelayTestImage();
+
+  // A private diagnostic verifies only the Worker transport, no backend heartbeat required.
+  assert.equal((await req('/api/relay/media-test', 'GET')).status, 401);
+  assert.equal((await req('/api/relay/media-test', 'GET', agent)).status, 403);
+  const savedDo = env.SYSTEM_2810_DO;
+  delete env.SYSTEM_2810_DO;
+  const mediaResponse = await req('/api/relay/media-test', 'GET', client);
+  env.SYSTEM_2810_DO = savedDo;
+  assert.equal(mediaResponse.status, 200);
+  assert.equal(mediaResponse.headers.get('Cache-Control'), 'no-store');
+  const media = await mediaResponse.json() as { ok: boolean; source: string; agent: string; inferenceUsed: boolean; image: unknown };
+  assert.equal(media.ok, true);
+  assert.equal(media.source, 'system-2810 worker transport only');
+  assert.equal(media.agent, 'system-2810-worker');
+  assert.equal(media.inferenceUsed, false);
+  assert.deepEqual(await validateRelayImage(media.image), expected);
+  assert.equal((await req('/api/relay/media-test', 'POST', client, {})).status, 405);
+
+  const requestId = 'image_test_req_2809';
+  const question = 'Wygeneruj diagnostyczny PNG';
+  const ask = { requestId, question, kind: 'image_test' };
+  const offline = await post('ask', client, ask);
+  assert.equal(offline.status, 503);
+  assert.equal((await offline.json() as { code: string }).code, 'PREVIEW_OFFLINE');
+  assert.equal((await post('agent/poll', client, {})).status, 401);
+  assert.equal((await post('agent/poll', agent, {})).status, 200);
+  assert.equal((await post('ask', client, { ...ask, kind: 'other' })).status, 400);
+  const queued = await post('ask', client, ask);
+  assert.equal(queued.status, 202);
+  assert.equal((await queued.json() as { kind: string }).kind, 'image_test');
+  // Different kind with same request ID is a conflict, not a second job.
+  assert.equal((await post('ask', client, { requestId, question, kind: 'text' })).status, 409);
+  assert.equal((await post('store-direct', client, { requestId, question, result: { image: expected } })).status, 404);
+
+  // The MCP ask also bypasses the configured direct inference endpoint.
+  const callMcp = async (name: string, args: Record<string, unknown>) => {
+    const response = await req('/mcp', 'POST', tokens.mcpRead, {
+      jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: args },
+    });
+    return (await response.json()) as { result: { isError: boolean; content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> } };
+  };
+  const duplicate = await callMcp('si2809_ask', ask);
+  assert.equal(duplicate.result.isError, false);
+  assert.equal(JSON.parse(duplicate.result.content[0].text || '').state, 'queued');
+
+  const polled = await (await post('agent/poll', agent, {})).json() as { job: { requestId: string; claim: string; kind: string } };
+  assert.equal(polled.job.kind, 'image_test');
+  assert.equal(polled.job.requestId, requestId);
+  const completionBase = { requestId, claim: polled.job.claim, success: true };
+  const result = { reply: 'Test diagnostyczny PNG bez inferencji', model: 'none', provider: 'bastilla-local-diagnostic', image: expected };
+  // Clients and fabricated provider claims cannot complete jobs, even with image bytes.
+  assert.equal((await post('agent/complete', client, { ...completionBase, result })).status, 401);
+  const falselyLabeled = await post('agent/complete', agent, { ...completionBase, result: { ...result, provider: 'gemini', model: 'gemini-3.5-flash-lite' } });
+  assert.equal(falselyLabeled.status, 400);
+  assert.equal((await falselyLabeled.json() as { code: string }).code, 'INVALID_IMAGE_TEST_PROVENANCE');
+  const corrupted = await post('agent/complete', agent, { ...completionBase, result: { ...result, image: { ...expected, sha256: '0'.repeat(64) } } });
+  assert.equal(corrupted.status, 400);
+  assert.equal((await corrupted.json() as { code: string }).code, 'INVALID_IMAGE_RESULT');
+  assert.equal((await post('agent/complete', agent, { ...completionBase, result })).status, 200);
+
+  const received = await (await post('result', client, { requestId })).json() as {
+    kind: string; state: string; result: { image: unknown; provider: string; model: string; source: string };
+  };
+  assert.equal(received.kind, 'image_test');
+  assert.equal(received.state, 'done');
+  assert.equal(received.result.model, 'none');
+  assert.equal(received.result.provider, 'bastilla-local-diagnostic');
+  assert.match(received.result.source, /no inference/);
+  assert.deepEqual(await validateRelayImage(received.result.image), expected);
+
+  const mcp = await callMcp('si2809_result', { requestId });
+  assert.equal(mcp.result.isError, false);
+  assert.equal(mcp.result.content.length, 2);
+  assert.deepEqual(mcp.result.content[1], { type: 'image', data: expected.data, mimeType: 'image/png' });
+  assert.equal(JSON.parse(mcp.result.content[0].text || '').result.image.sha256, expected.sha256);
+  assert.ok(!mcp.result.content[0].text?.includes(expected.data));
+
+  // Existing text jobs cannot smuggle an image; a correct text completion still works.
+  const textId = 'normal_text_req_2809';
+  assert.equal((await post('ask', client, { requestId: textId, question: '17+25' })).status, 202);
+  const textJob = await (await post('agent/poll', agent, {})).json() as { job: { requestId: string; claim: string; kind?: string } };
+  assert.equal(textJob.job.kind, undefined);
+  const textResult = { reply: '42', provider: 'gemini', model: 'gemini-3.5-flash-lite' };
+  const finishText = { requestId: textId, claim: textJob.job.claim, success: true };
+  const unexpectedImage = await post('agent/complete', agent, { ...finishText, result: { ...textResult, image: expected } });
+  assert.equal(unexpectedImage.status, 400);
+  assert.equal((await unexpectedImage.json() as { code: string }).code, 'UNEXPECTED_IMAGE_RESULT');
+  assert.equal((await post('agent/complete', agent, { ...finishText, result: textResult })).status, 200);
+  const textMcp = await callMcp('si2809_result', { requestId: textId });
+  assert.deepEqual(textMcp.result.content.map(c => c.type), ['text']);
+  assert.equal(JSON.parse(textMcp.result.content[0].text || '').result.reply, '42');
+  assert.equal(externalCalls, 0);
+
+  // The prior content-retention limit also applies to the private image bytes.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 11 * 60_000);
+  const expired = await post('result', client, { requestId });
+  assert.equal(expired.status, 410);
+  assert.equal((await expired.json() as { code: string }).code, 'RESULT_EXPIRED');
+});
