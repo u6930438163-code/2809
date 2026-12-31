@@ -1,0 +1,20 @@
+[Unit]
+Description=Bastilla live VM boot proof (no jobs, read-only status)
+ConditionKernelCommandLine=boot=live
+ConditionVirtualization=qemu
+After=bastilla-autonomous.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/bastilla-live-boot-proof
+TimeoutStartSec=240
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

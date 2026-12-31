@@ -6,7 +6,7 @@ Experimental Debian 13 derivative. Existing SYSTEM 2810 GUI, MCP, models, memory
 
 | Component | Real implementation | Current verification boundary |
 |---|---|---|
-| Distribution | `distro/bastilla-os/`: native Debian package, live-build ISO, signed Debian APT sources, verified base cloud image recipes, QCOW2/RAW, SSH public-key cloud-init, package profiles | Rootless DEB construction/extraction and seed tests; ISO builds and VM boot require a disposable authorized host |
+| Distribution | `distro/bastilla-os/`: native Debian package, live-build ISO, signed Debian APT sources, verified base cloud image recipes, QCOW2/RAW, SSH public-key cloud-init, package profiles | Rootless DEB, seed tests and first successful core ISO build; actual VM boot and install tests pending |
 | Host | `deploy/debian13/`: dedicated non-root backend systemd unit, loopback listener, root-managed release paths | Configuration; not a provisioned VM or host |
 | Autonomous daemon | `deploy/daemon/`: SQLite WAL, leased idempotent jobs, bounded worker pool and local Unix socket | Queue/scheduler tests; actual systemd supervision and socket deployment must be exercised on normal Linux |
 | Command engine | `command-engine/`: narrow local typed operations, owner approvals, audit, no unrestricted shell | Regression tests; not installed as root or publicly exposed |
@@ -30,3 +30,9 @@ An actual authorized Debian 13 VM or physical host with persistent SSD, SSH key 
 ## First experiment release
 
 Do not label the current Debian image recipe or core package as stable until the full artifact and install/deployment checks complete. See the component README files for exact commands, limitations and evidence.
+
+## First ISO build evidence — 2026-12-31
+
+[GitHub Actions 52887772478](https://github.com/u6930438163-code/2809/actions/runs/52887772478) built `bastilla-os-2810-amd64.iso` from commit `44dd752ae85fee1a29e8e979133fca42e3a63c64`. The core-profile ISO had 831,504 2,048-byte sectors (1,702,920,192 bytes); its SHA-256 was `4460c446793253d85a33ba01576c6b8436bb196a03c70021a4d1460048cced04`. The build asserted BIOS and UEFI El Torito entries, installer files and the core package in the actual filesystem. The actual manifest contained 405 binary Debian packages. The original security gate reported 2,632 binary-package/CVE matches and zero blocking high/critical matches. This is not a claim of zero vulnerabilities. The image was not uploaded (storage cost protection) and the successful build was not an actual boot/installation test.
+
+The next experimental build adds serial evidence from separate disposable QEMU BIOS and UEFI guests and explicitly verifies the daemon's local IPC. Public binary redistribution requires corresponding-source and package license compliance; see [Debian's vendor license guidance](https://www.debian.org/CD/vendors/legal). Do not use CI as an indefinite production VM.

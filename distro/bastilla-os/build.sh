@@ -166,7 +166,7 @@ build_iso() {
       --mirror-binary-security https://security.debian.org/debian-security --mirror-debian-installer https://deb.debian.org/debian \
       --firmware-chroot true --firmware-binary true --uefi-secure-boot auto \
       --checksums sha256 --build-with-chroot true --initsystem systemd \
-      --bootappend-live 'boot=live components username=bastilla hostname=bastilla-2810' \
+      --bootappend-live 'boot=live components username=bastilla hostname=bastilla-2810 console=tty0 console=ttyS0,115200n8' \
       --iso-application 'Bastilla OS 2810 (Debian 13)' --iso-publisher 'Bastilla OS' --iso-volume 'BASTILLA2810_AMD64'
     mkdir -p config/package-lists config/packages.chroot config/hooks/live config/includes.chroot/var/lib
     package_list > config/package-lists/bastilla.list.chroot
@@ -175,6 +175,10 @@ build_iso() {
     # SSH on live/installed ISO is disabled by default; operator enables after provisioning.
     cp -- "$here/live-hardening.hook.chroot" config/hooks/live/0999-bastilla.hook.chroot
     chmod 0755 config/hooks/live/0999-bastilla.hook.chroot
+    install -D -m 0755 "$here/ci/live-boot-proof.sh" config/includes.chroot/usr/libexec/bastilla-live-boot-proof
+    install -D -m 0644 "$here/ci/live-boot-proof.service" config/includes.chroot/etc/systemd/system/bastilla-live-boot-proof.service
+    mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
+    ln -s ../bastilla-live-boot-proof.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/bastilla-live-boot-proof.service
     lb build
   )
   mapfile -d '' -t isos < <(find "$build" -maxdepth 1 -type f -name '*.iso' -print0)
