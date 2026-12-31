@@ -89,7 +89,10 @@ export interface System2810Env {
   OPERATOR_TOKEN?: string;
   MCP_AUTH_TOKEN?: string;
   MCP_WRITE_TOKEN?: string;
-  RELAY_AGENT_TOKEN?: string;
+  RELAY_AGENT_TOKEN?: string; // legacy AI Studio only
+  RELAY_AISTUDIO_AGENT_TOKEN?: string;
+  RELAY_DEBIAN_AGENT_TOKEN?: string;
+  RELAY_PRIMARY_HOST?: string;
   RELAY_CHATGPT_TOKEN?: string;
 
   // Optional Cloudflare Tunnel origin pointing to independent Node backend (SYSTEM 2810 fallback / PDF / SSH / vLLM)
