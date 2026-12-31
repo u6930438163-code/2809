@@ -327,15 +327,35 @@ export function updateTaskResult(
   ).run(status, lastOutput, retries, new Date().toISOString(), id);
 }
 
+function scrubSecretsInValue(val: string): string {
+  let res = val;
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/KEY|TOKEN|PASSWORD|SECRET|CREDENTIAL/i.test(k) && v && v.length >= 8) {
+      res = res.split(v).join('[REDACTED]');
+    }
+  }
+  return res;
+}
+
 export function exportFullState(clientStorage?: Record<string, unknown>) {
   return {
     exportedAt: new Date().toISOString(),
     project: 'SYSTEM_2810',
     databaseEngine: 'node:sqlite',
     databasePath: DB_PATH,
-    chatMessages: listChatMessages(),
-    agentMemory: listAgentMemory(),
-    taskQueue: listBackgroundTasks(),
+    chatMessages: listChatMessages().map((m) => ({
+      ...m,
+      content: scrubSecretsInValue(m.content),
+    })),
+    agentMemory: listAgentMemory().map((entry) => ({
+      ...entry,
+      value: scrubSecretsInValue(entry.value),
+    })),
+    taskQueue: listBackgroundTasks().map((t) => ({
+      ...t,
+      command: scrubSecretsInValue(t.command),
+      lastOutput: scrubSecretsInValue(t.lastOutput),
+    })),
     clientStorage: clientStorage || {},
   };
 }

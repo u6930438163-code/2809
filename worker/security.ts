@@ -4,11 +4,14 @@ export function buildWorkerSecurityHeaders(isApi = true): Record<string, string>
   const headers: Record<string, string> = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
   };
   if (isApi) {
-    headers['Cache-Control'] = 'no-store';
+    headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, proxy-revalidate';
+    headers['Pragma'] = 'no-cache';
     headers['X-Frame-Options'] = 'DENY';
+    headers['Cross-Origin-Resource-Policy'] = 'same-origin';
   }
   return headers;
 }
