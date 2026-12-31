@@ -13,11 +13,13 @@ if (!modulesDirectory || !fs.existsSync(modulesDirectory)) {
 
 const resolvedModulesDirectory = path.resolve(modulesDirectory);
 const runtimeRequire = createRequire(path.join(path.dirname(resolvedModulesDirectory), 'server.mjs'));
-const runtimeDependencies = ['dotenv', 'express', 'vite'];
+const runtimeDependencies = ['dotenv', 'express', 'vite', '@google/genai', '@modelcontextprotocol/sdk/server/mcp.js', '@modelcontextprotocol/sdk/server/streamableHttp.js', 'zod', 'fflate'];
 
 for (const dependency of runtimeDependencies) {
   try {
-    runtimeRequire.resolve(dependency);
+    const resolved=runtimeRequire.resolve(dependency);
+    const relative=path.relative(resolvedModulesDirectory,fs.realpathSync(resolved));
+    if(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('outside packaged node_modules');
   } catch (error) {
     console.error(`check-runtime-deps: runtime dependency "${dependency}" cannot be resolved.`);
     process.exit(1);

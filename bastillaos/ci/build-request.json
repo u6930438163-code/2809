@@ -1,1 +1,1 @@
-{"profile":"original-full-kde","reason":"First proof build of full original BastillaOS on the dedicated branch"}
+{"profile":"original-full-kde","reason":"Retry after fixing independently reproduced missing packaged runtime dependencies and isolating package tests"}

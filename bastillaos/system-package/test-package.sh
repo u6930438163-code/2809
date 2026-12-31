@@ -3,7 +3,10 @@ set -eu
 
 PACKAGE_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$PACKAGE_DIR/../.." && pwd)
-WORK_DIR="$PACKAGE_DIR/.test-work"
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/bastillaos-isolated-package.XXXXXXXX")
+# Do not extract beneath the source checkout: Node would resolve omitted runtime
+# packages from the ancestor development node_modules, masking a broken DEB.
+case "$(realpath "$WORK_DIR")/" in "$(realpath "$REPO_ROOT")/"*) echo "test-package: isolated directory must be outside source checkout" >&2; exit 1 ;; esac
 SERVER_PID=
 cleanup() {
   if [ -n "$SERVER_PID" ]; then
@@ -13,7 +16,6 @@ cleanup() {
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT HUP INT TERM
-rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/out" "$WORK_DIR/build"
 
 if [ ! -d "$REPO_ROOT/node_modules" ]; then
@@ -32,7 +34,7 @@ if [ -z "${SERVER_BUNDLE:-}" ]; then
 fi
 SERVER_BUNDLE="$SERVER_BUNDLE" OUTPUT_DIR="$WORK_DIR/out" \
   "$PACKAGE_DIR/build-package.sh"
-DEB="$WORK_DIR/out/bastillaos-system_1.1.0_amd64.deb"
+DEB="$WORK_DIR/out/bastillaos-system_1.1.1_amd64.deb"
 [ -f "$DEB" ] || { echo "test-package: package was not built." >&2; exit 1; }
 
 PACKAGE_INFO=$(dpkg-deb -f "$DEB")
@@ -50,6 +52,10 @@ for required in \
   usr/lib/bastillaos/system/dist/index.html \
   usr/lib/bastillaos/system/node_modules/express/package.json \
   usr/lib/bastillaos/system/node_modules/vite/package.json \
+  usr/lib/bastillaos/system/node_modules/@google/genai/package.json \
+  usr/lib/bastillaos/system/node_modules/@modelcontextprotocol/sdk/package.json \
+  usr/lib/bastillaos/system/node_modules/zod/package.json \
+  usr/lib/bastillaos/system/node_modules/fflate/package.json \
   usr/libexec/bastillaos/system-service \
   usr/lib/systemd/system/bastillaos-system.service \
   usr/lib/bastillaos/without_nlp/engine.py \
@@ -146,6 +152,9 @@ grep -q 'user datastore must persist' "$STATE/exports/svl_datastore.json"
 PORT=42117
 OPERATOR_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
 export OPERATOR_TOKEN
+MCP_AUTH_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
+export MCP_AUTH_TOKEN
+export MCP_ENABLED=true MCP_NAMED_REPORTS_ENABLED=false MCP_TEXT_CHAT_ENABLED=false
 NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" LLM_PROVIDERS=none CHAT_LOCAL_FALLBACK=off SVL_LEGACY_AGENTS_ENABLED=false GEMINI_API_KEY= VLLM_BASE_URL= BASTILLA_VLLM_ENABLED=false EBON_HAWK_28_MCP_URL= EBON_HAWK_28_MCP_TOKEN= SVL_OPERATOR_TOKEN="$OPERATOR_TOKEN" \
 SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" SVL_MEMORY_DIR="$WORK_DIR/ai-memory" \
 BASTILLAOS_DEFAULTS_DIR="$DEFAULTS" \
@@ -186,6 +195,15 @@ node -e "
   if ((await rawFetch(baseUrl+'/')).status!==401) throw new Error('anonymous frontend must be denied');
   if ((await rawFetch(baseUrl+'/api/triad/command',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status!==401) throw new Error('anonymous API must be denied');
   globalThis.fetch=(url,options={})=>rawFetch(url,{...options,headers:{...options.headers,'x-svl-native-token':process.env.OPERATOR_TOKEN}});
+  const rpc=(method,params={},token=process.env.MCP_AUTH_TOKEN)=>rawFetch(baseUrl+'/mcp',{method:'POST',headers:{'content-type':'application/json','accept':'application/json, text/event-stream','authorization':'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  if((await rpc('ping',{},process.env.OPERATOR_TOKEN)).status!==401)throw new Error('Operator token must not unlock package MCP');
+  const init=await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'packaged-smoke',version:'1'}});
+  if(!init.ok||!(await init.json()).result?.serverInfo?.name)throw new Error('Packaged native MCP initialize failed');
+  const list=await rpc('tools/list');const names=(await list.json()).result?.tools?.map(t=>t.name)||[];
+  if(!list.ok||!names.includes('host_inspect')||!names.includes('named_host_report')||names.includes('bastilla_ask'))throw new Error('Packaged MCP scope mismatch');
+  const host=await rpc('tools/call',{name:'host_inspect',arguments:{}});const hostBody=await host.json();const observed=JSON.parse(hostBody.result.content[0].text);
+  if(!host.ok||!observed.hostname||observed.cpuCores<1)throw new Error('Packaged native MCP host report failed');
+
   if ((await fetch(baseUrl+'/api/kernel/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:'root grant'})})).status!==403) throw new Error('root grant must be blocked');
   if ((await fetch(baseUrl+'/api/triad/agent-messages')).status!==403) throw new Error('external agent bus must be disabled');
   const statusResponse = await fetch(baseUrl + '/api/ai/status');

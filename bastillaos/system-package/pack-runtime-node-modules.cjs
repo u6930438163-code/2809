@@ -12,7 +12,7 @@ if (!sourceModules || !destinationModules || !fs.existsSync(sourceModules)) {
 
 const sourceRoot = path.resolve(sourceModules);
 const destinationRoot = path.resolve(destinationModules);
-const requiredPackages = ['dotenv', 'express', 'vite'];
+const requiredPackages = ['dotenv', 'express', 'vite', '@google/genai', '@modelcontextprotocol/sdk', 'zod', 'fflate'];
 const visited = new Set();
 const target = { os: 'linux', cpu: 'x64', libc: 'glibc' };
 
@@ -28,21 +28,26 @@ function supportsRuntimeTarget(manifest) {
 }
 
 function resolvePackageRoot(name, fromDirectory) {
-  let entry;
-  try {
-    entry = require.resolve(name, { paths: [fromDirectory] });
-  } catch (error) {
-    return null;
-  }
-
-  let directory = path.dirname(entry);
-  while (directory !== path.dirname(directory)) {
-    const manifestPath = path.join(directory, 'package.json');
-    if (fs.existsSync(manifestPath)) {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (manifest.name === name) return { directory, manifest };
+  // Package root discovery must not depend on a CommonJS entry (an ESM-only
+  // package may expose only subpaths). Never inherit dependencies from outside
+  // the source node_modules tree or resolve against the build host.
+  const inside = (p) => {const rel=path.relative(sourceRoot,p);return rel===''||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel));};
+  if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) throw new Error('invalid package name');
+  let current = path.resolve(fromDirectory);
+  while (inside(current)) {
+    const candidates = [path.join(current,'node_modules',name)];
+    if (path.basename(current)==='node_modules') candidates.unshift(path.join(current,name));
+    for (const candidate of candidates) {
+      const manifestPath=path.join(candidate,'package.json');
+      if(!fs.existsSync(manifestPath)) continue;
+      const resolved=fs.realpathSync(candidate);
+      if(!inside(resolved)) throw new Error(`dependency "${name}" resolves outside node_modules`);
+      const manifest=JSON.parse(fs.readFileSync(path.join(resolved,'package.json'),'utf8'));
+      if(manifest.name!==name)continue;
+      return {directory:resolved,manifest};
     }
-    directory = path.dirname(directory);
+    if(current===sourceRoot)break;
+    current=path.dirname(current);
   }
   return null;
 }
@@ -74,14 +79,13 @@ function copyPackage(name, fromDirectory, required = false) {
   });
 
   const manifest = resolved.manifest;
-  const dependencies = {
-    ...manifest.dependencies,
-    ...manifest.optionalDependencies,
-    ...manifest.peerDependencies,
-  };
-  for (const dependency of Object.keys(dependencies)) {
-    copyPackage(dependency, resolved.directory);
-  }
+  const optional=manifest.optionalDependencies||{};
+  for (const dependency of Object.keys(manifest.dependencies||{}))
+    if(!Object.hasOwn(optional,dependency)) copyPackage(dependency,resolved.directory,true);
+  for (const dependency of Object.keys(optional)) copyPackage(dependency,resolved.directory,false);
+  for (const dependency of Object.keys(manifest.peerDependencies||{}))
+    copyPackage(dependency,resolved.directory,manifest.peerDependenciesMeta?.[dependency]?.optional!==true);
+
 }
 
 try {

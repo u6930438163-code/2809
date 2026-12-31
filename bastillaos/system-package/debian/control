@@ -2,7 +2,7 @@ Package: bastillaos-system
 Section: admin
 Priority: optional
 Maintainer: BastillaOS
-Version: 1.1.0
+Version: 1.1.1
 Architecture: amd64
 Depends: coreutils (>= 9.3), git, nodejs (>= 20), passwd, python3, sudo, systemd, tar
 Description: Local SVL System panel and applications

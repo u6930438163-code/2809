@@ -14,7 +14,7 @@ permissions:
   contents: read
 concurrency:
   group: original-bastillaos-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   package:
     if: github.event.repository.private == false && github.ref == 'refs/heads/bastillaos-original-2810'
