@@ -303,5 +303,70 @@ test('web_search, web_fetch and network_ping MCP tools enforce policy in read sc
   assert.equal(badPing.exitCode, 126);
 });
 
+test('Node MCP supports 2025-06-18, prompts/list, prompts/get, research engine tools/resource, and read-only scoping', async () => {
+  const init2025 = expectResult(await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'n-init',
+    method: 'initialize',
+    params: { protocolVersion: '2025-06-18' },
+  }));
+  assert.equal(init2025.protocolVersion, '2025-06-18');
+  assert.equal((init2025.capabilities as { prompts?: { listChanged: boolean } }).prompts?.listChanged, false);
+
+  const prompts = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'n-pl', method: 'prompts/list' }, 'read'));
+  assert.ok(Array.isArray(prompts.prompts) && prompts.prompts.length >= 3);
+
+  const promptGet = expectResult(await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'n-pg',
+    method: 'prompts/get',
+    params: { name: 'bastilla_research_experiment', arguments: { projectId: 'algebra97' } },
+  }, 'read'));
+  assert.match((promptGet.messages as Array<{ content: { text: string } }>)[0].content.text, /algebra97/);
+
+  const badPrompt = expectError(await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'n-pg-bad',
+    method: 'prompts/get',
+    params: { name: 'bastilla_research_experiment', arguments: { projectId: 'unknown' } },
+  }, 'read'));
+  assert.equal(badPrompt.code, -32602);
+
+  const readTools = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'n-rt', method: 'tools/list' }, 'read'));
+  const readNames = (readTools.tools as Array<{ name: string }>).map((t) => t.name);
+  for (const name of ['research_catalog', 'research_results', 'si2809_history']) {
+    assert.ok(readNames.includes(name), `Missing read-only tool: ${name}`);
+  }
+  assert.ok(!readNames.includes('research_run'), 'research_run writes SQLite so it must require write scope');
+
+  const blockedRun = expectError(await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'n-rr-deny',
+    method: 'tools/call',
+    params: { name: 'research_run', arguments: { projectId: 'asdns' } },
+  }, 'read'));
+  assert.equal(blockedRun.code, -32003);
+
+  const runOk = await callMcpTool('research_run', { projectId: 'asdns', params: { entries: 4 } });
+  assert.equal(runOk.ok, true);
+  const runPayload = runOk.output as { runId: string; persisted: boolean; measurements: { chainValid: boolean; tamperDetected: boolean } };
+  assert.equal(runPayload.persisted, true);
+  assert.equal(runPayload.measurements.chainValid, true);
+  assert.equal(runPayload.measurements.tamperDetected, true);
+
+  const resultsRes = await callMcpTool('research_results', { projectId: 'asdns', limit: 5 });
+  assert.equal(resultsRes.ok, true);
+  assert.ok((resultsRes.output as { results: Array<{ runId: string }> }).results.some((r) => r.runId === runPayload.runId));
+
+  const resCat = expectResult(await handleMcpJsonRpc({
+    jsonrpc: '2.0',
+    id: 'n-rc',
+    method: 'resources/read',
+    params: { uri: 'bastilla://research/catalog' },
+  }, 'read'));
+  assert.equal(JSON.parse((resCat.contents as Array<{ text: string }>)[0].text).totalProjects, 9);
+});
+
+
 
 
