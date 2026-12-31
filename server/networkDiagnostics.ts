@@ -298,7 +298,7 @@ export function extractHtmlSummary(
   const seenHref = new Set<string>();
   const linkRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
-  while ((m = linkRegex.exec(html)) !== null && links.length < 200) {
+  while ((m = linkRegex.exec(html)) !== null && links.length < 400) {
     try {
       const resolved = new URL(decodeHtmlEntities(m[1].trim()), baseUrl);
       const safe = publicWebUrl(resolved.href);
@@ -503,6 +503,7 @@ function scoreCandidateUrl(url: string, title: string, tokens: string[]): number
   if (!/wikipedia\.org/i.test(url)) score += 2; // Prefer primary/official domains over mirror encyclopedias
   if (/^https:\/\/(?:www\.)?[^/]+\/(?:releases?|docs?|wiki)?/i.test(url)) score += 1;
   // Deprioritize historical mailing-list/news archives unless the user explicitly asked for that year
+  if (/web\.archive\.org/i.test(lowerUrl)) score -= 10;
   const archiveYear = lowerUrl.match(/\/(199\d|200\d|201\d)\//);
   if (archiveYear && !tokens.includes(archiveYear[1])) score -= 4;
   if (/\/lists\.|chronicles\./i.test(lowerUrl)) score -= 2;
