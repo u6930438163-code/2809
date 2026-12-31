@@ -7,8 +7,6 @@ import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
 import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
-import { PrivateConversationPanel } from './components/PrivateConversationPanel';
-import { PRIVATE_CONVERSATION_MODES, type PrivateConversationMode } from './lib/privateConversation';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
 import { McpProvisioningPanel } from './components/McpProvisioningPanel';
@@ -54,7 +52,6 @@ export default function App() {
 
   // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
   const [section, setSection] = useState<ActiveSection>('chat');
-  const [conversationMode, setConversationMode] = useState<'main' | PrivateConversationMode>('main');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [verification, setVerification] = useState<Priorytet0Verification | null>(null);
@@ -336,7 +333,6 @@ export default function App() {
   }, [authenticated, loadInitialState]);
 
   const handleLogout = async () => {
-    setConversationMode('main');
     continuing.current?.abort();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
@@ -757,19 +753,6 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
         {section === 'chat' && (
-          <div className="flex flex-wrap gap-2 pb-3" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
-            {(['main', ...Object.keys(PRIVATE_CONVERSATION_MODES)] as Array<'main' | PrivateConversationMode>).map(mode => (
-              <button key={mode} type="button" aria-pressed={conversationMode === mode}
-                disabled={sendingChat || expanding}
-                className={'px-3 py-2 text-sm border ' + (conversationMode === mode ? 'bg-cyan-950 text-cyan-200 border-cyan-700' : 'bg-[#0a0e16] text-slate-300 border-slate-700')}
-                onClick={() => setConversationMode(mode)}>
-                {mode === 'main' ? 'System 2810' : PRIVATE_CONVERSATION_MODES[mode].label}
-              </button>
-            ))}
-          </div>
-        )}
-        {section === 'chat' && conversationMode !== 'main' && <PrivateConversationPanel key={conversationMode} mode={conversationMode} />}
-        {section === 'chat' && conversationMode === 'main' && (
           <AgentChatPanel
             messages={messages}
             verification={verification}

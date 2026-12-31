@@ -1,4 +1,3 @@
-import { privateConversationInstruction, type PrivateConversationMode, type PrivateConversationTurn } from '../src/lib/privateConversation';
 import { requestedPlusTools, plusChatDeclarations, createPlusChatExecutor, isPlusChatTool } from './plusChatTools';
 import { randomUUID } from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
@@ -1004,30 +1003,6 @@ export async function runAgentChatTurn(params: {
     exclusiveEngine: true,
     latencyMs: Date.now() - started,
     executionDetails,
-  };
-}
-
-// Separate, non-persistent conversation. No MCP, command dispatch, memory or fallback.
-export async function runPrivateConversationTurn(params: {
-  mode: PrivateConversationMode;
-  message: string;
-  history: PrivateConversationTurn[];
-}, geminiClient?: ReturnType<typeof createGeminiClient>) {
-  const cfg = loadServerConfig();
-  if (!geminiClient && !cfg.geminiApiKey) throw new Error('GEMINI_API_KEY missing');
-  const ai = geminiClient ?? createGeminiClient(cfg.geminiApiKey, 120000);
-  const interaction = await ai.interactions.create({
-    model: BASTILLA_SOLE_CHAT_MODEL,
-    input: buildGeminiStepListInput(params.history, params.message),
-    system_instruction: privateConversationInstruction(params.mode),
-    store: false,
-  });
-  const content = extractInteractionText(interaction).trim();
-  if (!content) throw new Error('Empty model response');
-  return {
-    content: sanitizeOutput(content, cfg),
-    provider: BASTILLA_SOLE_CHAT_PROVIDER,
-    modelId: interaction.model || BASTILLA_SOLE_CHAT_MODEL,
   };
 }
 
