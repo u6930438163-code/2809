@@ -331,7 +331,7 @@ export function secureOperator(
     if (limited(req, 'all', 2400)) return res.sendStatus(429);
     if (req.path.startsWith('/api/') || req.path === '/login' || req.path === '/logout') {
       res
-        .set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+        .set('Cache-Control', 'no-store')
         .set('Pragma', 'no-cache')
         .set('Expires', '0')
         .set('Cross-Origin-Resource-Policy', 'same-origin');
