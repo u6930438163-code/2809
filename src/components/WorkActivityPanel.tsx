@@ -107,7 +107,7 @@ export const WorkActivityPanel: React.FC<{ chatBusy?: boolean; onClose?: () => v
         </div>
         <div className="mt-2 rounded-lg border border-slate-700/70 bg-[#0f1a2e] p-2">
         <div className="flex items-center justify-between text-[11px] text-slate-300">
-          <span>Oryginalni agenci</span>
+          <span>Archiwalne profile (nieaktywne)</span>
           <strong className={originalAgents?.connection === 'connected' ? 'text-emerald-300' : 'text-amber-300'}>
             {originalAgents?.connection || 'NIEZWERYFIKOWANI'}
           </strong>
@@ -122,7 +122,7 @@ export const WorkActivityPanel: React.FC<{ chatBusy?: boolean; onClose?: () => v
       </div>
       <div className="mt-2 flex items-center justify-between">
           <span className="text-[10px] text-slate-400">{chatBusy ? 'Odpowiedź czatu w toku' : 'Stan z serwera, bez symulacji'}</span>
-          <button type="button" onClick={() => void toggle()} disabled={!status || busy} className="flex min-h-9 items-center gap-1 rounded-lg border border-violet-400/30 bg-violet-500/15 px-2.5 text-[11px] text-violet-100 disabled:opacity-40">
+          <button type="button" onClick={() => void toggle()} disabled={true} title="Historyczne misje agentów są wyłączone." className="flex min-h-9 items-center gap-1 rounded-lg border border-violet-400/30 bg-violet-500/15 px-2.5 text-[11px] text-violet-100 disabled:opacity-40">
             {status?.continuousMissionEnabled ? <PauseCircle size={14}/> : <PlayCircle size={14}/>}
             {status?.continuousMissionEnabled ? 'Wstrzymaj' : 'Uruchom'}
           </button>

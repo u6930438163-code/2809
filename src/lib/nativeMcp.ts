@@ -1,0 +1,105 @@
+import express, { type Request, type Response } from 'express';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import os from 'node:os';
+import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { BASTILLA_AGENT, bastillaConfig, bastillaStatus, runBastillaTurn } from './bastillaChat';
+import { collectNamedReports, namedReportIntent } from './bastillaNamedReports';
+
+const tokenPattern = /^[A-Za-z0-9._~+\/-]{32,512}={0,2}$/;
+const digest = (x:string) => createHash('sha256').update(x).digest();
+const equal = (a:string,b:string) => timingSafeEqual(digest(a),digest(b));
+const otherCredentials = ['SVL_OPERATOR_TOKEN','SVL_AI_ACCESS_TOKEN','SVL_MCP_TOKEN','GEMINI_API_KEY','VLLM_API_KEY','GITHUB_TOKEN','BACKEND_AUTH_TOKEN','OPERATOR_TOKEN','RELAY_AGENT_TOKEN','RELAY_CHATGPT_TOKEN','MITEK_1_REPORT_TOKEN','EBON_HAWK_28_MCP_TOKEN'];
+export function nativeMcpToken(env:NodeJS.ProcessEnv) {
+  const value=env.MCP_AUTH_TOKEN;
+  if(env.MCP_ENABLED==='false'||!value||!tokenPattern.test(value)||value.length>512||otherCredentials.some(key=>!!env[key]&&equal(value,env[key]!)))return null;
+  return value;
+}
+function replyError(res:Response,status:number,code:number,message:string) {
+  return res.status(status).json({jsonrpc:'2.0',id:null,error:{code,message}});
+}
+function safeHost(req:Request) {
+  const host=req.get('host')?.toLowerCase()||'';
+  const match=/^(localhost|127\.0\.0\.1)(?::([0-9]{1,5}))?$/.exec(host);
+  return !!match&&(!match[2]||Number(match[2])===req.socket.localPort)&&['127.0.0.1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress||'');
+}
+function localHostReport() {
+  const cpus=os.cpus();const total=os.totalmem(),free=os.freemem();
+  return {ok:true,target:'NATIVE_LOCAL_RUNTIME',hostname:os.hostname().slice(0,253),osName:os.type(),kernel:os.release(),architecture:os.arch(),cpuCores:cpus.length,ramTotalMb:Math.floor(total/1048576),ramFreeMb:Math.floor(free/1048576),uptimeSeconds:Math.floor(os.uptime()),checkedAt:new Date().toISOString(),note:'OS-reported resources of current local process environment, not proof of dedicated physical hardware or remote host.'};
+}
+const readonly={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+const empty=z.object({}).strict();
+const cleanOutput=(payload:unknown,env:NodeJS.ProcessEnv)=>{
+  const text=JSON.stringify(payload);
+  const secrets=[env.MCP_AUTH_TOKEN,...otherCredentials.map(k=>env[k])].filter((x):x is string=>!!x&&x.length>=8);
+  return secrets.reduce((value,secret)=>value.split(secret).join('[REDACTED]'),text);
+};
+function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
+  const mcp=new McpServer({name:'bastilla-os-native-mcp',version:'1.0.0'});
+  const status=()=>({ok:true,service:'bastilla-os-native-mcp',agent:BASTILLA_AGENT,localRuntime:true,auth:'dedicated-bearer',transport:'streamable-http',readOnly:env.MCP_TEXT_CHAT_ENABLED!=='true',textChatEnabled:env.MCP_TEXT_CHAT_ENABLED==='true',model:bastillaStatus(bastillaConfig(env)),checkedAt:new Date().toISOString()});
+  const output=(payload:unknown)=>({content:[{type:'text' as const,text:cleanOutput(payload,env)}]});
+  const add=(name:string,description:string,action:()=>unknown)=>mcp.registerTool(name,{description,inputSchema:empty,annotations:readonly},async()=>output(action()));
+  add('svl_bridge_status','Status lokalnego serwera MCP; bez uruchamiania modelu.',status);
+  add('svl_system_status','Status lokalnej aplikacji i rzeczywiste odczyty środowiska systemu.',()=>({...status(),host:localHostReport()}));
+  add('svl_ai_status','Konfiguracja Bastilla Mitek oraz dowód ostatniej odpowiedzi; nie oznacza aktywnej inferencji.',()=>bastillaStatus(bastillaConfig(env)));
+  add('svl_agents','Jedyna skonfigurowana persona; nie deklaruje procesu modelu jako aktywnego.',()=>({agents:[{name:BASTILLA_AGENT,workerStatus:'unverified'}],liveWorkersVerified:false}));
+  add('host_inspect','Odczyt rzeczywistych zasobów aktualnego lokalnego hosta procesu; bez powłoki, GPU lub zdalnych założeń.',localHostReport);
+  mcp.registerTool('named_host_report',{description:'Odczyt wyłącznie określonej nazwy hosta z rejestru projektu. Wymaga jawnego włączenia raportów zewnętrznych. Bez powłoki i dowolnych URL.',inputSchema:z.object({name:z.enum(['Mitek_1','ebon_hawk_28'])}).strict(),annotations:{...readonly,openWorldHint:true}},async({name})=>{
+    if(env.MCP_NAMED_REPORTS_ENABLED!=='true')return { ...output({ok:false,code:'NAMED_REPORTS_DISABLED',name}),isError:true };
+    try{return output(await collectNamedReports([name],{env,fetcher:fetcher||fetch}));}
+    catch{return {...output({ok:false,code:'REPORT_UNAVAILABLE',name}),isError:true};}
+  });
+  if(env.MCP_TEXT_CHAT_ENABLED==='true')mcp.registerTool('bastilla_ask',{
+    description:'Jawne, jednorazowe pytanie tekstowe do Bastilla Mitek. Bez wykonania poleceń, dostępu do plików, historii operatora, zmian i dowolnych narzędzi. Używa wyłącznie skonfigurowanego silnika; nie gwarantuje bezpłatnej kwoty dostawcy.',
+    inputSchema:z.object({question:z.string().trim().min(1).max(4000)}).strict(),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},async({question})=>{
+      if(namedReportIntent(question).length&&env.MCP_NAMED_REPORTS_ENABLED!=='true')return {...output({ok:false,code:'NAMED_REPORTS_DISABLED'}),isError:true};
+      try{const result=await runBastillaTurn({message:question,attachments:[],history:[]},{env,...(fetcher?{fetcher}:{})});return output({ok:true,agent:BASTILLA_AGENT,reply:result.text,evidence:result.evidence,fallbackReason:result.fallbackReason??null});}
+      catch{return {...output({ok:false,code:'MODEL_UNAVAILABLE'}),isError:true};}
+    });
+  for(const [name,uri,description,read] of [
+    ['status','bastilla://status','Status lokalnego MCP',status],
+    ['host','bastilla://host','Telemetria środowiska procesu',localHostReport],
+    ['ai','bastilla://ai','Stan konfiguracji Bastilla Mitek',()=>bastillaStatus(bastillaConfig(env))],
+  ] as const)mcp.registerResource(name,uri,{description,mimeType:'application/json'},async()=>({contents:[{uri,mimeType:'application/json',text:cleanOutput(read(),env)}]}));
+  return mcp;
+}
+
+/** Mount only at /mcp, before nativeOperatorAuth. It owns every response under that prefix. */
+export function createNativeMcpRouter(deps:{env?:NodeJS.ProcessEnv;fetcher?:typeof fetch}={}) {
+  const env=deps.env||process.env, router=express.Router({caseSensitive:true,strict:true});
+  let active=0;
+  router.use((req,res,next)=>{
+    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    if(req.url!=='/'||req.originalUrl.includes('?'))return replyError(res,404,-32600,'Unknown MCP path');
+    if(env.SVL_NATIVE_MODE!=='true')return replyError(res,404,-32601,'Native MCP not available');
+    if(!safeHost(req))return replyError(res,403,-32001,'Loopback access required');
+    const origin=req.get('origin');const host=req.get('host')?.toLowerCase();
+    if(req.get('sec-fetch-site')==='cross-site'||(origin&&origin!==`http://${host}`&&origin!==`https://${host}`))return replyError(res,403,-32001,'Forbidden origin');
+    const expected=nativeMcpToken(env);
+    if(!expected)return replyError(res,503,-32002,'MCP is not configured');
+    const supplied=/^Bearer ([A-Za-z0-9._~+\/-]{32,512}={0,2})$/.exec(req.get('authorization')||'')?.[1];
+    if(!supplied||supplied.length>512||!equal(supplied,expected)){
+      res.set('WWW-Authenticate','Bearer realm="Bastilla MCP"');return replyError(res,401,-32001,'Bearer authentication required');
+    }
+    if(req.method!=='POST'){res.set('Allow','POST');return replyError(res,405,-32600,'Method not allowed');}
+    if(!req.is('application/json'))return replyError(res,415,-32600,'Expected application/json');
+    next();
+  });
+  router.use(express.json({limit:'64kb',strict:true,inflate:false}));
+  router.post('/',async(req,res)=>{
+    // MCP Streamable HTTP requires one JSON-RPC message, not batch dispatch.
+    if(!req.body||typeof req.body!=='object'||Array.isArray(req.body))return replyError(res,400,-32600,'Invalid MCP request');
+    if(active>=8)return replyError(res,429,-32002,'MCP concurrency limit');
+    active++;
+    let server:McpServer|undefined;let transport:StreamableHTTPServerTransport|undefined;
+    try{server=build(env,deps.fetcher);transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});await server.connect(transport);await transport.handleRequest(req,res,req.body);}
+    catch{if(!res.headersSent)replyError(res,500,-32603,'MCP request failed');}
+    finally{await transport?.close().catch(()=>{});await server?.close().catch(()=>{});active--;}
+  });
+  router.use((_req,res)=>replyError(res,404,-32600,'Unknown MCP path'));
+  router.use((error:any,_req:Request,res:Response,_next:express.NextFunction)=>{
+    if(!res.headersSent)replyError(res,error?.status===413?413:error?.status===415?415:400,-32700,'Invalid or oversized JSON');
+  });
+  return router;
+}

@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 
+bootargs="boot=live components locales=pl_PL.UTF-8 keyboard-layouts=pl"
+if [ -f config/includes.chroot/usr/libexec/bastilla-original-live-proof.py ]; then
+    bootargs="$bootargs bastilla.ci=1 console=tty0 console=ttyS0,115200n8"
+fi
+
 lb config noauto \
 	--mode debian \
 	--system live \
@@ -10,6 +15,14 @@ lb config noauto \
 	--linux-flavours amd64 \
 	--archive-areas "main contrib non-free non-free-firmware" \
 	--binary-image iso-hybrid \
+	--bootloaders "syslinux grub-efi" \
+	--apt-secure true \
+	--mirror-bootstrap https://deb.debian.org/debian \
+	--mirror-chroot https://deb.debian.org/debian \
+	--mirror-binary https://deb.debian.org/debian \
+	--mirror-chroot-security https://security.debian.org/debian-security \
+	--mirror-binary-security https://security.debian.org/debian-security \
+	--mirror-debian-installer https://deb.debian.org/debian \
 	--debian-installer live \
 	--debian-installer-gui true \
 	--firmware-binary true \
@@ -23,5 +36,5 @@ lb config noauto \
 	--iso-application "BastillaOS Debian 13.7 Live" \
 	--iso-publisher BastillaOS \
 	--iso-volume BASTILLAOS_13_7 \
-	--bootappend-live "boot=live components locales=pl_PL.UTF-8 keyboard-layouts=pl" \
+	--bootappend-live "$bootargs" \
 	"$@"

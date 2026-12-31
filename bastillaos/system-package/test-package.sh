@@ -89,25 +89,25 @@ python3 -I "$ROOT/usr/lib/bastillaos/without_nlp/engine.py" --status | grep -q '
 grep -q '^exports/svl_datastore.json$' "$DEFAULTS/.gitignore"
 ! grep -q 'package-lock.json' "$DEFAULTS/.gitignore"
 SERVICE="$ROOT/usr/lib/systemd/system/bastillaos-system.service"
-grep -q '^User=root$' "$SERVICE"
-grep -q '^Group=root$' "$SERVICE"
+grep -q '^User=bastilla-system$' "$SERVICE"
+grep -q '^Group=bastilla-system$' "$SERVICE"
 grep -q '^WorkingDirectory=/var/lib/bastillaos/system$' "$SERVICE"
 grep -q '^Environment=NODE_ENV=production$' "$SERVICE"
 grep -q '^Environment=HOST=127.0.0.1$' "$SERVICE"
 grep -q '^Environment=PORT=3000$' "$SERVICE"
-grep -q '^EnvironmentFile=-/etc/bastillaos/system.env$' "$SERVICE"
+grep -q '^EnvironmentFile=/etc/bastillaos/system.env$' "$SERVICE"
 grep -q '^StateDirectory=bastillaos/system$' "$SERVICE"
 awk '
   /^EnvironmentFile=/ { environment_file = NR }
   /^Environment=HOST=127\.0\.0\.1$/ { loopback_host = NR }
   END { exit !(environment_file && loopback_host && environment_file < loopback_host) }
 ' "$SERVICE"
-! grep -q '^NoNewPrivileges=true$' "$SERVICE"
-! grep -q '^ProtectHome=true$' "$SERVICE"
-! grep -q '^ProtectSystem=strict$' "$SERVICE"
+grep -q '^NoNewPrivileges=true$' "$SERVICE"
+grep -q '^ProtectHome=true$' "$SERVICE"
+grep -q '^ProtectSystem=strict$' "$SERVICE"
 ! grep -q '^ReadWritePaths=' "$SERVICE"
-grep -q 'restart bastillaos-system.service' "$PACKAGE_DIR/debian/postinst"
-grep -q '^After=.*network-online.target.*NetworkManager-wait-online.service' "$SERVICE"
+! grep -q 'restart bastillaos-system.service\|agent-accounts provision' "$PACKAGE_DIR/debian/postinst"
+grep -q '^After=network.target$' "$SERVICE"
 grep -q '^Restart=on-failure$' "$SERVICE"
 test -x "$ROOT/usr/libexec/bastillaos/system-service"
 ! find "$ROOT" \( -type d -name .git -o -type f \( -name '.env*' -o -name '.github_credentials.json' -o -name svl_datastore.json \) \) | grep -q .
@@ -144,8 +144,10 @@ grep -q 'user datastore must persist' "$STATE/exports/svl_datastore.json"
 [ -w "$STATE/exports/svl_datastore.json" ]
 
 PORT=42117
-NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" LLM_PROVIDERS=none CHAT_LOCAL_FALLBACK=on \
-SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token" SVL_MEMORY_DIR="$WORK_DIR/ai-memory" \
+OPERATOR_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
+export OPERATOR_TOKEN
+NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" LLM_PROVIDERS=none CHAT_LOCAL_FALLBACK=off SVL_LEGACY_AGENTS_ENABLED=false GEMINI_API_KEY= VLLM_BASE_URL= BASTILLA_VLLM_ENABLED=false EBON_HAWK_28_MCP_URL= EBON_HAWK_28_MCP_TOKEN= SVL_OPERATOR_TOKEN="$OPERATOR_TOKEN" \
+SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" SVL_MEMORY_DIR="$WORK_DIR/ai-memory" \
 BASTILLAOS_DEFAULTS_DIR="$DEFAULTS" \
 BASTILLAOS_RUNTIME_DIR="$RUNTIME" \
 BASTILLAOS_STATE_DIR="$STATE" \
@@ -154,7 +156,7 @@ SERVER_PID=$!
 READY=0
 attempt=0
 while [ "$attempt" -lt 30 ]; do
-  if node -e "fetch('http://127.0.0.1:$PORT/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
+  if node -e "fetch('http://127.0.0.1:$PORT/',{headers:{'x-svl-native-token':process.env.OPERATOR_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
     READY=1
     break
   fi
@@ -168,115 +170,46 @@ while [ "$attempt" -lt 30 ]; do
 done
 [ "$READY" -eq 1 ] || { cat "$WORK_DIR/server.log" >&2; echo "test-package: server did not become ready." >&2; exit 1; }
 # Verify production AI API refuses anonymous users and the CLI can access the same backend.
-SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token" \
+SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" \
   node "$ROOT/usr/bin/svl-ai" status | grep -q '"persistent": true'
-SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token" \
+SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" \
   node "$ROOT/usr/bin/svl-ai" remember global "SVL deployment memory smoke test" | grep -q '"success": true'
-SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token" \
+SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" \
   node "$ROOT/usr/bin/svl-ai" recall "deployment memory" | grep -q 'SVL deployment memory smoke test'
 [ -f "$WORK_DIR/ai-memory/ai-memory.json" ]
-node -e "fetch('http://127.0.0.1:$PORT/api/ai/runtime/status').then(r => { if(r.status!==403) process.exit(1); }).catch(() => process.exit(1))"
+node -e "fetch('http://127.0.0.1:$PORT/api/ai/runtime/status').then(r => { if(r.status!==401) process.exit(1); }).catch(() => process.exit(1))"
 
 node -e "
 (async () => {
   const baseUrl = 'http://127.0.0.1:$PORT';
+  const rawFetch = globalThis.fetch;
+  if ((await rawFetch(baseUrl+'/')).status!==401) throw new Error('anonymous frontend must be denied');
+  if ((await rawFetch(baseUrl+'/api/triad/command',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status!==401) throw new Error('anonymous API must be denied');
+  globalThis.fetch=(url,options={})=>rawFetch(url,{...options,headers:{...options.headers,'x-svl-native-token':process.env.OPERATOR_TOKEN}});
+  if ((await fetch(baseUrl+'/api/kernel/command',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({command:'root grant'})})).status!==403) throw new Error('root grant must be blocked');
+  if ((await fetch(baseUrl+'/api/triad/agent-messages')).status!==403) throw new Error('external agent bus must be disabled');
   const statusResponse = await fetch(baseUrl + '/api/ai/status');
   const status = await statusResponse.json();
-  if (
-    !statusResponse.ok ||
-    status.enabled !== true ||
-    status.provider !== 'brak modelu' ||
-    status.connection !== 'local-deterministic' ||
-    !Array.isArray(status.chain) ||
-    !status.chain.some(value => String(value).includes('without_nlp')) ||
-    status.protocol !== '/api/triad/command' ||
-    status.chatProtocol !== '/api/triad/message' ||
-    'apiKey' in status ||
-    typeof status.model !== 'string'
-  ) {
-    throw new Error('text model status does not accurately report disabled LLM and deterministic local fallback');
+  if (!statusResponse.ok || status.agent!=='Bastilla Mitek' || status.enabled!==false || status.connection!=='not-configured' || status.historicalAgentsEnabled!==false || status.chatProtocol!=='/api/bastilla/chat') throw new Error('Bastilla status must reflect missing model credentials, not legacy fallback.');
+  const modelStatus=await fetch(baseUrl+'/api/bastilla/model-status');
+  if(!modelStatus.ok|| (await modelStatus.json()).configured!==false)throw new Error('Bastilla model status must be unconfigured');
+  for(const route of ['/api/kernel/agent','/api/terminal/generate-script']){
+    const response=await fetch(baseUrl+route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prompt:'free text must remain disabled'})});
+    if(response.status!==410)throw new Error(route+' must return HTTP 410');
   }
-
-  for (const route of ['/api/kernel/agent', '/api/terminal/generate-script']) {
-    const response = await fetch(baseUrl + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'free text must remain disabled' }),
-    });
-    if (response.status !== 410) {
-      throw new Error(route + ' must return HTTP 410');
-    }
+  for(const route of ['/api/triad/command','/api/astyria/mission','/api/triad/message']){
+    const response=await fetch(baseUrl+route,{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    if(response.status!==403)throw new Error(route+' must be inactive in native single-agent mode');
   }
-
-  const protocolResponse = await fetch(baseUrl + '/api/triad/command', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ command: 'SYSTEM_STATUS', agent: 'triad' }),
-  });
-  const protocol = await protocolResponse.json();
-  if (
-    !protocolResponse.ok ||
-    protocol.success !== true ||
-    !protocol.triad ||
-    !protocol.replies?.Alex ||
-    !protocol.replies?.Astyria ||
-    !protocol.replies?.Aurelius
-  ) {
-    throw new Error('deterministic Triad command failed');
-  }
-
-  const missionResponse = await fetch(baseUrl + '/api/astyria/mission', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'deep_scan' }),
-  });
-  const mission = await missionResponse.json();
-  const astyriaReplyPersisted = mission.state?.store?.chat_history?.some(
-    message => message.agent === 'Astyria' && message.tekst === mission.reply
-  );
-  if (
-    !missionResponse.ok ||
-    mission.success !== true ||
-    typeof mission.reply !== 'string' ||
-    !astyriaReplyPersisted
-  ) {
-    throw new Error('Astyria mission did not return and persist its reply in chat history');
-  }
-
-  const messageText = 'Wiadomość smoke-test: Zażółć gęślą jaźń.';
-  const messageResponse = await fetch(baseUrl + '/api/triad/message', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: messageText }),
-  });
-  const messageResult = await messageResponse.json();
-  const messagePersisted = messageResult.state?.store?.chat_history?.some(
-    message => message.agent === 'Mateusz Mitek' && message.tekst === messageText
-  );
-  const deterministicReplyPersisted = messageResult.state?.store?.chat_history?.some(
-    message => message.agent === 'Astyria' && message.tekst === messageResult.replies?.Astyria
-  );
-  if (
-    !messageResponse.ok ||
-    messageResult.success !== true ||
-    !messageResult.reply?.includes('Astyria:') ||
-    !messageResult.replies?.Astyria ||
-    !Object.values(messageResult.engines || {}).every(engine => engine === 'without_nlp') ||
-    messageResult.analysis?.decodedText !== messageText ||
-    !messagePersisted ||
-    !deterministicReplyPersisted
-  ) {
-    throw new Error('without_nlp chat did not analyze and persist both sides of the message');
-  }
-
-  const emptyMessageResponse = await fetch(baseUrl + '/api/triad/message', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: '   ' }),
-  });
-  if (emptyMessageResponse.status !== 400) {
-    throw new Error('without_nlp chat must reject empty messages');
-  }
+  const agentStatus=await fetch(baseUrl+'/api/original-agents/status');
+  const agents=await agentStatus.json();if(!agentStatus.ok||!agents.agents.every(a=>a.state==='DISABLED'))throw new Error('Legacy agents must be disconnected');
+  const chat=(message,agent='Bastilla Mitek')=>fetch(baseUrl+'/api/bastilla/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({message,agent})});
+  if((await chat(' ')).status!==400||(await chat('test','Astyria')).status!==400)throw new Error('Chat must reject malformed requests and non-Bastilla agent');
+  if((await chat('Test komunikacji')).status!==503)throw new Error('Unconfigured model must not generate a substitute');
+  const question='Pokaż szczegółowy raport telemetrii ebon_hawk_28';
+  const resultResponse=await chat(question);const result=await resultResponse.json();
+  if(!resultResponse.ok||result.evidence?.inference!==false||result.evidence?.provider!=='verified-report'||!result.reply.includes('ebon_hawk_28'))throw new Error('Named report must be real and independent of inference');
+  if(!result.state?.store?.chat_history?.some(m=>m.agent==='Mateusz Mitek'&&m.tekst===question)||!result.state?.store?.chat_history?.some(m=>m.agent==='Bastilla Mitek'&&m.tekst===result.reply))throw new Error('Report transcript must persist both sides');
 
   const createPythonResponse = await fetch(baseUrl + '/api/apps/create', {
     method: 'POST',

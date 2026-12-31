@@ -14,10 +14,8 @@ Usage: bastilla-agent-accounts provision
        bastilla-agent-accounts grant-root --confirm FULL_ROOT_FOR_FOUR_AGENTS
        bastilla-agent-accounts revoke-root
 
-Provision creates four separate locked-password Linux users, each with a private
-home directory. grant-root is an explicit administrator action, not an install
-default: it gives every agent passwordless sudo (FULL ROOT). Do not enable it
-for an untrusted model/runtime or a remotely exposed control endpoint.
+Agent provisioning and full-root grants are disabled. Status and owner-controlled
+commands for pre-existing accounts are retained for compatibility.
 USAGE
 }
 
@@ -69,27 +67,8 @@ status() {
 }
 
 grant_root() {
-  require_root
-  if [[ "${1:-}" != "--confirm" || "${2:-}" != "FULL_ROOT_FOR_FOUR_AGENTS" || "$#" -ne 2 ]]; then
-    echo "Full root access requires: grant-root --confirm FULL_ROOT_FOR_FOUR_AGENTS" >&2
-    exit 2
-  fi
-  command -v visudo >/dev/null || { echo "Install sudo first." >&2; exit 1; }
-  local agent file
-  for agent in "${AGENTS[@]}"; do
-    id "bastilla-$agent" >/dev/null 2>&1 || { echo "Provision accounts first." >&2; exit 1; }
-  done
-  install -d -m 0755 /etc/sudoers.d
-  file="$(mktemp /etc/sudoers.d/.bastilla-agents.XXXXXXXX)"
-  trap 'rm -f -- "$file"' EXIT
-  for agent in "${AGENTS[@]}"; do
-    printf 'bastilla-%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$agent"
-  done > "$file"
-  chmod 0440 "$file"
-  visudo -cf "$file" >/dev/null
-  mv -f -- "$file" "$SUDOERS_FILE"
-  trap - EXIT
-  echo "Full root via passwordless sudo enabled for four agents. Audit and protect the host."
+  echo "Unbounded root grants are disabled. Use an owner-controlled terminal." >&2
+  exit 1
 }
 
 revoke_root() {
@@ -114,7 +93,7 @@ run_as_agent() {
 }
 
 case "${1:-}" in
-  provision) [[ "$#" -eq 1 ]] || { usage; exit 2; }; provision ;;
+  provision) echo "Extra agent account provisioning is disabled." >&2; exit 1 ;;
   status) [[ "$#" -eq 1 ]] || { usage; exit 2; }; status ;;
   grant-root) shift; grant_root "$@" ;;
   revoke-root) [[ "$#" -eq 1 ]] || { usage; exit 2; }; revoke_root ;;

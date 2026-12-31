@@ -46,3 +46,5 @@ ai-memory.json
 # Operator fleet registry: never publish vessel positions or access metadata
 /data/fleet-registry.json
 /data/fleet-registry.json.*.tmp
+
+.aistudio/

@@ -16,6 +16,8 @@ import { createAiDesktopRouter } from './src/lib/aiDesktopRoutes';
 import { createGlobalLiveSync } from './src/lib/globalLiveSync';
 import { runChatInferenceBatch } from './src/kernel/chatInferenceBatch';
 import { requireGitHubWriteToken } from './src/lib/githubWriteAuth';
+import { nativeOperatorAuth } from './src/lib/nativeOperatorAuth';
+import { createNativeMcpRouter } from './src/lib/nativeMcp';
 import { SharedSystemMemory, memoryContext, type MemoryScope } from './src/kernel/systemMemory';
 import { resolveVisionModel } from './src/kernel/visionModel';
 import { fetchOriginalAgentsStatus } from './src/kernel/originalAgentsStatus.mjs';
@@ -82,20 +84,23 @@ import {
   type OllamaRecommendation,
 } from './src/kernel/ollamaDiagnostics';
 
-dotenv.config();
+if (process.env.SVL_NATIVE_MODE !== 'true') dotenv.config();
 // .env.local nadpisuje .env, ale puste wartości nie kasują kluczy z sekretów Codespaces / .env.
-if (fs.existsSync('.env.local')) {
+if (process.env.SVL_NATIVE_MODE !== 'true' && fs.existsSync('.env.local')) {
   for (const [name, value] of Object.entries(dotenv.parse(fs.readFileSync('.env.local')))) {
     if (value.trim()) process.env[name] = value;
   }
 }
 // W Codespaces token repo jest w shared/.env — bez niego auto-push Triady i GitHub admin API
 // zgłaszają brak uwierzytelnienia, gdy serwer startuje poza terminalem VS Code.
-if (ensureGitHubTokenFromCodespaces()) {
+if (process.env.SVL_NATIVE_MODE !== 'true' && ensureGitHubTokenFromCodespaces()) {
   console.log('[GITHUB AUTH] Załadowano GITHUB_TOKEN ze współdzielonego środowiska Codespaces.');
 }
 
 const execFileAsync = promisify(execFile);
+import { formatBastillaTranscript } from './src/kernel/chatAttachments';
+import { BASTILLA_AGENT, authorizedBastilla, bastillaStatus, runBastillaTurn } from './src/lib/bastillaChat';
+
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || GEMINI_PRIMARY_MODEL).trim();
 const GEMINI_FALLBACK_MODELS = process.env.GEMINI_FALLBACK_MODELS || GEMINI_FALLBACK_MODELS_DEFAULT;
@@ -131,13 +136,13 @@ const LLM_CHAIN_CONFIG: LlmChainConfig = {
   ollamaNumThread: Number(process.env.OLLAMA_NUM_THREAD) || 0,
   // Preferuj lokalną Ollamę; użyj Gemini wyłącznie z rzeczywistym GEMINI_API_KEY.
   // Jawne LLM_PROVIDERS="ollama" nadal wyłącza fallback, jeśli operator tego chce.
-  providers: (process.env.LLM_PROVIDERS || 'ollama,gemini')
+  providers: (process.env.SVL_LEGACY_AGENTS_ENABLED==='true' ? (process.env.LLM_PROVIDERS || 'ollama,gemini') : '')
     .split(',')
     .map((name) => name.trim().toLowerCase())
     .filter((name): name is 'gemini' | 'xai' | 'ollama' => name === 'gemini' || name === 'xai' || name === 'ollama'),
 };
 // Awaryjny silnik without_nlp, gdy modele zawiodą — domyślnie wyłączony (CHAT_LOCAL_FALLBACK=on włącza).
-const CHAT_LOCAL_FALLBACK = /^(1|on|true|yes|tak)$/i.test((process.env.CHAT_LOCAL_FALLBACK || 'off').trim());
+const CHAT_LOCAL_FALLBACK = process.env.SVL_LEGACY_AGENTS_ENABLED==='true' && /^(1|on|true|yes|tak)$/i.test((process.env.CHAT_LOCAL_FALLBACK || 'off').trim());
 // Stare API chmurowe (OpenRouter, Groq/xAI w konsoli HyperOS) działają tylko, gdy LLM_PROVIDERS zawiera gemini lub xai.
 const CLOUD_LLM_ENABLED = (LLM_CHAIN_CONFIG.providers ?? []).some((name) => name === 'gemini' || name === 'xai');
 const usesOllama = () => configuredProviders(LLM_CHAIN_CONFIG).includes('ollama');
@@ -161,9 +166,25 @@ const POLLINATIONS_API_KEY = rawEnvPollKey.startsWith('sk_')
   ? rawEnvPollKey
   : '';
 const app = express();
+const nativeMode = process.env.SVL_NATIVE_MODE === 'true';
+if (nativeMode && ((process.env.SVL_OPERATOR_TOKEN || '').length < 32 || (process.getuid?.() ?? 0) === 0)) {
+  throw new Error('Native service requires an unprivileged user and a configured operator token.');
+}
+// The dedicated read-only MCP route performs its own strict loopback and bearer authentication.
+app.use('/mcp', createNativeMcpRouter());
+app.use(nativeOperatorAuth);
 const DEFAULT_PORT = Number(process.env.PORT || 3000);
 const PORT = Number.isFinite(DEFAULT_PORT) && DEFAULT_PORT > 0 ? DEFAULT_PORT : 3000;
 let activeServerPort = PORT;
+function internalFetch(url: string, init?: RequestInit): Promise<globalThis.Response> {
+  const parsed = new URL(url);
+  if (parsed.origin !== `http://127.0.0.1:${activeServerPort}`) throw new Error('Internal fetch must remain loopback.');
+  if (!nativeMode) return fetch(url, init);
+  const headers = new Headers(init?.headers);
+  headers.set('x-svl-native-token', process.env.SVL_OPERATOR_TOKEN || '');
+  return fetch(url, {...init, headers, redirect:'error'});
+}
+
 const PYTHON_SCRIPT_PATH = path.resolve('svl_kernel.py');
 const KERNEL_STORE_PATH = path.resolve(process.env.SVL_KERNEL_STORE_PATH || '.svl_kernel_store.json');
 const sharedSystemMemory = new SharedSystemMemory();
@@ -1954,7 +1975,7 @@ Dostępne polecenia:
         if (fs.existsSync(targetPath)) {
           output = `[BŁĄD]: Aplikacja '${cleanId}' już istnieje w katalogu apps/.`;
         } else {
-          const createRes = await fetch(`http://127.0.0.1:${activeServerPort}/api/apps/create`, {
+          const createRes = await internalFetch(`http://127.0.0.1:${activeServerPort}/api/apps/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1979,7 +2000,7 @@ Wpisz 'run ${cleanId}' aby uruchomić podgląd lub 'export ${cleanId}' aby wysł
       if (!target) {
         output = 'Użycie: create-db <nazwa-bazy>\nPrzykład: create-db alex-project-data';
       } else {
-        const createRes = await fetch(`http://127.0.0.1:${activeServerPort}/api/databases/create`, {
+        const createRes = await internalFetch(`http://127.0.0.1:${activeServerPort}/api/databases/create`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: target }),
@@ -1996,7 +2017,7 @@ Wpisz 'run ${cleanId}' aby uruchomić podgląd lub 'export ${cleanId}' aby wysł
         }
       }
     } else if (action === 'list-db') {
-      const listRes = await fetch(`http://127.0.0.1:${activeServerPort}/api/databases/list`);
+      const listRes = await internalFetch(`http://127.0.0.1:${activeServerPort}/api/databases/list`);
       const listData = await listRes.json() as {
         databases?: Array<{ id: string; size: string; file: string }>;
         error?: string;
@@ -2156,6 +2177,10 @@ app.post('/api/without_nlp/analyze', async (req, res) => {
 });
 
 app.get('/api/ai/status', async (_req, res) => {
+  if(process.env.SVL_LEGACY_AGENTS_ENABLED!=='true'||nativeMode){
+    const current=bastillaStatus();
+    return res.json({...current,provider:current.lastEvidence?.inference?current.lastEvidence.provider:current.configured?'configured-unverified':'brak modelu',model:current.lastEvidence?.actualModel||current.primary.model,enabled:current.configured,connection:current.lastEvidence?.inference&&!current.lastFailure?'last-inference-observed':current.configured?'configured-unverified':'not-configured',chain:[current.primary,current.fallback].filter(Boolean),protocol:null,chatProtocol:'/api/bastilla/chat',historicalAgentsEnabled:false});
+  }
   try {
     const state = await getPythonKernelState();
     const openRouterActive = Boolean(OPENROUTER_API_KEY);
@@ -2193,6 +2218,7 @@ app.get('/api/ai/status', async (_req, res) => {
 
 app.get('/api/original-agents/status', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  if(process.env.SVL_LEGACY_AGENTS_ENABLED!=='true')return res.json({connection:'not_connected',agents:['Alex','Aria','Astyria','Aurelius'].map(name=>({name,state:'DISABLED',sourceState:'disabled'}))});
   return res.json(await fetchOriginalAgentsStatus());
 });
 
@@ -2400,7 +2426,7 @@ try {
 setInterval(() => {
   createVmSnapshotNow('Cykliczny 5-minutowy zapis snapshotu VM_Ten_System');
   // Merely reading process RSS is not memory optimization.
-  if (continuousMissionEnabled) {
+  if (process.env.SVL_LEGACY_AGENTS_ENABLED==='true' && continuousMissionEnabled) {
     pushSystemLog(
       'info',
       'KERNEL',
@@ -2733,6 +2759,7 @@ app.get('/api/astyria/mission-status', async (_req, res) => {
 
 // POST Toggle Continuous Mission (Used by AstyriaMissionView.tsx)
 app.post('/api/mission/toggle', (req, res) => {
+  if (nativeMode) return res.status(403).json({error:'External agent missions are disabled in native baseline.'});
   const { enabled } = req.body;
   continuousMissionEnabled = typeof enabled === 'boolean' ? enabled : !continuousMissionEnabled;
   autoRepairEnabled = continuousMissionEnabled;
@@ -2778,6 +2805,7 @@ app.post('/api/infrastructure/repair-now', async (_req, res) => {
 
 // POST Toggle auto-repair
 app.post('/api/infrastructure/toggle-auto-repair', (req, res) => {
+  if (nativeMode) return res.status(403).json({error:'External agent automation is disabled in native baseline.'});
   const { enabled } = req.body;
   autoRepairEnabled = typeof enabled === 'boolean' ? enabled : !autoRepairEnabled;
   continuousMissionEnabled = autoRepairEnabled;
@@ -3595,6 +3623,7 @@ async function runOllamaOptimizeMission(): Promise<{
 }
 
 app.post('/api/astyria/mission', async (req, res) => {
+  if(nativeMode||process.env.SVL_LEGACY_AGENTS_ENABLED!=='true')return res.status(403).json({success:false,error:'Historyczne moduły agentów są nieaktywne. Użyj Bastilla Mitek.'});
   const { action, command, silentChat, userMessage } = req.body;
   const supportedActions = new Set([
     'deploy_vm_ten_system',
@@ -3823,12 +3852,18 @@ Operator: ${state?.operator}
 Tryb: ${state?.store?.config?.mode}
 Profile: ${state?.store?.config?.active_profiles?.join(', ')}
 Warstwa fikcji: ${state?.store?.config?.fiction_layer_status}
-Root Privileges: ${state?.store?.config?.root_privileges ? 'RING_0_ACTIVE (Triada + Operator)' : 'DISABLED'}
+Root Privileges: ${nativeMode ? 'DISABLED (native unprivileged service)' : state?.store?.config?.root_privileges ? 'RING_0_ACTIVE (Triada + Operator)' : 'DISABLED'}
 Liczba aktualizacji: ${state?.store?.update_history?.length}
 Liczba wiadomości czatu: ${state?.store?.chat_history?.length}`;
       updatedState = state;
     } else if (cmd === 'root' || cmd === 'sudo') {
       const sub = (args[0] || 'status').toLowerCase();
+      if (nativeMode && !['status','info'].includes(sub)) {
+        return res.status(403).json({error:'Native service cannot grant or execute root privileges.'});
+      }
+      if (nativeMode && ['status','info'].includes(sub)) {
+        return res.json({success:true,output:`Linux UID=${process.getuid?.()}; root privileges disabled.`});
+      }
       if (sub === 'status' || sub === 'info') {
         const state = await getPythonKernelState();
         output = `================================================================================
@@ -3932,7 +3967,13 @@ Możliwości Root:      EXEC_SHELL, MODIFY_CONFIG, MODIFY_FILES, HOT_PATCH_UI, D
       }
     } else if (cmd === 'infra' || cmd === 'alex') {
       const sub = (args[0] || 'status').toLowerCase();
-      if (sub === 'status') {
+      if (nativeMode && !['status','info'].includes(sub)) {
+        return res.status(403).json({error:'Native service cannot grant or execute root privileges.'});
+      }
+      if (nativeMode && ['status','info'].includes(sub)) {
+        return res.json({success:true,output:`Linux UID=${process.getuid?.()}; root privileges disabled.`});
+      }
+      if (sub === 'status' ) {
         output = `================================================================================
        CENTRUM INFRASTRUKTURY SVL KERNEL
 ================================================================================
@@ -3985,6 +4026,12 @@ Uptime:                 ${Math.round(process.uptime())} sekund
       }
     } else if (cmd === 'without_nlp' || cmd === 'euler' || cmd === 'fourier') {
       const sub = (args[0] || 'status').toLowerCase();
+      if (nativeMode && !['status','info'].includes(sub)) {
+        return res.status(403).json({error:'Native service cannot grant or execute root privileges.'});
+      }
+      if (nativeMode && ['status','info'].includes(sub)) {
+        return res.json({success:true,output:`Linux UID=${process.getuid?.()}; root privileges disabled.`});
+      }
       if (sub === 'status' || sub === 'stats') {
         const metrics = withoutNlpEngine.getMetrics();
         output = `================================================================================
@@ -4020,6 +4067,7 @@ Czas pracy:      ${res.processingTimeMs} ms`;
 
 // Deterministic command protocol: explicit schema only, with no intent parsing or model calls.
 app.post('/api/triad/command', async (req, res) => {
+  if(nativeMode||process.env.SVL_LEGACY_AGENTS_ENABLED!=='true')return res.status(403).json({success:false,error:'Historyczne moduły agentów są nieaktywne. Użyj Bastilla Mitek.'});
   const validation = validateAgentProtocolRequest(req.body);
   if (!validation.valid || !validation.request) {
     return res.status(400).json({ success: false, error: validation.error });
@@ -4361,7 +4409,7 @@ async function executeApprovedChatAction(
       break;
   }
 
-  const response = await fetch(url, {
+  const response = await internalFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -4655,7 +4703,7 @@ async function tryExecuteChatCommand(message: string): Promise<ChatExecResult | 
   const firstWord = trimmed.split(/\s+/)[0].toLowerCase();
   if (CHAT_EXEC_KERNEL_COMMANDS.includes(firstWord)) {
     try {
-      const kernelRes = await fetch(`http://127.0.0.1:${activeServerPort}/api/kernel/command`, {
+      const kernelRes = await internalFetch(`http://127.0.0.1:${activeServerPort}/api/kernel/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command: trimmed }),
@@ -4801,7 +4849,7 @@ app.post('/api/hyperos/console', async (req, res) => {
   let kernelOutput: string | null = null;
   if (HYPEROS_KNOWN_KERNEL_COMMANDS.includes(firstWord)) {
     try {
-      const kernelRes = await fetch(`http://127.0.0.1:${activeServerPort}/api/kernel/command`, {
+      const kernelRes = await internalFetch(`http://127.0.0.1:${activeServerPort}/api/kernel/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command: clean }),
@@ -5125,7 +5173,48 @@ app.get('/api/triad/model-status', async (_req, res) => {
   }
 });
 
+// Single-agent chat is independent of historical mission and root-execution dispatchers.
+app.get('/api/bastilla/model-status', (req,res)=>{
+  if(!authorizedBastilla(req,res))return res.status(401).json({success:false,error:'Operator authentication required.'});
+  return res.set('Cache-Control','no-store').json(bastillaStatus());
+});
+let bastillaChatBusy=false;
+app.post('/api/bastilla/chat', async(req,res)=>{
+  if(!authorizedBastilla(req,res))return res.status(401).json({success:false,error:'Operator authentication required.'});
+  const message=req.body?.message;
+  const validation=validateChatAttachments(req.body?.attachments??[]);
+  if(req.body?.agent!==BASTILLA_AGENT||typeof message!=='string'||message.length>MAX_CHAT_MESSAGE_LENGTH||!validation.valid||(!message.trim()&&!validation.attachments.length)){
+    return res.status(400).json({success:false,error:'Nieprawidłowa wiadomość, załączniki lub adresat.'});
+  }
+  if(bastillaChatBusy)return res.status(409).json({success:false,error:'Zakończ poprzednią odpowiedź.'});
+  bastillaChatBusy=true;
+  const abort=new AbortController();res.once('close',()=>{if(!res.writableEnded)abort.abort();});
+  try{
+    const state=await getPythonKernelState(true);
+    const history=state?.store?.chat_history;
+    if(!Array.isArray(history))throw Error('HISTORY_UNAVAILABLE');
+    const result=await runBastillaTurn({message:message.trim(),attachments:validation.attachments,history},{signal:abort.signal});
+    if(abort.signal.aborted)return;
+    const metadata=result.evidence;
+    const modelInfo=metadata.inference
+      ? 'Silnik: '+metadata.provider+' · '+(metadata.actualModel||metadata.configuredModel+' (model żądany, wersja nieujawniona)')
+      : 'Źródło: odczyt raportu · bez inferencji';
+    const reply=modelInfo+'\n\n'+result.text.slice(0,20_000);
+    const transcript=[{agent:'Mateusz Mitek',tekst:formatBastillaTranscript(message.trim(),validation.attachments),id:randomUUID(),timestamp:new Date().toISOString()},{agent:BASTILLA_AGENT,tekst:reply,id:randomUUID(),timestamp:new Date().toISOString(),source:metadata.provider}];
+    await runPythonKernel(['--action','batch_msg','--msgs_json',JSON.stringify(transcript)]);
+    const finalState=await getPythonKernelState(true);
+    if(!hasPersistedAgentProtocolTranscript(finalState,transcript,history.length))throw Error('HISTORY_NOT_CONFIRMED');
+    return res.json({success:true,reply,state:finalState,evidence:metadata,fallbackReason:result.fallbackReason??null});
+  }catch(error){
+    if(abort.signal.aborted)return;
+    const code=error instanceof Error?error.message:'';
+    const safe=/^(?:gemini|vllm):[A-Z_0-9]+(?:, (?:gemini|vllm):[A-Z_0-9]+)*$|^HISTORY_(?:UNAVAILABLE|NOT_CONFIRMED)$/.test(code)?code:'UNAVAILABLE';
+    return res.status(503).json({success:false,error:'Bastilla Mitek: '+safe});
+  }finally{bastillaChatBusy=false;}
+});
+
 app.post('/api/triad/message', async (req, res) => {
+  if(nativeMode||process.env.SVL_LEGACY_AGENTS_ENABLED!=='true')return res.status(403).json({success:false,error:'Historyczny czat Triady jest wyłączony. Użyj Bastilla Mitek.'});
   const message: unknown = req.body?.message;
   const attachmentValidation = validateChatAttachments(req.body?.attachments ?? []);
   if (!attachmentValidation.valid) {
@@ -5171,7 +5260,7 @@ app.post('/api/triad/message', async (req, res) => {
     ? message
     : cleanMessage;
   // Operator wyłączył mechanizm zatwierdzania (chat_approvals=DISABLED_AUTO_EXEC) — propozycje auto-wykonują się bez blokady origin.
-  const chatApprovalsDisabled = (await getPythonKernelState().catch(() => null))?.store?.config?.chat_approvals === 'DISABLED_AUTO_EXEC';
+  const chatApprovalsDisabled = !nativeMode && (await getPythonKernelState().catch(() => null))?.store?.config?.chat_approvals === 'DISABLED_AUTO_EXEC';
 
   if (approvalCommand) {
     if (!chatApprovalsDisabled && !isSameOriginApprovalRequest(req)) {
@@ -5512,7 +5601,7 @@ async function startServer() {
   }
 
   const bindServer = (port: number) => {
-    const host = (process.env.HOST || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0')).trim();
+    const host = nativeMode ? '127.0.0.1' : (process.env.HOST || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0')).trim();
     const server = app.listen(port, host, () => {
       activeServerPort = port;
       console.log(`[SVL-KERNEL] Server listening on http://${host}:${port}`);
@@ -5530,7 +5619,7 @@ async function startServer() {
     });
 
     server.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EADDRINUSE') {
+      if (error.code === 'EADDRINUSE' && !nativeMode) {
         const nextPort = port + 1;
         const maxPort = PORT + 20;
         if (nextPort <= maxPort) {

@@ -104,7 +104,7 @@ export function createAiRuntimeRouter(memory: SharedSystemMemory): Router {
   const router = Router();
   router.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!allowLocalOrToken(req)) {
+    if (res.locals.nativeOperator !== true && !allowLocalOrToken(req)) {
       return res.status(403).json({ success: false, error: 'Dostęp lokalny lub poprawny SVL_AI_ACCESS_TOKEN jest wymagany.' });
     }
     next();

@@ -9,6 +9,14 @@ export interface AgentProfile {
 }
 
 export const SYSTEM_AGENTS: Record<string, AgentProfile> = {
+  'Bastilla Mitek': {
+    id: 'Bastilla Mitek', name: 'Bastilla Mitek',
+    avatarColor: "bg-cyan-500/20 text-cyan-400 border-cyan-500/30",
+    borderColor: "border-cyan-500/30",
+    badgeBg: "bg-cyan-950/60 text-cyan-300 border-cyan-800/40",
+    textColor: "text-cyan-400",
+    accentHex: "#06b6d4",
+  },
   Alex: {
     id: "Alex",
     name: "Alex",

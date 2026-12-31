@@ -27,11 +27,17 @@ if [ ! -e "$STATE_DIR/dist" ] && [ ! -L "$STATE_DIR/dist" ]; then
   ln -s "$RUNTIME_DIR/dist" "$STATE_DIR/dist"
 fi
 
-export NODE_ENV=${NODE_ENV:-production}
-export HOST=${HOST:-127.0.0.1}
+export NODE_ENV=production
+export HOST=127.0.0.1
+export SVL_NATIVE_MODE=true
+export LLM_PROVIDERS=none
+export SVL_LEGACY_AGENTS_ENABLED=false
+export SVL_GIT_AUTO_SYNC=off
+export SVL_GIT_AUTO_PUSH=off
 export PORT=${PORT:-3000}
 
 if [ "${BASTILLAOS_SKIP_EXEC:-0}" = 1 ]; then
   exit 0
 fi
+cd -- "$STATE_DIR"
 exec node "$RUNTIME_DIR/server.mjs"

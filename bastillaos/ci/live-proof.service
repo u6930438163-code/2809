@@ -1,0 +1,21 @@
+[Unit]
+Description=Ephemeral original BastillaOS CI boot proof (no production activation)
+ConditionKernelCommandLine=boot=live
+ConditionKernelCommandLine=bastilla.ci=1
+ConditionVirtualization=qemu
+ConditionPathExists=/dev/ttyS1
+After=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/libexec/bastilla-original-live-proof.py
+RuntimeMaxSec=540
+UMask=0077
+StandardInput=null
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/ttyS1
+TTYReset=yes
+
+[Install]
+WantedBy=multi-user.target

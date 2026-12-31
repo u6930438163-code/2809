@@ -35,7 +35,7 @@ rm -rf -- "$PACKAGE_DIR"
 mkdir -p "$BUILD_DIR" "$PACKAGE_DIR"
 
 cd "$REPO_ROOT"
-npm ci
+npm ci --ignore-scripts --no-audit --no-fund
 npm run build
 npm run build:server
 
@@ -68,6 +68,13 @@ mkdir -p "$WORK_DIR/config/includes.chroot" "$WORK_DIR/config/packages.chroot"
 cp -a "$BASTILLA_DIR/branding/." "$WORK_DIR/config/includes.chroot/"
 cp -a "$BASTILLA_DIR/security/includes.chroot/." "$WORK_DIR/config/includes.chroot/"
 install -m 0644 "${packages[0]}" "$WORK_DIR/config/packages.chroot/"
+# Test harness is included only by the explicit no-upload CI build.
+if [[ ${BASTILLAOS_CI_BOOT_PROOF:-0} == 1 ]]; then
+  install -D -m 0755 "$BASTILLA_DIR/ci/live-proof.py" "$WORK_DIR/config/includes.chroot/usr/libexec/bastilla-original-live-proof.py"
+  install -D -m 0644 "$BASTILLA_DIR/ci/live-proof.service" "$WORK_DIR/config/includes.chroot/etc/systemd/system/bastilla-original-live-proof.service"
+  mkdir -p "$WORK_DIR/config/includes.chroot/etc/systemd/system/multi-user.target.wants"
+  ln -s ../bastilla-original-live-proof.service "$WORK_DIR/config/includes.chroot/etc/systemd/system/multi-user.target.wants/bastilla-original-live-proof.service"
+fi
 
 docker build \
   --pull \

@@ -38,7 +38,7 @@ import {
   parseChatProtocolCommand,
   TRIAD_AGENT_NAMES,
 } from './kernel/agentProtocol';
-import { ChatAttachment, formatChatMessage } from './kernel/chatAttachments';
+import { ChatAttachment, formatBastillaTranscript, formatChatMessage } from './kernel/chatAttachments';
 import { isChatSystemChange } from './kernel/chatChanges';
 import type { ChatSystemChange } from './kernel/chatChanges';
 import { canApplyPolledState, isKernelSnapshot } from './kernel/globalSync';
@@ -353,38 +353,16 @@ export default function App() {
     chatAgent: AgentProtocolRequest['agent'] = 'triad',
     attachments: ChatAttachment[] = [],
   ) => {
-    const protocolCommand = attachments.length === 0
-      ? parseChatProtocolCommand(message, chatAgent)
-      : null;
-    if (protocolCommand) {
-      await handleSendProtocol(protocolCommand);
-      return;
-    }
-
     setIsAgentLoading(true);
     setAgentError(null);
     const chatController = new AbortController();
     activeChatRequestRef.current = chatController;
     setCanCancelChat(true);
     try {
-      const normalizedCommand = message
-        .trim()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLocaleLowerCase('pl-PL')
-        .replace(/\s+/g, ' ');
-      const isFullChatRepair = attachments.length === 0 && [
-        'napraw to',
-        'napraw czat',
-        'pelna naprawa czatu',
-        'odpowiedz pelna naprawa czatu',
-      ].includes(normalizedCommand);
-      const response = await fetch(isFullChatRepair ? '/api/astyria/mission' : '/api/triad/message', {
+      const response = await fetch('/api/bastilla/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(isFullChatRepair
-          ? { action: 'full_system_app_chat_repair', userMessage: message.trim() }
-          : { message, agent: chatAgent, attachments }),
+        body: JSON.stringify({ message, agent: 'Bastilla Mitek', attachments }),
         signal: chatController.signal,
       });
       const result = await response.json();
@@ -392,14 +370,7 @@ export default function App() {
         throw new Error(result.error || `Nie udało się wysłać wiadomości (HTTP ${response.status}).`);
       }
       const normalized = normalizeDataStore(result.state?.store);
-      const expectedAgentReplies = isFullChatRepair
-        ? [{ agent: 'Astyria', tekst: result.reply }]
-        : chatAgent === 'triad'
-        ? TRIAD_AGENT_NAMES.map((agent) => ({
-            agent,
-            tekst: result.replies?.[agent],
-          }))
-        : [{ agent: chatAgent, tekst: result.reply }];
+      const expectedAgentReplies = [{ agent: 'Bastilla Mitek', tekst: result.reply }];
       if (expectedAgentReplies.some((entry) => typeof entry.tekst !== 'string' || !entry.tekst.trim())) {
         throw new Error('Nie otrzymano odpowiedzi wszystkich wybranych agentów.');
       }
@@ -407,9 +378,7 @@ export default function App() {
         {
           agent: 'Mateusz Mitek',
           tekst: attachments.length > 0
-            ? formatChatMessage(message, attachments)
-            : message.startsWith('/propose write-file ')
-            ? message
+            ? formatBastillaTranscript(message, attachments)
             : message.trim(),
         },
         ...expectedAgentReplies,

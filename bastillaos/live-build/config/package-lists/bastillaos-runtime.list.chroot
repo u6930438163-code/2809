@@ -41,3 +41,7 @@ vim-tiny
 pciutils
 usbutils
 lshw
+
+# Native service and disposable boot-proof listener/process verification.
+iproute2
+procps

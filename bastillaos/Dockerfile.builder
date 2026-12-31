@@ -1,4 +1,4 @@
-FROM debian:13-slim
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -13,6 +13,7 @@ RUN apt-get update \
       dosfstools \
       grub-common \
       grub-efi-amd64-bin \
+      grub-pc-bin \
       isolinux \
       live-build \
       mtools \

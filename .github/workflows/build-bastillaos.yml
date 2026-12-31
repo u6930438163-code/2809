@@ -1,0 +1,105 @@
+name: BastillaOS original native package and ISO validation
+on:
+  push:
+    branches: [bastillaos-original-2810]
+    paths:
+      - 'bastillaos/ci/build-request.json'
+  workflow_dispatch:
+    inputs:
+      build_iso:
+        description: Explicitly build native ISO on a disposable free public runner (no upload)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: original-bastillaos-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/bastillaos-original-2810'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s bastillaos/ci -p 'test*.py' -v
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run build:server
+      - run: node bastillaos/check-build-config.cjs
+      - run: bash bastillaos/system-package/test-package.sh
+      - run: npm audit --omit=dev --audit-level=low
+  iso:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/bastillaos-original-2810' && (github.event_name == 'push' || inputs.build_iso)
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Require sufficient free runner storage
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(python3 -c 'import json; d=json.load(open("bastillaos/ci/build-request.json")); assert set(d)=={"profile","reason"}; print(d["profile"])')" = original-full-kde
+          df -h /
+          free="$(df --output=avail -BG . | tail -1 | tr -dc '0-9')"
+          test "$free" -ge 20 || { echo "Full original KDE image requires at least 20 GiB available; no paid runner requested."; exit 1; }
+      - name: Build original full ISO on disposable Debian container
+        id: image
+        env:
+          BASTILLAOS_CI_BOOT_PROOF: '1'
+        run: timeout 55m bash bastillaos/build-iso.sh
+      - name: Verify produced ISO digest
+        run: |
+          test -s bastillaos/build/BastillaOS-13-amd64.iso
+          test -s bastillaos/build/BastillaOS-13-amd64.iso.sha256
+          cd bastillaos/build
+          sha256sum -c BastillaOS-13-amd64.iso.sha256
+          cat BastillaOS-13-amd64.iso.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Real Debian package inventory and CVE findings
+        id: inventory
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends xorriso squashfs-tools
+          root="$PWD/bastillaos/build"
+          bash bastillaos/ci/inspect-iso.sh "$root/BastillaOS-13-amd64.iso" "$root" | tee -a "$GITHUB_STEP_SUMMARY"
+          curl --fail --silent --show-error --retry 2 --max-time 120 https://security-tracker.debian.org/tracker/data/json -o "$RUNNER_TEMP/debian-tracker.json"
+          python3 bastillaos/ci/inventory.py "$root/original-packages.tsv" "$RUNNER_TEMP/debian-tracker.json" "$root" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Boot real original ISO twice (BIOS and UEFI)
+        if: ${{ always() && steps.image.conclusion == 'success' && !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+          root="$PWD/bastillaos/build"
+          timeout 20m python3 bastillaos/ci/boot-smoke.py "$root/BastillaOS-13-amd64.iso" "$root/boot-evidence"
+          cd "$root"
+          sha256sum -c BastillaOS-13-amd64.iso.sha256
+          sha256sum boot-evidence/boot-report.json boot-evidence/*-serial.log boot-evidence/*-proof.log > BOOT-SHA256SUMS
+          cat BOOT-SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Record actual proof and audit summary
+        if: always()
+        run: |
+          root="$PWD/bastillaos/build"
+          if [[ -s "$root/boot-evidence/boot-report.json" ]]; then cat "$root/boot-evidence/boot-report.json" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          for log in "$root/boot-evidence/"*-proof.log "$root/boot-evidence/"*-serial.log; do
+            if [[ -f "$log" ]]; then echo "=== $(basename "$log") ==="; tail -c 8192 "$log" | tr -cd '\11\12\15\40-\176' | sed 's/^/guest: /'; fi
+          done

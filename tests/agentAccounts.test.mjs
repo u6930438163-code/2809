@@ -18,13 +18,13 @@ test('status checks four real Unix identities and is non-destructive', () => {
   }
 });
 
-test('root access needs explicit confirm and is not provision default', () => {
+test('single-agent edition always denies other agent provisioning and broad root grants', () => {
   const source = readFileSync(cli, 'utf8');
-  assert.match(source, /grant-root --confirm FULL_ROOT_FOR_FOUR_AGENTS/);
-  assert.match(source, /visudo -cf/);
-  assert.match(source, /--password '!'/);
-  assert.match(source, /exec runuser -u/);
-  const rejected = spawnSync('bash', [cli.pathname, 'grant-root'], { encoding: 'utf8' });
-  // When not root, privilege check also rejects. Never changes root grants.
-  assert.notEqual(rejected.status, 0);
+  assert.match(source, /Unbounded root grants are disabled/);
+  assert.match(source, /Extra agent account provisioning is disabled/);
+  for(const args of [['grant-root'],['grant-root','--confirm','FULL_ROOT_FOR_FOUR_AGENTS'],['provision']]) {
+    const result = spawnSync('bash', [cli.pathname,...args], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr,/disabled/i);
+  }
 });

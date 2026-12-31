@@ -80,25 +80,20 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
   const [avatars, setAvatars] = useState<SvlAvatars>({});
   const [avatarEditorOpen, setAvatarEditorOpen] = useState(false);
   const [ollamaHealth, setOllamaHealth] = useState<{ label: string; detail: string; connected: boolean }>({
-    label: 'NIEZWERYFIKOWANA', detail: 'Naciśnij, aby sprawdzić połączenie czatu z Ollamą.', connected: false,
+    label: 'NIEZWERYFIKOWANA', detail: 'Sprawdź ostatnią potwierdzoną odpowiedź Bastilla Mitek.', connected: false,
   });
   const [checkingOllama, setCheckingOllama] = useState(false);
   const checkOllamaHealth = async () => {
     setCheckingOllama(true);
     try {
-      const response = await fetch('/api/triad/model-status', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      const response = await fetch('/api/bastilla/model-status', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const status = await response.json();
-      if (status.success !== true) throw new Error('Brak odpowiedzi diagnostycznej.');
-      const connected = status.reachable === true && status.modelAvailable === true;
-      const geminiFallback = Array.isArray(status.fallbackProviders) && status.fallbackProviders.includes('gemini');
-      const unavailableDetail = String(status.error || 'Sprawdź Ollamę na hoście Linux.')
-        + (geminiFallback ? ' Gemini jest skonfigurowany jako fallback, ale działanie API nie zostało zweryfikowane.' : ' W AI Studio 127.0.0.1 oznacza serwer aplikacji, nie Twój lokalny komputer.');
+      const last=status.lastEvidence;
+      const connected=last?.inference===true&&!status.lastFailure&&Date.now()-Date.parse(last.checkedAt)<300_000;
       setOllamaHealth({
-        label: connected ? 'GOTOWA · ' + String(status.model || 'model')
-          : status.reachable ? 'BRAK MODELU'
-          : geminiFallback ? 'OFFLINE · GEMINI FALLBACK' : 'NIEDOSTĘPNA',
-        detail: connected ? 'Backend widzi model Ollamy przez /api/tags. To nie potwierdza jeszcze generowania.' : unavailableDetail,
+        label: connected ? String(last.provider)+' · '+String(last.actualModel||last.configuredModel)+' (ostatnia odpowiedź)' : status.configured ? 'SKONFIGUROWANA · NIEZWERYFIKOWANA' : 'BRAK KONFIGURACJI',
+        detail: status.lastFailure ? 'Ostatni błąd: '+status.lastFailure : connected ? 'Backend potwierdził inferencję w '+last.checkedAt+'; status nie gwarantuje następnej odpowiedzi.' : 'Nie ma świeżej potwierdzonej odpowiedzi modelu.',
         connected,
       });
     } catch (error) {
@@ -107,11 +102,9 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
         detail: 'Nie można odczytać statusu backendu: ' + String(error instanceof Error ? error.message : error),
         connected: false,
       });
-    } finally {
-      setCheckingOllama(false);
-    }
+    } finally {setCheckingOllama(false);}
   };
-  useEffect(() => { void checkOllamaHealth(); }, []);
+  useEffect(() => { if(!isLoading)void checkOllamaHealth(); }, [isLoading]);
   useEffect(() => {
     let alive = true;
     void fetch('/api/ai/runtime/avatars', { cache: 'no-store' })
@@ -303,20 +296,16 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
               disabled={isLoading}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-200 outline-none transition focus:border-cyan-500 disabled:opacity-50"
             >
-              <option value="triad">Triada · Alex, Astyria, Aria, Aurelius</option>
-              <option value="Alex">Alex</option>
-              <option value="Astyria">Astyria</option>
-              <option value="Aurelius">Aurelius</option>
-              <option value="si_1">Aria</option>
+              <option value="si_1">Bastilla Mitek</option>
             </select>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 text-slate-400 text-[11px] flex-wrap">
             <button type="button" onClick={() => void checkOllamaHealth()} disabled={checkingOllama}
-              title={ollamaHealth.detail} aria-label={'Sprawdź Ollamę: ' + ollamaHealth.detail}
+              title={ollamaHealth.detail} aria-label={'Sprawdź silnik Bastilla Mitek: ' + ollamaHealth.detail}
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${ollamaHealth.connected ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300' : 'border-amber-500/40 bg-amber-950/40 text-amber-200'}`}>
               <RefreshCw className={`h-3 w-3 ${checkingOllama ? 'animate-spin' : ''}`} />
-              Ollama: {ollamaHealth.label}
+              Silnik: {ollamaHealth.label}
             </button>
             <span className="text-[10px] text-slate-500 font-mono">
               WIADOMOŚCI: <strong className="text-slate-300">{displayedMessages.length}</strong>
@@ -437,7 +426,7 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
           <button
             type="button"
             onClick={() => void handleSendProtocol()}
-            disabled={isLoading || (selectedCommand === 'SIGNAL_ANALYSIS' && !signal.trim())}
+            disabled={true} title="Historyczny protokół Triady wyłączony; użyj czatu Bastilla Mitek."
             className="flex items-center gap-1.5 rounded border border-cyan-700 bg-cyan-950/60 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/70 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -447,9 +436,9 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
 
         <div className="flex flex-wrap items-end gap-2 border-b border-cyan-900/60 bg-cyan-950/20 px-3 py-2">
           <label className="flex min-w-56 flex-1 flex-col gap-1 text-[10px] text-cyan-200/80">
-            Misja dla Astyrii · akcja jawna, bez NLP
+            Historyczne misje · nieaktywne (tylko Bastilla Mitek)
             <select
-              aria-label="Misja dla Astyrii"
+              aria-label="Historyczna misja nieaktywna"
               value={selectedMissionAction}
               onChange={(event) => setSelectedMissionAction(event.target.value as AstyriaMissionAction)}
               disabled={isLoading}
@@ -463,11 +452,11 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
           <button
             type="button"
             onClick={() => void handleRunAstyriaMission()}
-            disabled={isLoading}
+            disabled={true}
             className="flex items-center gap-1.5 rounded border border-cyan-700 bg-cyan-950/60 px-3 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-900/70 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Wyślij misję Astyrii
+            Misja historyczna wyłączona
           </button>
         </div>
 
@@ -534,9 +523,7 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
                     <SvlChatUiRenderer key={partIndex} document={part.document}
                       onAction={(message) => {
                         setSelectedConversation('latest');
-                        void onSendMessage(message, selectedTarget).catch(() => {
-                          setNewChatError('Nie udało się wykonać wybranej akcji czatu.');
-                        });
+                        setMessageText(previous => previous.trim() ? previous + '\n' + message : message);
                       }}
                     />
                   ) : (
@@ -580,7 +567,7 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300 p-3 bg-slate-900/70 rounded-lg border border-slate-800">
               <div className="flex items-center gap-2">
                 <RefreshCw className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
-                <span className="text-xs">Przetwarzanie transmisji przez węzły (Alex, Astyria, Aurelius, Aria)...</span>
+                <span className="text-xs">Bastilla Mitek przetwarza wiadomość…</span>
               </div>
               {onForceSync && (
                 <button
@@ -642,13 +629,13 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
           <div className="relative flex min-w-0 flex-1 items-center">
             <textarea
               id="triad-chat-message"
-              aria-label="Wiadomość do czatu without_nlp"
+              aria-label="Wiadomość do Bastilla Mitek"
               value={messageText}
               onChange={(event) => setMessageText(event.target.value)}
               maxLength={20_500}
               rows={2}
               disabled={isLoading}
-              placeholder="Wiadomość do agentów…"
+              placeholder="Wiadomość do Bastilla Mitek…"
               className="w-full resize-y rounded-lg border border-slate-700/70 bg-slate-900/90 px-3 py-2.5 pr-8 font-mono text-xs text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/50 disabled:opacity-50 sm:rounded-xl sm:px-4"
             />
             {messageText && !isLoading && (
@@ -678,13 +665,13 @@ export const AgentCommsView: React.FC<AgentCommsViewProps> = ({
           {isLoading && canCancelMessage && onCancelMessage && (
             <button type="button" onClick={onCancelMessage}
               className="min-h-9 shrink-0 rounded-lg border border-rose-500/50 bg-rose-950/60 px-3 text-xs text-rose-200 hover:bg-rose-900/70"
-              aria-label="Przerwij oczekiwanie na odpowiedź Ollamy">
+              aria-label="Przerwij oczekiwanie na odpowiedź Bastilla Mitek">
               Przerwij
             </button>
           )}
           <button
             type="submit"
-            aria-label={selectedTarget === 'triad' ? 'Wyślij do wszystkich agentów' : 'Wyślij do ' + (selectedTarget === 'si_1' ? 'Arii' : selectedTarget)}
+            aria-label="Wyślij do Bastilla Mitek"
             disabled={(!messageText.trim() && chatAttachments.length === 0) || isLoading}
             className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 px-2.5 py-2.5 font-mono text-xs font-bold text-slate-950 shadow-[0_0_12px_rgba(16,185,129,0.3)] transition hover:from-emerald-400 hover:to-cyan-400 disabled:cursor-not-allowed disabled:opacity-40 sm:rounded-xl sm:px-3"
           >

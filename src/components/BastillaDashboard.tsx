@@ -60,7 +60,7 @@ const featureLaunchers: Array<{
   description: string;
   icon: typeof Activity;
 }> = [
-  { id: 'comms', title: 'Protokół Triady', description: 'Jawne polecenia deterministyczne dla agentów', icon: MessagesSquare },
+  { id: 'comms', title: 'Czat Bastilla Mitek', description: 'Rozmowa i zweryfikowane odczyty', icon: MessagesSquare },
   { id: 'process_matrix', title: 'Infrastruktura', description: 'Stan usług, logi i naprawa', icon: Cpu },
   { id: 'astyria_mission', title: 'Centrum misji', description: 'Misje, synchronizacja i snapshoty', icon: Sparkles },
   { id: 'terminal', title: 'Terminal', description: 'Konsola jądra i polecenia systemowe', icon: Terminal },
@@ -87,7 +87,7 @@ export const BastillaDashboard: React.FC<BastillaDashboardProps> = ({
   const [terminalInput, setTerminalInput] = useState('');
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [selectedChatAgent, setSelectedChatAgent] = useState<AgentProtocolRequest['agent']>('triad');
+  const [selectedChatAgent, setSelectedChatAgent] = useState<AgentProtocolRequest['agent']>('si_1');
   const [isTerminalLoading, setIsTerminalLoading] = useState(false);
   const [terminalError, setTerminalError] = useState<string | null>(null);
   const [vmApprovalPending, setVmApprovalPending] = useState(false);
@@ -278,7 +278,7 @@ export const BastillaDashboard: React.FC<BastillaDashboardProps> = ({
                 <Sparkles className="h-4 w-4 text-cyan-300" /> Polecenia Triady
               </div>
               <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                Rozmawiaj swobodnie z wybranym agentem lub całą Triadą. Odpowiada Gemini, przy awarii xAI (Grok), a bez dostępu do API — lokalny silnik without_nlp.
+                Rozmawiaj z Bastilla Mitek. Gemini 3.5 Flash Lite; opcjonalny vLLM wyłącznie po konfiguracji operatora. Brak modelu oznacza jawny błąd.
               </p>
             </div>
             <button
@@ -333,7 +333,7 @@ export const BastillaDashboard: React.FC<BastillaDashboardProps> = ({
               <span className="text-[10px] font-mono text-blue-200/50">{dataStore.chat_history.length} WIADOMOŚCI</span>
             </div>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-              {recentMessages.length === 0 && <p className="text-xs text-slate-500">Napisz do Alexa, Astyrii, Aureliusa, Arii lub całej Triady.</p>}
+              {recentMessages.length === 0 && <p className="text-xs text-slate-500">Napisz do Bastilla Mitek.</p>}
               {recentMessages.map((message, index) => (
                 <article key={`${message.agent}-${index}`} className={`rounded-xl border p-3 ${message.agent === 'Mateusz Mitek' || message.agent === 'Operator' ? 'ml-5 border-blue-300/15 bg-blue-950/40' : 'mr-5 border-cyan-300/15 bg-slate-950/50'}`}>
                   <div className="mb-1.5 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-cyan-200">
@@ -416,11 +416,7 @@ export const BastillaDashboard: React.FC<BastillaDashboardProps> = ({
                   disabled={isTerminalLoading}
                   className="max-w-24 shrink-0 bg-transparent py-3 text-xs text-cyan-200 outline-none"
                 >
-                  <option value="triad">Triada</option>
-                  <option value="Alex">Alex</option>
-                  <option value="Astyria">Astyria</option>
-                  <option value="Aurelius">Aurelius</option>
-                  <option value="si_1">Aria</option>
+                  <option value="si_1">Bastilla Mitek</option>
                 </select>
                 <input
                   id="hyperspace-command"

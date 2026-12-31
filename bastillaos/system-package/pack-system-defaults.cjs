@@ -34,6 +34,9 @@ const sourceFiles = [
 ];
 const excludedDirectoryNames = new Set([
   '.git',
+  '.aistudio',
+  '.vscode',
+  '.devcontainer',
   '.build-work',
   '.test-work',
   '.node-check',

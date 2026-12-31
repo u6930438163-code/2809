@@ -1,24 +1,37 @@
 [Unit]
-Description=SVL System local panel
-Wants=network-online.target NetworkManager-wait-online.service
-After=network-online.target NetworkManager-wait-online.service
+Description=SVL System local panel (Bastilla Mitek service account)
+After=network.target
+ConditionPathExists=/etc/bastillaos/system.env
 
 [Service]
 Type=simple
-User=root
-Group=root
+User=bastilla-system
+Group=bastilla-system
 WorkingDirectory=/var/lib/bastillaos/system
 StateDirectory=bastillaos/system
-StateDirectoryMode=0750
-EnvironmentFile=-/etc/bastillaos/system.env
+StateDirectoryMode=0700
+EnvironmentFile=/etc/bastillaos/system.env
+Environment=HOME=/var/lib/bastillaos/system
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3000
-Environment=HOME=/var/lib/bastillaos/system
-UMask=0027
-ExecStart=/usr/libexec/bastillaos/system-service
+UMask=0077
+ExecStart=/usr/bin/env SVL_NATIVE_MODE=true NODE_ENV=production HOST=127.0.0.1 PORT=3000 LLM_PROVIDERS=none SVL_LEGACY_AGENTS_ENABLED=false SVL_GIT_AUTO_SYNC=off SVL_GIT_AUTO_PUSH=off /usr/libexec/bastillaos/system-service
 Restart=on-failure
 RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=256
+MemoryMax=3G
 
 [Install]
 WantedBy=multi-user.target
