@@ -284,4 +284,21 @@ test('abarkus_query MCP tool and bastilla://abarkus/database resource work in re
   assert.match(resText, /ARCHITECT_RECOGNITION/);
 });
 
+test('web_search, web_fetch and network_ping MCP tools enforce policy in read scope', async () => {
+  const readTools = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'net-list', method: 'tools/list' }, 'read'));
+  const readNames = (readTools.tools as Array<{ name: string }>).map((t) => t.name);
+  for (const name of ['web_search', 'web_fetch', 'network_ping']) {
+    assert.ok(readNames.includes(name), `Missing read-only internet MCP tool: ${name}`);
+  }
+
+  const badFetch = await callMcpTool('web_fetch', { url: 'http://127.0.0.1/' });
+  assert.equal(badFetch.ok, false);
+  assert.equal(badFetch.exitCode, 126);
+
+  const badPing = await callMcpTool('network_ping', { target: '10.0.0.1' });
+  assert.equal(badPing.ok, false);
+  assert.equal(badPing.exitCode, 126);
+});
+
+
 

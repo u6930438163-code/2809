@@ -70,6 +70,14 @@ test('evaluateAbarkusBestFit maps flexible natural Polish commands to exact SYST
   const wal = evaluateAbarkusBestFit('Zrób checkpoint WAL w SQLite');
   assert.equal(wal.shouldAttachTools, true);
   assert.equal(wal.bestToolCandidates[0]?.tool, 'wal_checkpoint');
+
+  const web = evaluateAbarkusBestFit('Wyszukaj w internecie oficjalną stronę Debian 13 Trixie');
+  assert.equal(web.shouldAttachTools, true);
+  assert.equal(web.bestToolCandidates[0]?.tool, 'web_search');
+
+  const icmp = evaluateAbarkusBestFit('Diagnostyka: wykonaj polecenie ping 1.1.1.1');
+  assert.equal(icmp.shouldAttachTools, true);
+  assert.equal(icmp.bestToolCandidates[0]?.tool, 'network_ping');
 });
 
 test('evaluateAbarkusBestFit triggers honest simulation guard on impossible external commands from attachment prompts', () => {
