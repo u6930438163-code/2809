@@ -79,13 +79,13 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'si2809_status',
-    description: 'Sprawdza rzeczywisty status mostu outbound-preview na Workerze system-2810.',
+    description: 'Sprawdza status endpointu MCP SYSTEM 2810 niezależnie od Preview (Bastilla Mitek · GPT-OSS 20B + most relay Durable Object).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     requiresRole: 'bastilla-agent',
   },
   {
     name: 'si2809_ask',
-    description: 'Kolejkuje pytanie tekstowe w kolejce mostu Durable Object system-2810 i zwraca requestId.',
+    description: 'Kieruje pytanie do Bastilla Mitek (GPT-OSS 20B) niezależnie od Preview i zapisuje wynik w Durable Object pod requestId (lub kolejkuje przez relay).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -100,7 +100,7 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'si2809_result',
-    description: 'Odczytuje wynik lub status żądania zakolejkowanego przez si2809_ask.',
+    description: 'Odczytuje wynik lub status żądania wykonanego przez si2809_ask z trwałej pamięci Durable Object.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -647,156 +647,117 @@ export async function callWorkerMcpTool(
       if (!question || question.length > 2000) {
         return { ok: false, output: { code: 'INVALID_QUESTION' }, hostId: 'system-2810', exitCode: 1 };
       }
-      const rawBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim().replace(/\/+$/, '');
-      const apiKey = (env.VLLM_API_KEY || env.GPT_OSS_API_KEY || '').trim();
-      const model = (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim();
-      if (rawBase) {
-        const validated = validateSafeExternalHttpsUrl(rawBase);
-        if (validated.ok) {
-          const endpoint = `${validated.url.origin}${validated.url.pathname}`.replace(/\/+$/, '') + '/v1/chat/completions';
-          const resp = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-            },
-            body: JSON.stringify({
-              model,
-              messages: [
-                {
-                  role: 'system',
-                  content: 'Jesteś Bastilla Mitek (SYSTEM 2810). Odpowiadaj zwięźle i technicznie bez zmyślania.',
-                },
-                ...(context ? [{ role: 'system', content: `Kontekst:\n${context}` }] : []),
-                { role: 'user', content: question },
-              ],
-            }),
-            signal: AbortSignal.timeout(20_000),
-          });
-          const data = (await resp.json().catch(() => ({}))) as {
-            choices?: Array<{ message?: { content?: string } }>;
-            model?: string;
-            error?: unknown;
-          };
-          const replyText = data.choices?.[0]?.message?.content;
-          if (resp.ok && typeof replyText === 'string') {
-            return {
-              ok: true,
-              output: {
-                reply: replyText,
-                model: data.model || model,
-                provider: 'vllm-edge-direct',
-              },
-              hostId: 'vllm-gpt-oss-20b',
-              exitCode: 0,
-            };
-          }
-          return {
-            ok: false,
-            output: { code: `VLLM_HTTP_${resp.status}`, error: data.error || 'vLLM request failed' },
-            hostId: 'vllm-gpt-oss-20b',
-            exitCode: 1,
-          };
-        }
-      }
-
-      const originCfg = getOriginConfig(env);
-      if (originCfg.configured) {
-        const resp = await fetch(`${originCfg.url.origin}/mcp`, {
-          method: 'POST',
-          headers: originHeaders(env, originCfg.token),
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: `edge-si-${crypto.randomUUID()}`,
-            method: 'tools/call',
-            params: { name: 'si_ask', arguments: { question, context } },
-          }),
-          signal: AbortSignal.timeout(25_000),
-        });
-        const rpc = (await resp.json().catch(() => ({}))) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
-        const txt = rpc.result?.content?.[0]?.text;
-        if (resp.ok && txt) {
-          return {
-            ok: !rpc.result?.isError,
-            output: JSON.parse(txt),
-            hostId: 'origin-2809',
-            exitCode: rpc.result?.isError ? 1 : 0,
-          };
-        }
-      }
-
-      if (env.AI) {
-        const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
-        try {
-          const instructions =
-            'Jesteś Bastilla Mitek (SYSTEM 2810). Odpowiadaj zwięźle, konkretnie i technicznie po polsku bez zmyślania.';
-          const promptText = context ? `Kontekst:\n${context}\n\nPytanie:\n${question}` : question;
-          const aiRaw = await env.AI.run(workersAiModel, {
-            instructions,
-            input: promptText,
-          });
-          const replyText = extractWorkersAiText(aiRaw);
-          if (replyText) {
-            return {
-              ok: true,
-              output: {
-                reply: replyText,
-                model: workersAiModel,
-                provider: 'cloudflare-workers-ai',
-              },
-              hostId: 'cloudflare-workers-ai',
-              exitCode: 0,
-            };
-          }
-        } catch (err) {
-          return {
-            ok: false,
-            output: {
-              code: 'WORKERS_AI_ERROR',
-              model: workersAiModel,
-              error: err instanceof Error ? err.message : 'Cloudflare Workers AI invocation failed',
-            },
-            hostId: 'cloudflare-workers-ai',
-            exitCode: 1,
-          };
-        }
-      }
-
-      return {
-        ok: false,
-        output: {
-          code: 'INFERENCE_ORIGIN_UNCONFIGURED',
-          error:
-            'Skonfiguruj VLLM_BASE_URL/VLLM_API_KEY, ORIGIN_2809_URL lub binding Cloudflare Workers AI (AI), albo użyj si2809_ask przez aktywny relay.',
-        },
-        hostId: 'system-2810',
-        exitCode: 1,
-      };
+      return runEdgeGptOss20bInference(question, context, env);
     }
 
     case 'si2809_status': {
       if (!stub) {
         return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
       }
-      const data = await stub.fetch('https://do.internal/do/relay/status').then((r) => r.json());
-      return { ok: true, output: data, hostId: 'system-2810-do', exitCode: 0 };
+      const relayData = (await stub.fetch('https://do.internal/do/relay/status').then((r) => r.json())) as {
+        ok?: boolean;
+        mode?: string;
+        worker?: string;
+        agentOnline?: boolean;
+        lastContactAt?: string | null;
+      };
+      const vllmConfigured = Boolean((env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim());
+      const edgeModelReady = Boolean(env.AI || vllmConfigured);
+      const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
+      const previewRelayOnline = Boolean(relayData.agentOnline);
+      const autonomousOnline = Boolean(previewRelayOnline || edgeModelReady);
+
+      return {
+        ok: true,
+        output: {
+          ...relayData,
+          ok: true,
+          agentName: 'Bastilla Mitek',
+          agentOnline: autonomousOnline,
+          previewRelayOnline,
+          previewIndependent: edgeModelReady,
+          mode: previewRelayOnline
+            ? edgeModelReady
+              ? 'hybrid-edge-and-preview'
+              : 'outbound-preview'
+            : edgeModelReady
+            ? 'edge-autonomous-gpt-oss-20b'
+            : 'outbound-preview',
+          model: vllmConfigured ? (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim() : workersAiModel,
+          provider: vllmConfigured
+            ? 'vllm-edge-direct'
+            : env.AI
+            ? 'cloudflare-workers-ai'
+            : 'outbound-preview',
+          mcpAuthTokenConfigured: (env.MCP_AUTH_TOKEN || '').trim().length >= 32,
+        },
+        hostId: edgeModelReady ? 'system-2810-edge' : 'system-2810-do',
+        exitCode: 0,
+      };
     }
 
     case 'si2809_ask': {
       if (!stub) {
         return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
       }
+      const question = typeof args.question === 'string' ? args.question.trim() : '';
+      const context = typeof args.context === 'string' ? args.context.trim() : '';
+      if (!question || question.length > 2000) {
+        return { ok: false, output: { ok: false, code: 'INVALID_QUESTION' }, hostId: 'system-2810-do', exitCode: 1 };
+      }
+      if (/^\/2809(?:\s|$)/i.test(question)) {
+        return { ok: false, output: { ok: false, code: 'TEXT_ONLY_RELAY' }, hostId: 'system-2810-do', exitCode: 1 };
+      }
       const requestId =
         typeof args.requestId === 'string' && args.requestId.trim()
           ? args.requestId.trim()
           : `req_${crypto.randomUUID().replace(/-/g, '')}`;
+
+      const hasAutonomousInference = Boolean(
+        env.AI || (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim() || getOriginConfig(env).configured
+      );
+
+      if (hasAutonomousInference) {
+        const infer = await runEdgeGptOss20bInference(question, context, env);
+        if (!infer.ok) {
+          return infer;
+        }
+        const inferOut = infer.output as { reply?: string; model?: string; provider?: string };
+        const storeResp = await stub.fetch('https://do.internal/do/relay/store-direct', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestId,
+            question,
+            context,
+            result: {
+              reply: String(inferOut.reply || '').slice(0, 12000),
+              model: String(inferOut.model || '@cf/openai/gpt-oss-20b').slice(0, 200),
+              provider: String(inferOut.provider || 'cloudflare-workers-ai').slice(0, 100),
+              source: 'system-2810 edge autonomous (Bastilla Mitek · GPT-OSS 20B)',
+            },
+          }),
+        });
+        const stored = (await storeResp.json()) as Record<string, unknown>;
+        return {
+          ok: storeResp.ok,
+          output: {
+            ...stored,
+            agent: 'Bastilla Mitek',
+            previewIndependent: true,
+          },
+          hostId: infer.hostId,
+          exitCode: storeResp.ok ? 0 : 1,
+        };
+      }
+
       const resp = await stub.fetch('https://do.internal/do/relay/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           requestId,
-          question: args.question,
-          context: args.context,
+          question,
+          context,
         }),
       });
       const data = await resp.json();

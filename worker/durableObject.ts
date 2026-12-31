@@ -453,6 +453,49 @@ export class System2810CoordinatorDO {
           return Response.json({ ok: true, requestId: b.requestId, state: 'queued' }, { status: 202 });
         }
 
+        if (sub === 'store-direct') {
+          if (!validId(b.requestId) || !bounded(b.question, 2000) || !b.question.trim() || !(b.context === undefined || bounded(b.context, 8000))) {
+            return reply(400, 'INVALID_QUESTION');
+          }
+          if (/^\/2809(?:\s|$)/i.test(b.question.trim())) return reply(400, 'TEXT_ONLY_RELAY');
+          if (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100)) {
+            return reply(400, 'INVALID_RESULT');
+          }
+          const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
+          const old = s.jobs.find((j) => j.id === b.requestId);
+          if (old) {
+            await this.saveRelay(s);
+            return old.digest !== hash
+              ? reply(409, 'REQUEST_ID_CONFLICT')
+              : Response.json({ ok: true, requestId: old.id, state: old.state, result: old.result }, { status: 200 });
+          }
+          if (s.jobs.length >= MAX_JOBS) {
+            s.jobs.shift();
+          }
+          const storedResult = {
+            reply: b.result.reply,
+            model: b.result.model,
+            provider: b.result.provider,
+            source: typeof b.result.source === 'string' && b.result.source.trim()
+              ? b.result.source.trim().slice(0, 120)
+              : 'system-2810 edge autonomous (Bastilla Mitek · GPT-OSS 20B)',
+          };
+          s.lastRequest = now;
+          s.jobs.push({
+            id: b.requestId,
+            digest: hash,
+            created: now,
+            finished: now,
+            state: 'done',
+            result: storedResult,
+          });
+          await this.saveRelay(s);
+          return Response.json(
+            { ok: true, requestId: b.requestId, state: 'done', result: storedResult },
+            { status: 200 }
+          );
+        }
+
         if (sub === 'result') {
           if (!validId(b.requestId)) return reply(400, 'INVALID_ID');
           const j = s.jobs.find((x) => x.id === b.requestId);
