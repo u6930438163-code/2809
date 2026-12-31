@@ -41,9 +41,12 @@ import {
   checkpointDatabase,
   enqueueTask,
   listAgentMemory,
+  listResearchResults,
+  saveResearchResult,
   updateTaskResult,
   upsertAgentMemory,
 } from './store';
+import { getResearchCatalog, RESEARCH_PROJECT_IDS, runResearchExperiment } from '../src/lib/researchEngine';
 import { queryAbarkusAttachmentDatabase } from './abarkusKernel';
 import {
   executePublicPing,
@@ -194,7 +197,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'si_ask',
     description:
-      'Przekazuje zapytanie tekstowe (question + opcjonalny context) do aktywnego modelu SI subagenta Bastilla Mitek (GPT-OSS 20B / Cloudflare Workers AI / Gemini fallback) i zwraca rzeczywistą odpowiedź.',
+      'Przekazuje zapytanie tekstowe (question + opcjonalny context) do aktywnego modelu SI subagenta Bastilla Mitek (GPT-OSS 20B / vLLM lub Gemini fallback; bez Workers AI) i zwraca rzeczywistą odpowiedź.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -249,7 +252,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'si2809_status',
     description:
-      'Sprawdza rzeczywisty status połączenia wychodzącego mostu AI Studio 2809 (lokalny agent relay oraz brzeg Cloudflare ship-2809-edge).',
+      'Sprawdza rzeczywisty status połączenia wychodzącego mostu relay (lokalny agent relay oraz aktywny brzeg Cloudflare system-2810 / ship-2809-edge).',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -391,6 +394,71 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'si2809_history',
+    description:
+      'Odczytuje ostatnią zanonimizowaną historię zadań relay z aktywnego brzegu Cloudflare (/api/relay/history) lub lokalnego statusu agenta (bez treści promptów i sekretów).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_catalog',
+    description:
+      'Zwraca katalog wszystkich 9 projektów badawczych Bastilla Mitek (ARS-360, Algebra 97, AURA-SYNAPSE, ASDNS, Lambda SI, AEGIS, Silnik temporalny, Sfera i antysfera, Step-Zero Elimination).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_run',
+    description:
+      'Uruchamia deterministyczny eksperyment matematyczno-cyfrowy dla jednego z 9 projektów badawczych Bastilla Mitek i zapisuje wynik z SHA-256 w SQLite.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          enum: [
+            'ars360',
+            'algebra97',
+            'aura-synapse',
+            'asdns',
+            'lambda-si',
+            'aegis',
+            'temporal-engine',
+            'sphere-antisphere',
+            'step-zero',
+          ],
+        },
+        params: { type: 'object' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_results',
+    description: 'Odczytuje trwale zapisane wyniki eksperymentów badawczych Bastilla Mitek z lokalnego SQLite.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', maxLength: 40 },
+        limit: { type: 'number', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -469,7 +537,30 @@ export const MCP_RESOURCES = [
     name: 'Oracle Cloud Always Free Migration Guide',
     mimeType: 'text/markdown',
   },
+  {
+    uri: 'bastilla://research/catalog',
+    name: 'Bastilla Mitek Research Catalog (9 Projects)',
+    mimeType: 'application/json',
+  },
 ];
+
+export const MCP_PROMPTS = [
+  {
+    name: 'bastilla_status_check',
+    description: 'Uczciwy przegląd stanu SYSTEM 2810 (MCP, relay, model, ASDNS, WAL, synchronizacja GitHub).',
+    arguments: [],
+  },
+  {
+    name: 'bastilla_research_experiment',
+    description: 'Przygotowuje uruchomienie i weryfikację deterministycznego eksperymentu w jednym z 9 projektów Bastilla Mitek.',
+    arguments: [{ name: 'projectId', description: 'Identyfikator projektu badawczego (np. algebra97, asdns, ars360).', required: true }],
+  },
+  {
+    name: 'bastilla_sync_audit',
+    description: 'Instrukcja weryfikacji integralności synchronizacji GitHub <-> AI Studio <-> Cloudflare bez nadpisywania zmian.',
+    arguments: [],
+  },
+] as const;
 
 export const BLOCKED_COMMAND_PATTERNS = [
   /\brm\s+-rf\s+\//i,
@@ -766,6 +857,7 @@ export async function callMcpTool(
             'tsx',
             '--test',
             'src/lib/ars360.test.ts',
+            'src/lib/researchEngine.test.ts',
             'src/lib/pdfProject.test.ts',
             'server/store.test.ts',
             'server/access.test.ts',
@@ -773,6 +865,7 @@ export async function callMcpTool(
             'server/mcp.test.ts',
             'server/ai.test.ts',
             'server/githubAutoSync.test.ts',
+            'server/runtimeSupervisor.test.ts',
             'arsdns/arsdns.test.ts',
             'worker/worker.test.ts',
           ],
@@ -785,7 +878,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 0,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
+            'node --import tsx --test src/lib/ars360.test.ts src/lib/researchEngine.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts server/runtimeSupervisor.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
         };
       } catch (err: unknown) {
         const e = err as { stdout?: string; stderr?: string; message?: string };
@@ -796,7 +889,7 @@ export async function callMcpTool(
           hostId: 'workspace',
           exitCode: 1,
           command:
-            'npx --yes tsx --test src/lib/ars360.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
+            'node --import tsx --test src/lib/ars360.test.ts src/lib/researchEngine.test.ts src/lib/pdfProject.test.ts server/store.test.ts server/access.test.ts server/previewRelay.test.ts server/mcp.test.ts server/ai.test.ts server/githubAutoSync.test.ts server/runtimeSupervisor.test.ts arsdns/arsdns.test.ts worker/worker.test.ts',
         };
       }
     }
@@ -1230,6 +1323,9 @@ export async function callMcpTool(
     case 'si2809_status': {
       const localRelay = getActivePreviewRelayStatus();
       const edgeProbe = await probePreviewRelayEdgeStatus();
+      const edgeHost = (() => {
+        try { return new URL(localRelay.edgeUrl).hostname.split('.')[0] || 'system-2810'; } catch { return 'system-2810'; }
+      })();
       const ok = Boolean(edgeProbe.reachable);
       return {
         ok,
@@ -1240,20 +1336,24 @@ export async function callMcpTool(
           agentOnline: edgeProbe.agentOnline,
         },
         durationMs: Date.now() - started,
-        hostId: 'ship-2809-edge',
+        hostId: edgeHost,
         exitCode: ok ? 0 : 1,
         command: 'si2809_status',
       };
     }
 
     case 'si2809_ask': {
+      const edgeUrl = resolvePreviewEdgeUrl();
+      const edgeHost = (() => {
+        try { return edgeUrl ? new URL(edgeUrl).hostname.split('.')[0] || 'system-2810' : 'system-2810'; } catch { return 'system-2810'; }
+      })();
       const question = typeof args.question === 'string' ? args.question : '';
       if (!question.trim() || question.length > 2000) {
         return {
           ok: false,
           output: { ok: false, code: 'INVALID_QUESTION', error: 'Pole question musi mieć długość 1–2000 znaków.' },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_ask',
         };
@@ -1264,7 +1364,7 @@ export async function callMcpTool(
           ok: false,
           output: { ok: false, code: 'INVALID_CONTEXT', error: 'Pole context musi być tekstem maks. 8000 znaków.' },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_ask',
         };
@@ -1281,7 +1381,7 @@ export async function callMcpTool(
           ok: false,
           output: { ok: false, code: 'INVALID_REQUEST_ID', error: 'Nieprawidłowy format requestId (16–128 znaków).' },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_ask',
         };
@@ -1297,13 +1397,12 @@ export async function callMcpTool(
             localRelay: getActivePreviewRelayStatus(),
           },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_ask',
         };
       }
       try {
-        const edgeUrl = resolvePreviewEdgeUrl();
         if (!edgeUrl) throw new Error('RELAY_EDGE_URL_INVALID');
         const resp = await fetch(`${edgeUrl}/api/relay/ask`, {
           method: 'POST',
@@ -1322,7 +1421,7 @@ export async function callMcpTool(
           ok: accepted,
           output: { httpStatus: resp.status, ...data },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: accepted ? 0 : 1,
           command: 'si2809_ask',
         };
@@ -1331,7 +1430,7 @@ export async function callMcpTool(
           ok: false,
           output: { ok: false, code: 'EDGE_UNREACHABLE', error: sanitizeOutput(err instanceof Error ? err.message : String(err), cfg) },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_ask',
         };
@@ -1339,13 +1438,17 @@ export async function callMcpTool(
     }
 
     case 'si2809_result': {
+      const edgeUrl = resolvePreviewEdgeUrl();
+      const edgeHost = (() => {
+        try { return edgeUrl ? new URL(edgeUrl).hostname.split('.')[0] || 'system-2810' : 'system-2810'; } catch { return 'system-2810'; }
+      })();
       const requestId = typeof args.requestId === 'string' ? args.requestId : '';
       if (!/^[A-Za-z0-9_-]{16,128}$/.test(requestId)) {
         return {
           ok: false,
           output: { ok: false, code: 'INVALID_REQUEST_ID', error: 'Nieprawidłowy format requestId (16–128 znaków).' },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_result',
         };
@@ -1360,13 +1463,12 @@ export async function callMcpTool(
             error: 'Brak CF_EDGE_MCP_TOKEN / MCP_AUTH_TOKEN / RELAY_CHATGPT_TOKEN do odczytu /api/relay/result na edge.',
           },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_result',
         };
       }
       try {
-        const edgeUrl = resolvePreviewEdgeUrl();
         if (!edgeUrl) throw new Error('RELAY_EDGE_URL_INVALID');
         const resp = await fetch(`${edgeUrl}/api/relay/result`, {
           method: 'POST',
@@ -1385,7 +1487,7 @@ export async function callMcpTool(
           ok: accepted,
           output: { httpStatus: resp.status, ...data },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: accepted ? 0 : 1,
           command: 'si2809_result',
         };
@@ -1394,7 +1496,7 @@ export async function callMcpTool(
           ok: false,
           output: { ok: false, code: 'EDGE_UNREACHABLE', error: sanitizeOutput(err instanceof Error ? err.message : String(err), cfg) },
           durationMs: Date.now() - started,
-          hostId: 'ship-2809-edge',
+          hostId: edgeHost,
           exitCode: 1,
           command: 'si2809_result',
         };
@@ -1668,6 +1770,89 @@ export async function callMcpTool(
       };
     }
 
+    case 'si2809_history': {
+      const limit = Math.max(1, Math.min(50, Number(args.limit || 20) || 20));
+      const localRelay = getActivePreviewRelayStatus();
+      return {
+        ok: true,
+        output: {
+          ok: true,
+          source: 'local-relay-status',
+          edgeUrl: localRelay.edgeUrl,
+          jobsCompleted: localRelay.jobsCompleted,
+          jobsFailed: localRelay.jobsFailed,
+          lastRequestId: localRelay.lastRequestId,
+          lastModel: localRelay.lastModel,
+          lastProvider: localRelay.lastProvider,
+          note: 'Pełna zanonimizowana lista historii zadań jest dostępna na Workerze Cloudflare system-2810 (/mcp -> si2809_history).',
+          limit,
+        },
+        durationMs: Date.now() - started,
+        hostId: 'local-relay',
+        exitCode: 0,
+        command: 'si2809_history',
+      };
+    }
+
+    case 'research_catalog': {
+      return {
+        ok: true,
+        output: getResearchCatalog(),
+        durationMs: Date.now() - started,
+        hostId: 'bastilla-research',
+        exitCode: 0,
+        command: 'research_catalog',
+      };
+    }
+
+    case 'research_run': {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim().toLowerCase() : '';
+      if (!RESEARCH_PROJECT_IDS.has(projectId)) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'UNKNOWN_RESEARCH_PROJECT', error: `Nieznany projekt badawczy: ${projectId || '(brak)'}` },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-research',
+          exitCode: 1,
+          command: 'research_run',
+        };
+      }
+      const params =
+        args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+          ? (args.params as Record<string, unknown>)
+          : {};
+      const result = await runResearchExperiment(projectId, params, 'node');
+      saveResearchResult({
+        runId: result.runId,
+        projectId: result.projectId,
+        sha256: result.deterministicSha256,
+        executedAt: result.executedAt,
+        payload: result,
+      });
+      return {
+        ok: true,
+        output: { ...result, persisted: true },
+        durationMs: Date.now() - started,
+        hostId: 'bastilla-research',
+        exitCode: 0,
+        command: `research_run ${projectId}`,
+      };
+    }
+
+    case 'research_results': {
+      const projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim().toLowerCase() : undefined;
+      const limit = Math.max(1, Math.min(50, Number(args.limit || 20) || 20));
+      const results = listResearchResults(projectId, limit);
+      return {
+        ok: true,
+        output: { ok: true, count: results.length, results },
+        durationMs: Date.now() - started,
+        hostId: 'bastilla-research',
+        exitCode: 0,
+        command: 'research_results',
+      };
+    }
+
     default:
       return {
         ok: false,
@@ -1680,12 +1865,13 @@ export async function callMcpTool(
   }
 }
 
-export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
+export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2024-11-05'] as const;
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status',
+  'distribution_status','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
   'plus_github_status','plus_cve_audit','abarkus_query','web_search','web_fetch','network_ping',
+  'research_catalog','research_results',
 ]);
 export async function handleMcpJsonRpc(body: {
   jsonrpc?: string;
@@ -1738,6 +1924,7 @@ export async function handleMcpJsonRpc(body: {
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
           },
           agentAccount: 'bastilla-agent',
         },
@@ -1950,6 +2137,15 @@ export async function handleMcpJsonRpc(body: {
           },
         };
       }
+      if (uri === 'bastilla://research/catalog') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(getResearchCatalog(), null, 2) }],
+          },
+        };
+      }
       const artifacts = getProvisioningArtifacts();
       const match = artifacts.find((a) => `bastilla://provisioning/${a.filename}` === uri);
       if (match) {
@@ -1965,6 +2161,88 @@ export async function handleMcpJsonRpc(body: {
         jsonrpc: '2.0',
         id,
         error: { code: -32602, message: `Nieznany zasób MCP: ${uri}` },
+      };
+    }
+
+    case 'prompts/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { prompts: MCP_PROMPTS },
+      };
+
+    case 'prompts/get': {
+      const promptName = typeof params.name === 'string' ? params.name.trim() : '';
+      const promptArgs =
+        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      if (promptName === 'bastilla_status_check') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: MCP_PROMPTS[0].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: 'Sprawdź narzędziami system_2810_status, si2809_status oraz vllm_status aktualny stan MCP, relay i rzeczywisty model bez symulacji.',
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (promptName === 'bastilla_research_experiment') {
+        const pid = typeof promptArgs.projectId === 'string' ? promptArgs.projectId.trim().toLowerCase() : '';
+        if (!RESEARCH_PROJECT_IDS.has(pid)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: `Nieprawidłowy projectId dla promptu bastilla_research_experiment: ${pid || '(brak)'}` },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: MCP_PROMPTS[1].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Uruchom eksperyment badawczy "${pid}" przez research_run i zwróć dane wejściowe, metodologię, log wykonania, pomiary, SHA-256 oraz ograniczenia interpretacyjne.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (promptName === 'bastilla_sync_audit') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: MCP_PROMPTS[2].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: 'Zweryfikuj stan ASDNS (bastilla://arsdns/state), checkpoint WAL oraz zasób bastilla://sync/status bez nadpisywania nowszych plików.',
+                },
+              },
+            ],
+          },
+        };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Nieznany prompt MCP: ${promptName || '(brak)'}` },
       };
     }
 
