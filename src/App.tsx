@@ -757,15 +757,52 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
         {section === 'chat' && (
-          <div className="flex flex-wrap gap-2 pb-3" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
-            {(['main', ...Object.keys(PRIVATE_CONVERSATION_MODES)] as Array<'main' | PrivateConversationMode>).map(mode => (
-              <button key={mode} type="button" aria-pressed={conversationMode === mode}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80 mb-3" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono text-slate-400 mr-1">Wybór trybu:</span>
+              <button
+                type="button"
+                aria-pressed={conversationMode === 'main'}
                 disabled={sendingChat || expanding}
-                className={'px-3 py-2 text-sm border ' + (conversationMode === mode ? 'bg-cyan-950 text-cyan-200 border-cyan-700' : 'bg-[#0a0e16] text-slate-300 border-slate-700')}
-                onClick={() => setConversationMode(mode)}>
-                {mode === 'main' ? 'System 2810' : PRIVATE_CONVERSATION_MODES[mode].label}
+                className={`px-3 py-1.5 text-xs font-mono font-medium border transition-colors cursor-pointer ${
+                  conversationMode === 'main'
+                    ? 'bg-cyan-950 text-cyan-200 border-cyan-600 shadow-sm shadow-cyan-950/60'
+                    : 'bg-[#0a0e16] text-slate-300 border-slate-700 hover:border-slate-500'
+                }`}
+                onClick={() => setConversationMode('main')}
+              >
+                Czat Administracyjny (System 2810)
               </button>
-            ))}
+              {(Object.keys(PRIVATE_CONVERSATION_MODES) as PrivateConversationMode[]).map((mode) => {
+                const isSelected = conversationMode === mode;
+                const isFlirtMode = mode === 'flirt';
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={isSelected}
+                    disabled={sendingChat || expanding}
+                    className={`px-3 py-1.5 text-xs font-mono font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                      isSelected
+                        ? isFlirtMode
+                          ? 'bg-rose-950 text-rose-200 border-rose-600 shadow-sm shadow-rose-950/60'
+                          : 'bg-purple-950 text-purple-200 border-purple-600 shadow-sm'
+                        : isFlirtMode
+                        ? 'bg-[#0a0e16] text-rose-300/90 border-rose-900/60 hover:border-rose-700/80'
+                        : 'bg-[#0a0e16] text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                    onClick={() => setConversationMode(mode)}
+                  >
+                    <span>{PRIVATE_CONVERSATION_MODES[mode].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {conversationMode !== 'main' && (
+              <span className="text-xs font-mono text-rose-400/90 hidden sm:inline-flex items-center gap-1">
+                Prywatna sesja · Zero zapisu w bazie
+              </span>
+            )}
           </div>
         )}
         {section === 'chat' && conversationMode !== 'main' && <PrivateConversationPanel key={conversationMode} mode={conversationMode} />}
