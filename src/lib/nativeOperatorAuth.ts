@@ -1,11 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
+import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-
-const safeToken = (expected: string | undefined, candidate: string | undefined): boolean => {
-  const a = Buffer.from(expected || '', 'utf8');
-  const b = Buffer.from(candidate || '', 'utf8');
-  return a.length >= 32 && a.length <= 512 && a.length === b.length && timingSafeEqual(a, b);
-};
+import { createNativeLogin, safeToken } from './nativeLogin';
+const login = createNativeLogin();
+const parseLogin = express.urlencoded({limit:'4kb',parameterLimit:5,extended:false,inflate:false});
 
 export function nativeOperatorAuth(req: Request, res: Response, next: NextFunction) {
   if (process.env.SVL_NATIVE_MODE !== 'true') return next();
@@ -27,18 +24,22 @@ export function nativeOperatorAuth(req: Request, res: Response, next: NextFuncti
   if (path.startsWith('/api/ai/runtime/') && safeToken(process.env.SVL_AI_ACCESS_TOKEN, aiToken)) return next();
   // No external agent workers are activated in native baseline.
   if (path === '/api/triad/agent-messages') return res.status(403).json({error:'External agents disabled.'});
-  // Browser's Basic prompt preserves the original client and SSE without a new GUI.
-  const auth = req.get('authorization') || '';
-  const encoded = /^Basic ([A-Za-z0-9+/=]{1,2048})$/.exec(auth)?.[1];
-  let supplied = req.get('x-svl-native-token') || '';
-  if (encoded) {
-    const decoded = Buffer.from(encoded, 'base64').toString('utf8');
-    if (decoded.startsWith('bastilla:')) supplied = decoded.slice(9);
+  // The explicit machine header remains available for authorized direct local CLI
+  // and internal calls; browser-originated requests cannot use it to bypass the login.
+  const browser = !!origin || !!req.get('sec-fetch-site');
+  if (path === '/login' && req.method === 'GET') return void login.getPage(req,res);
+  if (path === '/login' && req.method === 'POST') {
+    if (!req.is('application/x-www-form-urlencoded')) return void login.submit(req,res,null);
+    return parseLogin(req,res,(err?:unknown)=>{login.submit(req,res,err?null:req.body);});
   }
-  if (!safeToken(process.env.SVL_OPERATOR_TOKEN, supplied)) {
-    res.set('WWW-Authenticate', 'Basic realm="Bastilla OS", charset="UTF-8"');
-    return res.status(401).set('Cache-Control', 'no-store').json({error:'Operator authentication required.'});
+  if (path === '/login/restart' && req.method === 'POST') return void login.restart(req,res);
+  if (path === '/logout' && req.method === 'POST') return void login.logout(req,res);
+  if ((!browser && safeToken(process.env.SVL_OPERATOR_TOKEN,req.get('x-svl-native-token'))) || login.authenticated(req)) {
+    res.locals.nativeOperator=true;
+    return next();
   }
-  res.locals.nativeOperator = true;
-  next();
+  if (req.method==='GET' && !path.startsWith('/api/') && req.get('accept')?.includes('text/html')) {
+    return void res.redirect(303,'/login');
+  }
+  res.status(401).json({error:'Operator authentication required.'});
 }

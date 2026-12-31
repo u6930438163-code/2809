@@ -9,7 +9,10 @@ xorriso -indev "$iso" -report_el_torito plain > "$out/iso-boot-catalog.txt" 2>&1
 grep -Eiq 'El Torito boot img.*BIOS' "$out/iso-boot-catalog.txt"
 grep -Eiq 'El Torito boot img.*UEFI' "$out/iso-boot-catalog.txt"
 xorriso -osirrox on -indev "$iso" -extract /live/filesystem.squashfs "$work/root.squashfs" >/dev/null 2>&1
-unsquashfs -no-progress -d "$work/root" "$work/root.squashfs" var/lib/dpkg/status >/dev/null
+unsquashfs -no-progress -d "$work/root" "$work/root.squashfs" var/lib/dpkg/status usr/share/bastillaos/build-evidence/apt-upgrade.txt >/dev/null
+test -s "$work/root/usr/share/bastillaos/build-evidence/apt-upgrade.txt"
+cp "$work/root/usr/share/bastillaos/build-evidence/apt-upgrade.txt" "$out/apt-upgrade.txt"
+python3 "$(dirname -- "$0")/verify-apt-proof.py" "$out/apt-upgrade.txt" | tee "$out/apt-upgrade.json"
 test -s "$work/root/var/lib/dpkg/status"
 {
   printf 'binary_package\tversion\tsource_package\tsource_version\n'

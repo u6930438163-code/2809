@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {browser,readChallenge,loginBody} from './native-login-fixture.mjs';
+const base=process.argv[2],token=process.env.OPERATOR_TOKEN;
+assert.ok(base&&token);
+const get=browser(base);
+assert.equal((await get('/',{headers:{Accept:'text/html'}})).status,303);
+const page=await get('/login');assert.equal(page.status,200);
+const html=await page.text();assert.ok(!html.includes(token));
+const challenge=readChallenge(html);
+const response=await get('/login',{method:'POST',body:loginBody(challenge,token)});
+assert.equal(response.status,303);
+assert.equal((await get('/')).status,200);
+assert.equal((await get('/api/agents/linux-accounts')).status,200);
+assert.equal((await get('/logout',{method:'POST'})).status,303);
+assert.equal((await get('/api/agents/linux-accounts')).status,401);
+console.log('Packaged native browser login, authenticated session and logout verified.');

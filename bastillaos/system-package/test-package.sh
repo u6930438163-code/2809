@@ -34,7 +34,7 @@ if [ -z "${SERVER_BUNDLE:-}" ]; then
 fi
 SERVER_BUNDLE="$SERVER_BUNDLE" OUTPUT_DIR="$WORK_DIR/out" \
   "$PACKAGE_DIR/build-package.sh"
-DEB="$WORK_DIR/out/bastillaos-system_1.1.2_amd64.deb"
+DEB="$WORK_DIR/out/bastillaos-system_1.1.3_amd64.deb"
 [ -f "$DEB" ] || { echo "test-package: package was not built." >&2; exit 1; }
 
 PACKAGE_INFO=$(dpkg-deb -f "$DEB")
@@ -181,6 +181,7 @@ while [ "$attempt" -lt 30 ]; do
   sleep 1
 done
 [ "$READY" -eq 1 ] || { cat "$WORK_DIR/server.log" >&2; echo "test-package: server did not become ready." >&2; exit 1; }
+node "$REPO_ROOT/tests/native-login-package-smoke.mjs" "http://127.0.0.1:$PORT"
 # Verify production AI API refuses anonymous users and the CLI can access the same backend.
 SVL_AI_API_URL="http://127.0.0.1:$PORT" SVL_AI_ACCESS_TOKEN="ci-ephemeral-ai-test-token-32-plus-fixture" \
   node "$ROOT/usr/bin/svl-ai" status | grep -q '"persistent": true'
@@ -203,7 +204,11 @@ node -e "
   const init=await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'packaged-smoke',version:'1'}});
   if(!init.ok||!(await init.json()).result?.serverInfo?.name)throw new Error('Packaged native MCP initialize failed');
   const list=await rpc('tools/list');const names=(await list.json()).result?.tools?.map(t=>t.name)||[];
-  if(!list.ok||!names.includes('host_inspect')||!names.includes('named_host_report')||names.includes('bastilla_ask'))throw new Error('Packaged MCP scope mismatch');
+  if(!list.ok||!names.includes('host_inspect')||!names.includes('named_host_report')||!names.includes('spherical_mcp')||names.includes('bastilla_ask'))throw new Error('Packaged MCP scope mismatch');
+  const spherical=await rpc('tools/call',{name:'spherical_mcp',arguments:{action:'catalog'}});const sphere=JSON.parse((await spherical.json()).result.content[0].text);
+  if(!spherical.ok||!sphere.ok||sphere.executed!==false||sphere.nodes.length!==names.length||!sphere.nodes.every(n=>names.includes(n.name)&&Math.abs(Math.hypot(...n.vector)-1)<1e-8)||!sphere.antisphere.unavailable.some(x=>x.name==='named_host_report'))throw new Error('Packaged native MCP spherical catalog mismatch');
+  const pathResponse=await rpc('tools/call',{name:'spherical_mcp',arguments:{action:'route',target:'host_inspect'}});const planned=JSON.parse((await pathResponse.json()).result.content[0].text);
+  if(!pathResponse.ok||!planned.ok||planned.executed!==false||planned.path.join('/')!=='spherical_mcp/host_inspect')throw new Error('Packaged native MCP spherical path mismatch');
   const host=await rpc('tools/call',{name:'host_inspect',arguments:{}});const hostBody=await host.json();const observed=JSON.parse(hostBody.result.content[0].text);
   if(!host.ok||!observed.hostname||observed.cpuCores<1)throw new Error('Packaged native MCP host report failed');
 

@@ -32,3 +32,31 @@ dedicated guest proof UART with distinct boot IDs, and hashes evidence. A valid
 proof verifies the live backend and graphical service startup, not visual
 rendering, interactive login, physical installation, Secure Boot, production
 credentials or a real configured model. CI-specific ISO is not published.
+
+## Target operating system update and post-boot proof
+
+The `9998-bastillaos-apt-upgrade.hook.chroot` hook runs inside the marked,
+disposable Debian 13 trixie live-build chroot before ISO packing. It refuses to
+run on an unmarked/non-chroot host. APT refresh requires successful signed
+indexes for trixie, trixie-updates and trixie-security, followed by actual
+`apt-get --no-remove -y upgrade` (not dist-upgrade/full-upgrade, no unauthenticated
+packages). It verifies no previously installed binary package disappears. Before
+and after package-version hashes, updated version count, pending simulated regular
+upgrades and APT's not-upgraded count are written to the target image at
+`/usr/share/bastillaos/build-evidence/apt-upgrade.txt`. APT's not-upgraded count
+is not ignored or treated as a security clean bill. The final image inspection
+requires and validates this evidence, then independently audits the actual final
+package inventory (live-build may change build-only packages after the hook).
+
+The offline BIOS/UEFI QEMU guests verify the embedded APT evidence, actual
+runtime sysctl settings for dmesg, kernel pointers and unprivileged BPF, active
+UFW with default deny-incoming, plus enabled-state observations for the unattended
+upgrade service and apt upgrade timer. This is post-boot runtime observation;
+the guests deliberately have no network adapter and do not run a package upgrade.
+A later installed system has its own update state and should be updated separately
+by its owner. No commands here upgrade the user's computer or CI host.
+
+A passing Debian CVE gate is **not zero vulnerabilities**. Review unknown urgency,
+undetermined, missing source or release coverage and remaining pending updates;
+the Debian tracker is source-version evidence, not proof of exploitability or
+support lifecycle for every shipped binary.

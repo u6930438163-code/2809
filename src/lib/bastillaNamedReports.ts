@@ -65,6 +65,15 @@ function explicitMcpUrl(env:NodeJS.ProcessEnv):URL|null{
     return url;
   }catch{return null;}
 }
+/** Configuration-only status for MCP planners; never performs a network probe or exposes a URL/key. */
+export function namedReportCapabilities(env:NodeJS.ProcessEnv) {
+  const enabled=env.MCP_NAMED_REPORTS_ENABLED==='true';
+  const ebonConfigured=!!explicitMcpUrl(env)&&!!env.EBON_HAWK_28_MCP_TOKEN?.trim()&&env.EBON_HAWK_28_MCP_TOKEN.trim().length>=32;
+  return {
+    Mitek_1:{available:enabled,...(!enabled?{reason:'NAMED_REPORTS_DISABLED'}:{})},
+    ebon_hawk_28:{available:enabled&&ebonConfigured,...(!enabled?{reason:'NAMED_REPORTS_DISABLED'}:!ebonConfigured?{reason:'EXPLICIT_MCP_URL_OR_READ_TOKEN_MISSING'}:{})},
+  };
+}
 async function mcpReport(url:URL,token:string,fetcher:Fetcher):Promise<Observation[]>{
   const obs:Observation[]=[];let session:string|null=null,version='2025-03-26';
   const requestId=()=>Math.floor(Math.random()*1e9);

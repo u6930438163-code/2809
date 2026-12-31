@@ -15,7 +15,7 @@ test('native owner loopback accepts exact local port and rejects other browser o
       nativeOperatorAuth(req,res,()=>state.next=true);return state;
     }
     assert.deepEqual(check(),{code:200,next:true});
-    assert.deepEqual(check({'sec-fetch-site':'same-origin',origin:'http://localhost:3000'}),{code:200,next:true});
+    assert.deepEqual(check({'sec-fetch-site':'same-origin',origin:'http://localhost:3000'}),{code:401,next:false});
     assert.deepEqual(check({host:'localhost:3001'}),{code:403,next:false});
     assert.deepEqual(check({'sec-fetch-site':'same-site'}),{code:403,next:false});
     assert.deepEqual(check({origin:'null'}),{code:403,next:false});

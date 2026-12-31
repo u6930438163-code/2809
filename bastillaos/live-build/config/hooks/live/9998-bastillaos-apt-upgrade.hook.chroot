@@ -1,0 +1,69 @@
+#!/bin/sh
+# Runs only in the target Debian 13 live-build chroot, never the CI host.
+set -eu
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+marker=/etc/bastillaos/.apt-build-target
+if [ "$(id -u)" != 0 ] || ! ischroot || [ ! -f "$marker" ]; then
+    echo 'APT refresh refused outside a marked disposable build chroot' >&2
+    exit 1
+fi
+# Validate identity before invoking any package manager.
+. /etc/os-release
+if [ "${ID:-}" != debian ] || [ "${VERSION_CODENAME:-}" != trixie ] || [ "${VERSION_ID:-}" != 13 ]; then
+    echo 'APT refresh refused: expected Debian 13 trixie target' >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT HUP INT TERM
+inventory() {
+    dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Version}\n' | awk -F '\t' '$1 ~ /^ii/{print $2 "\t" $3}' | sort
+}
+inventory > "$work/before.tsv"
+echo 'BASTILLA_TARGET_APT_UPDATE_BEGIN Debian-13'
+apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any \
+    -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false \
+    -o APT::Get::AllowUnauthenticated=false update
+# Confirm APT really sees all expected target suites.
+apt-get indextargets --format '$(CODENAME)' | sort -u > "$work/suites"
+for suite in trixie trixie-updates trixie-security; do
+    grep -Fxq "$suite" "$work/suites" || { echo "Missing required APT index: $suite" >&2; exit 1; }
+done
+echo 'BASTILLA_TARGET_APT_UPGRADE_BEGIN no-removals'
+apt-get -o Acquire::Retries=2 -o APT::Get::AllowUnauthenticated=false --no-remove -y upgrade
+inventory > "$work/after.tsv"
+# Ensure no previously installed binary package disappears across this operation.
+cut -f1 "$work/before.tsv" > "$work/before-names"
+cut -f1 "$work/after.tsv" > "$work/after-names"
+test -z "$(comm -23 "$work/before-names" "$work/after-names")"
+apt-get -s --no-remove upgrade > "$work/pending.txt"
+cat "$work/pending.txt"
+pending=$(awk '/^Inst /{n++} END{print n+0}' "$work/pending.txt")
+not_upgraded=$(sed -n 's/.* and \([0-9][0-9]*\) not upgraded\..*/\1/p' "$work/pending.txt" | tail -n 1)
+case "$not_upgraded" in ''|*[!0-9]*) echo "APT pending summary missing" >&2; exit 1;; esac
+before_count=$(wc -l < "$work/before.tsv" | tr -d ' ')
+after_count=$(wc -l < "$work/after.tsv" | tr -d ' ')
+changed=$(comm -23 "$work/before.tsv" "$work/after.tsv" | wc -l | tr -d ' ')
+before_hash=$(sha256sum "$work/before.tsv" | cut -d' ' -f1)
+after_hash=$(sha256sum "$work/after.tsv" | cut -d' ' -f1)
+# Embed only bounded, non-secret evidence. The final ISO inventory is separate:
+# live-build may add/remove build-only packages later.
+proofdir=/usr/share/bastillaos/build-evidence
+install -d -m 0755 "$proofdir"
+umask 022
+{
+    echo 'schema=BASTILLA_TARGET_APT_V1'
+    echo 'target=debian-13-trixie-chroot'
+    echo 'sources=trixie,trixie-updates,trixie-security'
+    echo 'update=success'
+    echo 'upgrade=success-no-removals'
+    echo "package_before_count=$before_count"
+    echo "package_after_count=$after_count"
+    echo "updated_installed_versions=$changed"
+    echo "pending_regular_upgrades=$pending"
+    echo "not_upgraded_after=$not_upgraded"
+    echo "before_sha256=$before_hash"
+    echo "after_sha256=$after_hash"
+} > "$proofdir/apt-upgrade.txt"
+cat "$proofdir/apt-upgrade.txt"
+rm -f -- "$marker"
+echo 'BASTILLA_TARGET_APT_UPGRADE_COMPLETE'

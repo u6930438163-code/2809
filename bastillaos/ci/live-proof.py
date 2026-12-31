@@ -57,6 +57,47 @@ def main():
         fail("not-debian-13")
     print("BASTILLA_ORIGINAL_STAGE identity-ok", flush=True)
 
+    # APT refresh runs in the build chroot; this offline guest verifies the
+    # embedded evidence and actual runtime security defaults, not a network upgrade.
+    apt_proof = Path("/usr/share/bastillaos/build-evidence/apt-upgrade.txt")
+    try:
+        if apt_proof.stat().st_size > 2048:
+            fail("apt-proof-size")
+        pairs = dict(line.split("=", 1) for line in apt_proof.read_text().splitlines())
+        if (pairs.get("schema") != "BASTILLA_TARGET_APT_V1" or pairs.get("update") != "success"
+                or pairs.get("upgrade") != "success-no-removals"
+                or pairs.get("sources") != "trixie,trixie-updates,trixie-security"):
+            fail("apt-proof-missing")
+        counts = [int(pairs[k]) for k in ("updated_installed_versions", "pending_regular_upgrades", "not_upgraded_after")]
+        if any(c < 0 for c in counts):
+            fail("apt-proof-count")
+        print(f"BASTILLA_ORIGINAL_STAGE apt-evidence-ok updated={counts[0]} pending={counts[1]} not-upgraded={counts[2]}", flush=True)
+        for setting, required in (("kernel/dmesg_restrict","1"), ("kernel/kptr_restrict","2")):
+            if (Path("/proc/sys") / setting).read_text().strip() != required:
+                fail("runtime-sysctl")
+        if int(Path("/proc/sys/kernel/unprivileged_bpf_disabled").read_text()) < 1:
+            fail("runtime-bpf")
+        print("BASTILLA_ORIGINAL_STAGE sysctl-runtime-ok", flush=True)
+        # Observe UFW without changing it; startup may still be in progress.
+        firewall = ""
+        for _ in range(10):
+            try:
+                firewall = command("env","LC_ALL=C","ufw","status","verbose")
+                if "Status: active" in firewall and "deny (incoming)" in firewall:
+                    break
+            except subprocess.SubprocessError:
+                pass
+            time.sleep(2)
+        else:
+            fail("runtime-firewall-not-observed")
+        enabled = subprocess.run(["systemctl", "is-enabled", "--quiet", "unattended-upgrades.service"],
+                                 timeout=5, check=False).returncode == 0
+        timer = subprocess.run(["systemctl", "is-enabled", "--quiet", "apt-daily-upgrade.timer"],
+                               timeout=5, check=False).returncode == 0
+        print(f"BASTILLA_ORIGINAL_STAGE ufw-runtime-active unattended-enabled={str(enabled).lower()} apt-upgrade-timer-enabled={str(timer).lower()}", flush=True)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        fail("runtime-security-evidence")
+
     # Real ephemeral credential only in the live overlay; never baked into the image,
     # never printed and never written over an existing user's configuration.
     cfg = Path("/etc/bastillaos/system.env")

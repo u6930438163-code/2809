@@ -25,7 +25,7 @@ test('real loopback SDK Streamable HTTP initialize, notification, ping, list, re
   const initialized=await data(await call(base,'initialize',init));assert.equal(initialized.protocolVersion,'2025-11-25');assert.ok(initialized.capabilities.tools);assert.ok(initialized.capabilities.resources);
   assert.equal((await call(base,'notifications/initialized',{}, {},null)).status,202);
   assert.deepEqual(await data(await call(base,'ping')),{});
-  const list=await data(await call(base,'tools/list'));assert.deepEqual(list.tools.map(t=>t.name).sort(),['host_inspect','named_host_report','svl_agents','svl_ai_status','svl_bridge_status','svl_system_status'].sort());assert.ok(list.tools.every(t=>t.annotations.readOnlyHint));
+  const list=await data(await call(base,'tools/list'));assert.deepEqual(list.tools.map(t=>t.name).sort(),['host_inspect','named_host_report','svl_agents','svl_ai_status','svl_bridge_status','svl_system_status','spherical_mcp'].sort());assert.ok(list.tools.every(t=>t.annotations.readOnlyHint));
   const agents=(await tool(base,'svl_agents')).value;assert.deepEqual(agents.agents.map(x=>x.name),['Bastilla Mitek']);assert.equal(agents.liveWorkersVerified,false);
   const host=(await tool(base,'host_inspect')).value;assert.ok(host.hostname);assert.ok(host.cpuCores>0);assert.ok(host.ramTotalMb>0);assert.equal(host.target,'NATIVE_LOCAL_RUNTIME');
   const status=(await tool(base,'svl_system_status')).value;assert.equal(status.readOnly,true);assert.equal(status.model.configured,false);assert.equal(status.model.lastEvidence,null);
@@ -76,4 +76,47 @@ test('opt-in text MCP uses only Bastilla provider, no history or agent tools and
   const blocked=await tool(base,'bastilla_ask',{question:'Raport Mitek_1'});assert.equal(blocked.result.isError,true);assert.equal(calls,0);
   const result=await tool(base,'bastilla_ask',{question:'test'});assert.equal(result.value.agent,'Bastilla Mitek');assert.equal(result.value.evidence.provider,'gemini');assert.equal(result.value.evidence.actualModel,'gemini-3.5-flash-lite');assert.equal(calls,1);
  },env,fixture);
+});
+
+test('spherical MCP catalog is the actual SDK registry with deterministic unit vectors and explicit Antysphere',async()=>withNative(async base=>{
+  const listed=(await data(await call(base,'tools/list'))).tools;
+  const {value:catalog}=await tool(base,'spherical_mcp',{action:'catalog'});assert.equal(catalog.ok,true);assert.equal(catalog.executed,false);
+  assert.deepEqual(catalog.center.coordinate,[0,0,0]);assert.equal(catalog.center.entryTool,'spherical_mcp');
+  assert.deepEqual(catalog.nodes.map(n=>n.name).sort(),listed.map(n=>n.name).sort());
+  for(const node of catalog.nodes){assert.equal(node.registered,true);assert.ok(Math.abs(Math.hypot(...node.vector)-1)<1e-12);assert.match(node.schemaSha256,/^[a-f0-9]{64}$/);assert.deepEqual(node.inputSchema,listed.find(t=>t.name===node.name).inputSchema);}
+  assert.ok(catalog.antisphere.unavailable.some(n=>n.name==='named_host_report'&&n.reason==='NAMED_REPORTS_DISABLED'));assert.ok(catalog.antisphere.blockedReportTargets.some(n=>n.name==='ebon_hawk_28'));
+  assert.ok(catalog.edges.every(e=>Number.isFinite(e.angleDegrees)&&e.angleDegrees>=0&&e.angleDegrees<=180));assert.ok(!catalog.edges.some(e=>e.from==='named_host_report'||e.to==='named_host_report'));
+  assert.ok(!JSON.stringify(catalog).includes(TOKEN));assert.ok(!JSON.stringify(catalog).includes(OPERATOR));
+  const repeat=(await tool(base,'spherical_mcp',{action:'catalog'})).value;assert.equal(repeat.graphSha256,catalog.graphSha256);assert.deepEqual(repeat.nodes,catalog.nodes);
+}));
+
+test('spherical planner uses bounded explicit paths, same-scope safe alternatives and no hidden execution',async()=>withNative(async base=>{
+  const route=async(args)=>(await tool(base,'spherical_mcp',{action:'route',...args})).value;
+  const host=await route({target:'host_inspect'});assert.equal(host.ok,true);assert.deepEqual(host.path,['spherical_mcp','host_inspect']);assert.equal(host.hops,1);assert.equal(host.executed,false);assert.equal(host.executionRequiresExplicitToolCall,true);assert.ok(host.alternatives.some(a=>a.tool==='svl_system_status'&&a.additionalData));
+  const cover=await route({start:'host_inspect',target:'svl_system_status',maxHops:1});assert.equal(cover.ok,true);assert.deepEqual(cover.path,['host_inspect','svl_system_status']);
+  const limit=await route({start:'svl_agents',target:'host_inspect',maxHops:1});assert.equal(limit.reason,'NO_ROUTE_WITHIN_BOUND');
+  const via=await route({start:'svl_agents',target:'host_inspect',maxHops:2});assert.deepEqual(via.path,['svl_agents','spherical_mcp','host_inspect']);
+  const denied=await route({target:'execute_shell'});assert.equal(denied.reason,'NOT_REGISTERED');assert.deepEqual(denied.alternatives,[]);
+  const remote=await route({target:'named_host_report',scope:'remote-report',reportTarget:'Mitek_1'});assert.equal(remote.reason,'NAMED_REPORTS_DISABLED');assert.deepEqual(remote.alternatives,[]);
+  const live=await tool(base,'host_inspect');assert.equal(live.value.target,'NATIVE_LOCAL_RUNTIME');assert.ok(live.value.cpuCores>0);
+}));
+
+test('spherical scope gates remote and text, no provider probes or calls in catalog/route',async()=>{
+ let calls=0;const env={...ENV,MCP_NAMED_REPORTS_ENABLED:'true',MCP_TEXT_CHAT_ENABLED:'true',GEMINI_API_KEY:'test-configured-provider-identifier'};
+ const fixture=async()=>{calls++;throw Error('planner must not call network');};
+ await withNative(async base=>{
+  const route=async(args)=>(await tool(base,'spherical_mcp',{action:'route',...args})).value;
+  const catalog=(await tool(base,'spherical_mcp',{action:'catalog'})).value;
+  const listed=(await data(await call(base,'tools/list'))).tools;assert.deepEqual(catalog.nodes.map(n=>n.name).sort(),listed.map(n=>n.name).sort());for(const node of catalog.nodes)assert.deepEqual(node.inputSchema,listed.find(t=>t.name===node.name).inputSchema);
+  assert.equal(catalog.nodes.find(n=>n.name==='bastilla_ask').availabilityEvidence,'configured-not-probed');
+  assert.ok(catalog.nodes.find(n=>n.name==='named_host_report').reportTargets.ebon_hawk_28.reason);
+  assert.equal((await route({target:'named_host_report',reportTarget:'Mitek_1'})).reason,'SCOPE_BOUNDARY');
+  assert.equal((await route({target:'named_host_report',scope:'remote-report'})).reason,'REPORT_TARGET_REQUIRED');
+  assert.equal((await route({target:'named_host_report',scope:'remote-report',reportTarget:'ebon_hawk_28'})).reason,'EXPLICIT_MCP_URL_OR_READ_TOKEN_MISSING');
+  const mitek=await route({target:'named_host_report',scope:'remote-report',reportTarget:'Mitek_1'});assert.equal(mitek.ok,true);assert.deepEqual(mitek.alternatives,[]);
+  assert.equal((await route({target:'bastilla_ask'})).reason,'SCOPE_BOUNDARY');assert.equal((await route({target:'bastilla_ask',scope:'text-inference',start:'named_host_report'})).reason,'SCOPE_BOUNDARY');
+  const ask=await route({target:'bastilla_ask',scope:'text-inference'});assert.equal(ask.ok,true);assert.deepEqual(ask.alternatives,[]);assert.equal(calls,0);
+  const extra=await call(base,'tools/call',{name:'spherical_mcp',arguments:{action:'route',target:'host_inspect',execute:true}});assert.ok((await extra.json()).result?.isError||extra.status>=400);assert.equal(calls,0);
+ },env,fixture);
+ await withNative(async base=>{const catalog=(await tool(base,'spherical_mcp',{action:'catalog'})).value;assert.equal(catalog.nodes.find(n=>n.name==='bastilla_ask').available,false);const route=(await tool(base,'spherical_mcp',{action:'route',target:'bastilla_ask',scope:'text-inference'})).value;assert.equal(route.reason,'MODEL_NOT_CONFIGURED');},{...ENV,MCP_TEXT_CHAT_ENABLED:'true'},fixture);
 });

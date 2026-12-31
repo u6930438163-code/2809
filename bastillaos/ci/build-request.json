@@ -1,1 +1,1 @@
-{"profile":"original-full-kde","reason":"Verified 1.1.2: native owner setup, scoped file paths, sandboxed previews and native authentication hardening"}
+{"profile":"original-full-kde","reason":"1.1.3: signed Debian APT refresh and upgrade, runtime security evidence, private operator CAPTCHA login and spherical MCP catalog"}
