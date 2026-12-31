@@ -25,6 +25,7 @@ import {
 import { getProvisioningArtifacts } from './provisioning';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
 import { executeEbonHawk28SshMigration } from './migration';
+import { executeOracleCloudMigration } from './oracleMigration';
 import path from 'node:path';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from '../arsdns';
 import {
@@ -377,6 +378,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'oracle_migrate',
+    description:
+      'Sprawdza poświadczenia SSH Oracle Cloud (ORACLE_HOST, ORACLE_SSH_USER, ORACLE_SSH_PRIVATE_KEY), weryfikuje pakiet /deploy/oracle/ (ARM64 Ampere A1 & AMD64 Micro Always Free) oraz zrzut SQLite i przy obecnych poświadczeniach wykonuje migrację przez SSH/SFTP.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['deploy', 'status'] },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -440,6 +454,21 @@ export const MCP_RESOURCES = [
     name: 'Abarkus Reality-Kernel Attachment Database (v76-v85)',
     mimeType: 'application/json',
   },
+  {
+    uri: 'bastilla://provisioning/oracle/migrate-oracle-instance.sh',
+    name: 'Oracle Cloud Always Free Installer (ARM64 / AMD64)',
+    mimeType: 'text/x-shellscript',
+  },
+  {
+    uri: 'bastilla://provisioning/oracle/cloud-init-oracle-debian13.yaml',
+    name: 'Oracle Cloud Always Free Cloud-Init Template',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'bastilla://provisioning/oracle/README_ORACLE.md',
+    name: 'Oracle Cloud Always Free Migration Guide',
+    mimeType: 'text/markdown',
+  },
 ];
 
 export const BLOCKED_COMMAND_PATTERNS = [
@@ -452,7 +481,7 @@ export const BLOCKED_COMMAND_PATTERNS = [
   /env\s*$/i,
   /\/proc\/(?:\d+|self)\/environ/i,
   /\/etc\/(?:shadow|sudoers)/i,
-  /GEMINI_API_KEY|GPT_OSS_API_KEY|EBON_HAWK_28_SSH_PRIVATE_KEY|EBON_HAWK_28_MCP_TOKEN|ALEX_1_SSH_PRIVATE_KEY|ALEX_1_MCP_TOKEN|RELAY_AGENT_TOKEN|MCP_AUTH_TOKEN|CF_EDGE_MCP_TOKEN|BACKEND_AUTH_TOKEN|MCP_WRITE_TOKEN|RELAY_CHATGPT_TOKEN|GMAIL_CLIENT_SECRET|GMAIL_REFRESH_TOKEN|OPERATOR_TOKEN|CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|GITHUB_TOKEN|GITHUB_WEBHOOK_SECRET|OPERATOR_SETUP_KEY|ORIGIN_2809_TOKEN|VLLM_API_KEY|VLLM_FALLBACK_API_KEY/i,
+  /GEMINI_API_KEY|GPT_OSS_API_KEY|EBON_HAWK_28_SSH_PRIVATE_KEY|EBON_HAWK_28_MCP_TOKEN|ALEX_1_SSH_PRIVATE_KEY|ALEX_1_MCP_TOKEN|ORACLE_SSH_PRIVATE_KEY|RELAY_AGENT_TOKEN|MCP_AUTH_TOKEN|CF_EDGE_MCP_TOKEN|BACKEND_AUTH_TOKEN|MCP_WRITE_TOKEN|RELAY_CHATGPT_TOKEN|GMAIL_CLIENT_SECRET|GMAIL_REFRESH_TOKEN|OPERATOR_TOKEN|CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|GITHUB_TOKEN|GITHUB_WEBHOOK_SECRET|OPERATOR_SETUP_KEY|ORIGIN_2809_TOKEN|VLLM_API_KEY|VLLM_FALLBACK_API_KEY/i,
 ];
 
 export async function callMcpTool(
@@ -483,6 +512,7 @@ export async function callMcpTool(
     name !== 'web_search' &&
     name !== 'web_fetch' &&
     name !== 'network_ping' &&
+    name !== 'oracle_migrate' &&
     !name.startsWith('si2809_') &&
     !name.startsWith('plus_')
   ) {
@@ -1615,6 +1645,20 @@ export async function callMcpTool(
         hostId: res.detail.hostId,
         exitCode: res.detail.exitCode,
         command: res.detail.command,
+      };
+    }
+
+    case 'oracle_migrate': {
+      const mode = args.mode === 'status' ? 'status' : 'deploy';
+      const report = await executeOracleCloudMigration(mode);
+      const ok = report.status === 'DEPLOYED_VERIFIED';
+      return {
+        ok,
+        output: report,
+        durationMs: Date.now() - started,
+        hostId: report.targetHost || 'oracle-cloud-unconfigured',
+        exitCode: ok ? 0 : 126,
+        command: `oracle_migrate (${mode})`,
       };
     }
 
