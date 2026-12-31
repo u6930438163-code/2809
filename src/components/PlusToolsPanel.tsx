@@ -1,8 +1,9 @@
+import { analyzePlusText } from '../lib/plusTextAnalysis';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/authClient';
 
-type Tool = 'vision'|'documents'|'memory'|'tasks'|'devops'|'gmail'|'codex'|'status';
-const tabs: Array<[Tool,string]> = [['vision','Real Vision'],['documents','Dokumenty'],['memory','Pamięć'],['tasks','Automatyzacja'],['devops','GitHub / CVE'],['gmail','Gmail'],['codex','Codex'],['status','Status']];
+type Tool = 'vision'|'documents'|'memory'|'tasks'|'devops'|'gmail'|'codex'|'status'|'files';
+const tabs: Array<[Tool,string]> = [['vision','Real Vision'],['files','Analiza plików'],['documents','Dokumenty'],['memory','Pamięć'],['tasks','Automatyzacja'],['devops','GitHub / CVE'],['gmail','Gmail'],['codex','Codex'],['status','Status']];
 const input = 'w-full rounded bg-[#0B0F17] border border-slate-700 px-3 py-2 text-sm text-slate-100';
 const button = 'rounded border border-cyan-800 text-cyan-200 hover:bg-cyan-950 px-3 py-2 text-xs disabled:opacity-50';
 function fileBase64(file: File): Promise<string> {
@@ -27,6 +28,7 @@ export function PlusToolsPanel({lastReply='',onUseText}:{lastReply?:string;onUse
   const [format,setFormat]=useState('pdf');
   const [query,setQuery]=useState('');
   const [file,setFile]=useState<File|null>(null);
+  const [textFile,setTextFile]=useState<File|null>(null);
   const [prompt,setPrompt]=useState('Opisz obraz, odczytaj tekst i wskaż niepewne elementy.');
   const [date,setDate]=useState(localDateTimeValue);
   const [kind,setKind]=useState<'reminder'|'memory_review'>('reminder');
@@ -67,6 +69,11 @@ export function PlusToolsPanel({lastReply='',onUseText}:{lastReply?:string;onUse
           <input type="file" accept="image/png,image/jpeg,image/webp" className={input} onChange={e=>setFile(e.target.files?.[0]||null)} />
           <textarea className={input} aria-label="Pytanie o obraz" value={prompt} maxLength={2000} onChange={e=>setPrompt(e.target.value)}/>
           <button className={button} onClick={()=>void run(analyze)}>Analizuj obraz</button>
+        </>}
+        {tool==='files'&&<>
+          <p className="text-xs text-slate-400">Lokalna analiza TXT, Markdown, CSV i JSON do 256 KiB. Plik zostaje w przeglądarce do momentu świadomego wstawienia do czatu.</p>
+          <input type="file" accept=".txt,.md,.csv,.json" className={input} onChange={e=>setTextFile(e.target.files?.[0]||null)}/>
+          <button className={button} onClick={()=>void run(async()=>{if(!textFile||textFile.size>256*1024)throw Error('Wybierz prawidłowy plik do 256 KiB.');return analyzePlusText(textFile.name,await textFile.text());})}>Analizuj lokalnie</button>
         </>}
         {tool==='documents'&&<>
           <select aria-label="Format dokumentu" className={input} value={format} onChange={e=>setFormat(e.target.value)}>{['pdf','docx','xlsx','html','csv'].map(x=><option key={x}>{x}</option>)}</select>
@@ -118,7 +125,7 @@ export function PlusToolsPanel({lastReply='',onUseText}:{lastReply?:string;onUse
         </>}
       </fieldset>
       {busy&&<p role="status" className="text-sm text-cyan-300 mt-3">Przetwarzanie…</p>}
-      {out&&<><pre className="text-xs whitespace-pre-wrap break-words max-h-80 overflow-y-auto p-3 mt-4 bg-slate-950 rounded border border-slate-800">{out}</pre>{(tool==='vision'||tool==='memory'||tool==='devops')&&<button className={button} onClick={()=>{onUseText(out.slice(0,16000));dialog.current?.close()}}>Wstaw do pola czatu</button>}</>}
+      {out&&<><pre className="text-xs whitespace-pre-wrap break-words max-h-80 overflow-y-auto p-3 mt-4 bg-slate-950 rounded border border-slate-800">{out}</pre>{(tool==='vision'||tool==='memory'||tool==='devops'||tool==='files')&&<button className={button} onClick={()=>{onUseText(out.slice(0,16000));dialog.current?.close()}}>Wstaw do pola czatu</button>}</>}
     </dialog>
   </>;
 }

@@ -121,6 +121,7 @@ async function bootstrap() {
     const reply = await runAgentChatTurn({
       message: prompt,
       history: recentHistory,
+      allowTools: false,
     });
     saveChatMessage({
       id: `relay-a-${Date.now()}`,
@@ -764,7 +765,7 @@ async function bootstrap() {
         return;
       }
 
-      const rpcResp = await handleMcpJsonRpc(message);
+      const rpcResp = await handleMcpJsonRpc(message, res.locals.mcpScope === 'read' ? 'read' : 'write');
 
       if (message.method === 'initialize' && 'result' in rpcResp && rpcResp.result && typeof rpcResp.result === 'object') {
         const newSid = randomUUID();
@@ -812,7 +813,7 @@ async function bootstrap() {
         res.status(202).end();
         return;
       }
-      const rpcResp = await handleMcpJsonRpc(message || {});
+      const rpcResp = await handleMcpJsonRpc(message || {}, res.locals.mcpScope === 'read' ? 'read' : 'write');
       res.json(rpcResp);
     } catch (err: unknown) {
       res.status(500).json({

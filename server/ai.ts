@@ -758,6 +758,7 @@ export async function runAgentChatTurn(params: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   preferPrimary?: boolean;
+  allowTools?: boolean;
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
@@ -781,7 +782,7 @@ export async function runAgentChatTurn(params: {
   };
   const executionDetails: ExecutionDetail[] = [];
 
-  const useTools = shouldAttachSystemTools(params.message);
+  const useTools = params.allowTools !== false && shouldAttachSystemTools(params.message);
 
   const pdfHint = /\bpdf\b/i.test(params.message)
     ? '\nDla projektu PDF przygotuj pełny tekst do Studio PDF. Zacznij od # Tytuł, użyj ## dla sekcji, tabel Markdown i list z myślnikami. Wykresy procentowe zapisuj w osobnych wierszach jako @bar Nazwa 75% tylko na podstawie danych. Dostępne osobne wiersze: @trend Tytuł | 10, 12, 9 (2–24 liczby z kropką dziesiętną), @kpi Nazwa | Wartość (do trzech par), @source Tytuł | https://example.org/ oraz @qr https://example.org/. Używaj tylko rzeczywistych danych i sprawdzonych adresów. Oddziel założenia od wyników. Użytkownik generuje plik przyciskiem Utwórz PDF pod odpowiedzią. Nie deklaruj zapisania pliku.'
