@@ -586,3 +586,82 @@ test('verified base survives git metadata loss while remote advances; merge non-
     assert.equal(runGit(fx.bareDir,['show','system-2810:local.ts']),'local valid edit');
   }finally{fx.cleanup();}
 });
+
+test('auto-sync blocks stale snapshot removal of the ARS28 chat and relay capacity integration', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    fs.mkdirSync(path.join(fx.workspaceDir, 'ars28'), { recursive: true });
+    fs.mkdirSync(path.join(fx.workspaceDir, 'server'), { recursive: true });
+    fs.mkdirSync(path.join(fx.workspaceDir, 'worker'), { recursive: true });
+    const engine = path.join(fx.workspaceDir, 'ars28', 'engine.ts');
+    fs.writeFileSync(engine, 'export const engine="ARS28";\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'server', 'ai.ts'), 'explicitArs28Question ars28Intent selfReflectionHint\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'worker', 'durableObject.ts'), 'RETAINED_HISTORY_LIMIT retryAt capacity\n');
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    assert.equal((await syncer.runNow()).lastStatus, 'SYNCED');
+    const before = runGit(fx.bareDir, ['rev-parse', 'system-2810']);
+    // Stale content may remain on disk for recovery but must not be published.
+    fs.writeFileSync(path.join(fx.workspaceDir, 'server', 'ai.ts'), 'old chat\n');
+    assert.notEqual((await syncer.runNow()).lastStatus, 'SYNCED');
+    assert.equal(runGit(fx.bareDir, ['rev-parse', 'system-2810']), before);
+    fs.writeFileSync(path.join(fx.workspaceDir, 'server', 'ai.ts'), 'explicitArs28Question ars28Intent selfReflectionHint\n');
+    fs.unlinkSync(engine);
+    assert.notEqual((await syncer.runNow()).lastStatus, 'SYNCED');
+    assert.equal(runGit(fx.bareDir, ['rev-parse', 'system-2810']), before);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('runBidirectionalReverseSelfTest cleans up ephemeral test branch correctly without malformed URL encoding', async (t) => {
+  const fx = createTempRepoFixture();
+  const originalFetch = globalThis.fetch;
+  const deletedUrls: string[] = [];
+  try {
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/git/ref/heads/system-2810')) {
+        return new Response(JSON.stringify({ object: { sha: '1111222233334444555566667777888899990000' } }), { status: 200 });
+      }
+      if (url.includes('/git/refs') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ ref: 'refs/heads/test/reverse-sync-mock' }), { status: 201 });
+      }
+      if (url.includes('/contents/reverse_sync_test_') && init?.method === 'PUT') {
+        return new Response(JSON.stringify({ commit: { sha: '2222333344445555666677778888999900001111' } }), { status: 201 });
+      }
+      if (url.includes('/git/refs/heads/') && init?.method === 'DELETE') {
+        deletedUrls.push(url);
+        return new Response('', { status: 204 });
+      }
+      return originalFetch(input, init);
+    };
+
+    const res = await syncer.runBidirectionalReverseSelfTest();
+    assert.equal(deletedUrls.length, 1);
+    assert.ok(deletedUrls[0].includes('/git/refs/heads/test/reverse-sync-2810-'));
+    assert.equal(deletedUrls[0].includes('%2F'), false);
+    assert.equal(res.cleanedUp, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    fx.cleanup();
+  }
+});
+
