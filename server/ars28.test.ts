@@ -29,7 +29,7 @@ test('private relay only accepts actual question, not context or history',async(
 test('model can propose only ARS28, no unoffered tools and no forced migration preflight',async()=>{
  let count=0;
  const stub={interactions:{create:async(req:{tools?:{name:string}[];system_instruction?:string})=>{
-  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
+  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_verify','ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
   return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Need a graph.'};
  }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
  const r=await runAgentChatTurn({message:'ARS28 przeanalizuj abstrakcyjny graf, migrate oracle',history:[],operatorChat:true,geminiClient:stub});
@@ -49,4 +49,12 @@ test('natural language parameter report bypasses model with bounded observations
  assert.equal(output.parameters.find((x:{id:string})=>x.id==='subjective_consciousness').state,'UNKNOWN');
  assert.ok(output.parameters.find((x:{id:string})=>x.id==='rss_bytes').value>0);
  assert.equal(r.executionDetails[0].tool,'ars28_parameters');assert.equal(output.autoApplied,false);
+});
+
+test('native chat and local MCP execute typed reasoning without Gemini',async()=>{
+ const p={tasks:[{id:'linear',kind:'linear',input:{a:3,b:5,c:2}}]};
+ const r=await runAgentChatTurn({message:'ARS28 verify '+JSON.stringify(p),history:[],operatorChat:true,geminiClient:failModel});
+ assert.equal(r.executionDetails[0].tool,'ars28_verify');
+ assert.equal(JSON.parse(r.content).answers.linear,'-1');
+ const m=await callMcpTool('ars28_verify',p);assert.equal(m.ok,true);assert.equal((m.output as {answers:{linear:string}}).answers.linear,'-1');
 });

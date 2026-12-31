@@ -1,3 +1,4 @@
+import {explicitVerifiedQuestion} from '../ars28/verified';
 import { sha256Hex } from './security';
 import { validateRelayImage, type RelayImage } from '../src/lib/relayMedia';
 import type { CfDurableObjectState, System2810Env } from './types';
@@ -757,6 +758,17 @@ export class System2810CoordinatorDO {
           }
           s.windowCount++;
           s.lastRequest = now;
+          // Authorized explicit typed ARS28 command uses the same quota,
+          // idempotency, archival and result lifecycle as a normal relay job.
+          // No context, model-generated command, or arbitrary shell is executed.
+          const verified = !imageTest ? explicitVerifiedQuestion(b.question) : null;
+          if (verified !== null) {
+            const result = {reply:JSON.stringify(verified),model:'none (deterministic computation)',provider:'Local ARS28 verified reasoning engine',source:'system-2810 typed exact solver'};
+            await this.state.storage.put(await relayExecutionKey(b.requestId), true);
+            s.jobs.push({id:b.requestId,digest:hash,created:now,finished:now,state:'done',claimMarked:true,result,resultMeta:{model:result.model,provider:result.provider,length:result.reply.length}});
+            await this.saveRelay(s);
+            return Response.json({ok:true,requestId:b.requestId,state:'done'});
+          }
           s.jobs.push({ id: b.requestId, digest: hash, created: now, state: 'queued', question: b.question, context: String(b.context ?? ''), ...(imageTest ? { kind: 'image_test' as const } : {}) });
           await this.saveRelay(s);
           return Response.json({ ok: true, requestId: b.requestId, state: 'queued', ...(imageTest ? { kind: 'image_test' } : {}) }, { status: 202 });

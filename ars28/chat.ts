@@ -1,3 +1,4 @@
+import {explicitVerifiedQuestion} from './verified';
 import {optimize} from './engine';
 export const ARS28_SCHEMA={
  type:'object',properties:{
@@ -19,7 +20,8 @@ export function planArs28(args:unknown){
 }
 export function explicitArs28Question(question:string){
  const q=question.trim();
- if(/^ars28\s+status[.!?]?$/i.test(q))return {ok:true,scope:'ABSTRACT_DIGITAL_SPACE',engine:'ARS28',available:true,applied:false,externalActions:false,arbitraryCode:false,
+ const verified=explicitVerifiedQuestion(q);if(verified!==null)return verified;
+ if(/^ars28\s+status[.!?]?$/i.test(q))return {ok:true,scope:'ABSTRACT_DIGITAL_SPACE',engine:'ARS28',available:true,verifiedReasoning:true,applied:false,externalActions:false,arbitraryCode:false,
   operations:['translate','rotate','scale','link','unlink'],goalKinds:['route','compactness'],states:['PASS','FAIL','UNKNOWN','CONFLICT'],liveModelVerified:false};
  if(!/^ars28\s+\{/i.test(q))return null;
  if(Buffer.byteLength(q,'utf8')>256*1024)return {ok:false,code:'INPUT_LIMIT',applied:false};

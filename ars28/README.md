@@ -79,3 +79,13 @@ ARS28 bez konieczności wpisywania prefiksu. Inne autoryzowane polecenia nadal
 przechodzą przez istniejący interpreter i narzędzia; nieznana operacja wymaga
 jasnego planu zamiast dowolnego wykonania kodu. Autoryzacja, limity, izolacja,
 zgody i wszystkie istniejące zabezpieczenia są zachowane.
+
+### ARS28 verified reasoning (bounded tool)
+`ARS28 verify {"tasks":[{"id":"a","kind":"linear","input":{"a":3,"b":5,"c":2}}]}`
+returns exact results with independently checked ARS28 relation paths. Seven supported
+kinds: linear, subset, logic, dag, memory, code_trace and unknown. See
+`verified-example.json` for their typed input formats. At most seven tasks, strict
+input bounds, no shell execution, no provider calls, no changes to model weights.
+The authenticated relay handles the exact prefix locally in its existing rate,
+retention, and retry lifecycle; natural language not matching the prefix is passed
+through normally. Unknown external evidence is never promoted to a factual claim.

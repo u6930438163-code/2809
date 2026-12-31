@@ -233,3 +233,18 @@ test('recent results retain capacity and payload while normal rate limit survive
   for(let i=0;i<6;i++)assert.equal((await f.ask('archive_rate_test_'+i)).status,202);
   assert.equal((await f.ask('archive_rate_test_7')).status,429);
 });
+
+test('authenticated ARS28 verify runs in the real relay lifecycle, never sends work to model',async()=>{
+ const f=fixture();await f.poll(legacy);
+ const p={requestId:'ars28_verify_test_01',question:'ARS28 verify '+JSON.stringify({tasks:[{id:'x',kind:'linear',input:{a:3,b:5,c:2}}]})};
+ assert.equal((await f.post('ask','bad-token',p)).status,401);
+ const a=await f.post('ask',client,p);assert.equal(a.status,200);assert.equal((await body(a)).state,'done');
+ const r=await body(await f.result(p.requestId));assert.equal(r.state,'done');assert.equal(JSON.parse(r.result.reply).answers.x,'-1');
+ assert.equal(r.result.provider,'Local ARS28 verified reasoning engine');
+ assert.equal((await body(await f.poll(legacy))).job,null);
+ assert.equal((await f.post('ask',client,p)).status,200);
+ assert.equal((await f.post('ask',client,{...p,question:p.question+' '})).status,409);
+ assert.equal((await f.status()).capacity.rateUsed,1);
+ for(let i=0;i<5;i++)assert.equal((await f.post('ask',client,{...p,requestId:'ars28_verified_rate_'+i})).status,200);
+ assert.equal((await f.post('ask',client,{...p,requestId:'ars28_verified_rate_6'})).status,429);
+});
