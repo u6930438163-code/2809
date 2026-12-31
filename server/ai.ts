@@ -26,6 +26,9 @@ import { MCP_TOOLS } from './mcp';
 import { probeEbonHawk28Bridge } from './vesselBridge';
 import { evaluateAbarkusBestFit, formatAbarkusContextPromptHint } from './abarkusKernel';
 import { bastillaGitHubAutoSync } from './githubAutoSync';
+import { explicitArs28Question } from '../ars28/chat';
+import { ars28DigitalIntent, ars28ParameterQuestion } from '../ars28/parameters';
+import { inspectArs28Parameters } from './ars28Runtime';
 
 import type { VllmExclusiveMode } from './config';
 
