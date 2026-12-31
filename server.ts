@@ -331,6 +331,10 @@ async function bootstrap() {
       }
 
       const trimmed = message.trim();
+      if (trimmed.length > 20000) {
+        res.status(400).json({ error: 'Wiadomość przekracza limit 20000 znaków.' });
+        return;
+      }
       const safeClientId =
         typeof clientMessageId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(clientMessageId)
           ? clientMessageId
@@ -344,8 +348,9 @@ async function bootstrap() {
       };
       saveChatMessage(userMsg);
 
-      const safeHistory = Array.isArray(history)
-        ? history.filter(
+      const safeHistory = (Array.isArray(history) ? history : [])
+        .slice(-40)
+        .filter(
             (m): m is { role: 'user' | 'assistant'; content: string } =>
               Boolean(m) &&
               (m.role === 'user' || m.role === 'assistant') &&
