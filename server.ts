@@ -327,8 +327,8 @@ async function bootstrap() {
     }
     try {
       res.json(await runPrivateConversationTurn(input));
-    } catch {
-      res.status(502).json({ error: 'Rzeczywista odpowiedź Gemini jest niedostępna.' });
+    } catch (err: unknown) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Rzeczywista odpowiedź Gemini jest niedostępna.' });
     }
   });
 
