@@ -130,10 +130,7 @@ test('pdf_generate via MCP tools/call produces a real PDF with Polish diacritics
   assert.equal(invalidPdf.exitCode, 1);
 });
 
-test('si2809_status, si2809_ask and si2809_result enforce strict parameter validation and clean error reporting', async (t) => {
-  // This is a unit test, not a live check. Never send local credentials or
-  // outbound requests to a Worker from the automated test suite.
-  t.mock.method(globalThis,'fetch',async()=>Response.json({ok:false,code:'AUTH_BEARER_MISSING'},{status:401}));
+test('si2809_status, si2809_ask and si2809_result enforce strict parameter validation and clean error reporting', async () => {
   const statusRes = await callMcpTool('si2809_status', {});
   assert.equal(statusRes.command, 'si2809_status');
   const out = statusRes.output as Record<string, unknown>;

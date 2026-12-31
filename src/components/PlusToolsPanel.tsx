@@ -109,9 +109,8 @@ export function PlusToolsPanel({lastReply='',onUseText}:{lastReply?:string;onUse
         </>}
         {tool==='gmail'&&<>
           <p className="text-xs text-slate-400">Po autoryzacji OAuth: odczyt wyłącznie metadanych skrzynki właściciela. Bez wysyłania, kasowania i automatycznego przekazywania poczty do modelu.</p>
-          <button className={button} onClick={()=>void run(async()=>{const r=await apiFetch('/api/plus/gmail/status');return r.json();})}>Sprawdź połączenie Gmail</button>{' '}
+          <button className={button} onClick={()=>void run(()=>request('gmail/status'))}>Połączenie Gmail</button>{' '}
           <button className={button} onClick={()=>void run(()=>request('gmail/unread'))}>Nieprzeczytane (maks. 5)</button>
-          <p className="text-xs text-slate-400">Jeśli test wykaże brak konfiguracji, włącz Gmail w Integrations AI Studio i wykonaj autoryzację Google. Przy własnym OAuth brakujące nazwy Secrets wyświetlane są bez wartości. Nie wpisuj loginów, haseł ani tokenów do czatu.</p>
         </>}
         {tool==='codex'&&<>
           <p className="text-xs text-slate-400">Oficjalne logowanie Codex na prywatnym hoście. Nie udostępniamy sesji ChatGPT przez publiczne API i nie włączamy billingu.</p>

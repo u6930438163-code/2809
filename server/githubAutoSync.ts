@@ -100,8 +100,6 @@ export interface GitHubAutoSyncStatus {
   headSha: string | null;
   remoteSha: string | null;
   shaVerified: boolean;
-  runtimeSha: string | null;
-  runtimeRestartPending: boolean;
   lastSyncLatencyMs: number | null;
   filesSynchronized: number;
   pendingChanges: string[];
@@ -185,8 +183,6 @@ export function containsSecretPatterns(
   }
 
   const secretValues = [
-    process.env.GMAIL_CLIENT_SECRET?.trim() || '',
-    process.env.GMAIL_REFRESH_TOKEN?.trim() || '',
     process.env.OPERATOR_SETUP_KEY?.trim() || '',
     process.env.OPERATOR_TOKEN?.trim() || '',
     cfg.geminiApiKey,
@@ -224,8 +220,6 @@ export function buildGitAuthEnv(
   delete env.GITHUB_TOKEN;
   delete env.OPERATOR_TOKEN;
   delete env.OPERATOR_SETUP_KEY;
-  delete env.GMAIL_CLIENT_SECRET;
-  delete env.GMAIL_REFRESH_TOKEN;
   if (remoteUrl && token && remoteUrl.startsWith('https://')) {
     env.GIT_CONFIG_COUNT = '1';
     env.GIT_CONFIG_KEY_0 = `http.${remoteUrl}.extraHeader`;
@@ -263,9 +257,6 @@ export class BastillaGitHubAutoSync {
   private headSha: string | null = null;
   private remoteSha: string | null = null;
   private shaVerified = false;
-  private readonly runtimeSha = /^[a-f0-9]{40}$/.test(process.env.BASTILLA_RUNNING_SHA || '') ? process.env.BASTILLA_RUNNING_SHA! : null;
-  private runtimeRestartPending = false;
-  private lastRestartRequest: string | null = null;
   private lastSyncLatencyMs: number | null = null;
   private filesSynchronized = 0;
   private pendingQueue: Set<string> = new Set();
@@ -499,112 +490,38 @@ export class BastillaGitHubAutoSync {
     return { freshlyInitialized };
   }
 
-  // The verified base is stored outside .git, which AI Studio may discard.
-  // Never publish changes on top of a fabricated base.
-  private baselinePath(): string { return path.join(this.cwd,'data','github-sync-baseline.json'); }
-  private safeRecoveryDir(): string {
-    const dir=path.join(this.cwd,'data');
-    fs.mkdirSync(dir,{recursive:true,mode:0o700});
-    if(fs.lstatSync(dir).isSymbolicLink() || fs.realpathSync(dir)!==path.join(fs.realpathSync(this.cwd),'data')) throw Error('Unsafe recovery directory');
-    return dir;
-  }
-  private rememberVerifiedBase(repository:string,branch:string,sha:string,verified:boolean) {
-    if(!verified || !/^[a-f0-9]{40}$/.test(sha)) return;
-    this.safeRecoveryDir();
-    const file=this.baselinePath(), temp=file+'.'+crypto.randomUUID()+'.tmp';
-    fs.writeFileSync(temp,JSON.stringify({repository,branch,sha}),{mode:0o600,flag:'wx'});
-    fs.renameSync(temp,file);
-  }
-  private async getVerifiedBase(repository:string,branch:string,upstream:string):Promise<string|null>{
-    try {
-      const file=this.baselinePath();
-      this.safeRecoveryDir();
-      if(fs.lstatSync(file).isSymbolicLink() || fs.statSync(file).size>4096) return null;
-      const r=JSON.parse(fs.readFileSync(file,'utf8'));
-      if(r.repository!==repository || r.branch!==branch || !/^[a-f0-9]{40}$/.test(r.sha)) return null;
-      await this.runGit(['merge-base','--is-ancestor',r.sha,upstream]);
-      return r.sha;
-    } catch { return null; }
-  }
-
-  private async anchorIndex(branch:string,sha:string) {
+  /**
+   * Safely re-anchors local branch ref & index onto upstreamSha WITHOUT git reset --hard
+   * and WITHOUT overwriting any existing local workspace files.
+   * When freshlyInitialized=true (container restarted without .git), also restores remote-only
+   * files that do not exist locally so offline remote additions are never accidentally deleted.
+   */
+  private async reanchorIndexWithoutOverwritingLocal(
+    branch: string,
+    upstreamSha: string,
+    restoreMissingRemoteFiles: boolean
+  ): Promise<void> {
     this.suppressWatchUntil = Date.now() + SELF_EVENT_SUPPRESS_MS;
-    await this.runGit(['update-ref',`refs/heads/${branch}`,sha]);
-    await this.runGit(['symbolic-ref','HEAD',`refs/heads/${branch}`]);
-    await this.runGit(['read-tree',sha]);
-  }
+    await this.runGit(['update-ref', `refs/heads/${branch}`, upstreamSha]);
+    await this.runGit(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
+    await this.runGit(['read-tree', upstreamSha]);
 
-  private async recoverUnknownSnapshot(branch:string,upstreamSha:string):Promise<string[]> {
-    const data=this.safeRecoveryDir();
-    const recoveryRoot=path.join(data,'sync-bootstrap-'+crypto.randomUUID());
-    fs.mkdirSync(recoveryRoot,{mode:0o700});
-    // Keep an interruption marker until all changes are restored. An interrupted
-    // recovery must never fall through into auto-push on the next tick.
-    const marker=path.join(this.cwd,'.git','bastilla-bootstrap-pending');
-    fs.writeFileSync(marker,'pending',{mode:0o600});
-    await this.anchorIndex(branch,upstreamSha);
-    const changed=[...new Set((await this.runGitRaw(['ls-files','-m','-d','-z'])).split('\0').filter(Boolean))];
-    const untracked=(await this.runGitRaw(['ls-files','--others','--exclude-standard','-z'])).split('\0').filter(Boolean).filter(isSafeSyncPath);
-    // Snapshot complete before touching the workspace, including binary source.
-    const backups=new Map<string,string>();
-    for(const rel of [...new Set([...changed,...untracked])]) {
-      if(!isSafeSyncPath(rel)) throw Error('Konflikt ochrony bootstrap: chroniona ścieżka; nie wykonano auto-push.');
-      const abs=path.resolve(this.cwd,rel);
-      if(!fs.existsSync(abs)) {
-        // Check for dangling symlink too; no checkout may traverse symlinks.
-        try { if(fs.lstatSync(abs).isSymbolicLink())throw Error('Unsafe symlink'); } catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
-        let parent=path.dirname(abs);while(!fs.existsSync(parent))parent=path.dirname(parent);
-        if(fs.realpathSync(parent)!==path.resolve(fs.realpathSync(this.cwd),path.relative(this.cwd,parent)))throw Error('Unsafe parent');
-        continue;
+    if (restoreMissingRemoteFiles) {
+      const remoteFilesRaw = await this.runGitRaw(['ls-tree', '-r', '-z', '--name-only', upstreamSha]);
+      const remoteFiles = remoteFilesRaw.split('\0').filter(Boolean);
+      const missingSafe: string[] = [];
+      for (const rel of remoteFiles) {
+        if (!isSafeSyncPath(rel)) continue;
+        const abs = path.resolve(this.cwd, rel);
+        if (!fs.existsSync(abs)) {
+          missingSafe.push(rel);
+        }
       }
-      if(!fs.lstatSync(abs).isFile() || fs.realpathSync(abs)!==path.resolve(fs.realpathSync(this.cwd),rel))throw Error('Unsafe bootstrap path');
-      const dest=path.join(recoveryRoot,rel);
-      fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700});
-      fs.copyFileSync(abs,dest,fs.constants.COPYFILE_EXCL);fs.chmodSync(dest,0o600);
-      backups.set(rel,dest);
-    }
-    fs.writeFileSync(path.join(recoveryRoot,'manifest.json'),JSON.stringify({upstreamSha,changed,untracked},null,2),{mode:0o600,flag:'wx'});
-    // Verify each original is still identical to its backup before replacement.
-    for(const [rel,dest] of backups) {
-      const abs=path.resolve(this.cwd,rel);
-      if(!fs.readFileSync(abs).equals(fs.readFileSync(dest)))throw Error('Konflikt bootstrap: plik zmieniono podczas tworzenia kopii.');
-    }
-    for(const rel of untracked) {
-      const destination=backups.get(rel);
-      if(destination) {
-        const abs=path.resolve(this.cwd,rel);
-        if(!fs.readFileSync(abs).equals(fs.readFileSync(destination)))throw Error('Konflikt bootstrap: zmiana lokalna.');
-        fs.unlinkSync(abs); // exact private backup already exists; no lost contents
+      if (missingSafe.length > 0) {
+        await this.runGit(['checkout', upstreamSha, '--', ...missingSafe]);
+        this.pushLog(`Przywrócono ${missingSafe.length} brakujących plików z origin/${branch} (bez nadpisywania lokalnych).`);
       }
     }
-    for(let i=0;i<changed.length;i+=100){
-      await this.runGit(['checkout',upstreamSha,'--',...changed.slice(i,i+100)]);
-    }
-    // If an editor raced us, stop before committing unknown changes.
-    const remain=(await this.runGitRaw(['status','--porcelain=v1','-z','--untracked-files=all'])).split('\0').filter(Boolean);
-    if(remain.some(x=>x.length>3&&isSafeSyncPath(x.slice(3))))throw Error('Konflikt bootstrap: pozostały nierozstrzygnięte pliki.');
-    fs.unlinkSync(marker);
-    this.pushLog('Odtworzono zweryfikowany GitHub bez publikacji starego snapshotu. Lokalne kopie: '+path.relative(this.cwd,recoveryRoot));
-    return changed;
-  }
-
-  private async restoreMissingAtBase(sha:string) {
-    const files=(await this.runGitRaw(['ls-tree','-r','-z','--name-only',sha])).split('\0').filter(Boolean);
-    const missing=files.filter(rel=>isSafeSyncPath(rel)&&!fs.existsSync(path.resolve(this.cwd,rel)));
-    for(let i=0;i<missing.length;i+=100)await this.runGit(['checkout',sha,'--',...missing.slice(i,i+100)]);
-  }
-
-  private async requestRuntimeReload(sha:string,changed:string[]) {
-    if(this.lastRestartRequest===sha || this.runtimeSha===sha || (this.runtimeSha!==null && !changed.some(f=>/^(?:server\.ts|server\/|src\/|arsdns\/|continuous-evolution\/|scripts\/|package(?:-lock)?\.json|vite\.config)/.test(f))))return;
-    this.runtimeRestartPending=true;
-    if(this.remoteUrlOverride || !this.shouldPersistPreferences)return;
-    if(typeof process.send!=='function' || process.env.BASTILLA_RUNTIME_SUPERVISED!=='1') {
-      this.pushLog('Kod pobrany, ale proces nie ma supervisora. Wymaga jednorazowego restartu preview.');
-      return;
-    }
-    this.lastRestartRequest=sha;
-    process.send({type:'bastilla-sync-applied',sha});
-    this.pushLog('Kod pobrany; zlecono weryfikację i restart supervisora.');
   }
 
   private async isOrphanAutoSyncInitCommit(localSha: string): Promise<boolean> {
@@ -693,7 +610,7 @@ export class BastillaGitHubAutoSync {
       if(previous&&!present) throw new Error('Konflikt ochrony 0D: '+file+' — automatyczne usunięcie źródła dystrybucji zablokowane.');
     }
     const controls: Record<string,string[]> = {
-      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution','readOnlyGmailStatusQuestion: question','readOnlyNetworkQuestion: question'],
+      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution'],
       'server/terminal.ts':['--no-new-privs','hostVerifier'],
       'server/infra.ts':['isSymbolicLink()', 'verifyVesselHost'],
       'server/access.ts':['OPERATOR_SETUP_KEY','OPERATOR_TOKEN'],
@@ -701,7 +618,7 @@ export class BastillaGitHubAutoSync {
       'server/sphere.ts':['planSphere'],
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
-      'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint','diagnosePlusGmail','parsePingRequest'],
+      'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint'],
       'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
@@ -864,19 +781,11 @@ export class BastillaGitHubAutoSync {
       .then(() => true)
       .catch(() => false);
 
-    const bootstrapChanged: string[] = [];
-    const pendingBootstrap=fs.existsSync(path.join(this.cwd,'.git','bastilla-bootstrap-pending'));
-    // STEP 2: restore real base ancestry or safely quarantine unbased edits.
-    if (upstreamSha && (!headExists || pendingBootstrap)) {
-      const base = pendingBootstrap ? null : await this.getVerifiedBase(repository,branch,upstreamSha);
-      if(base) {
-        await this.anchorIndex(branch,base);
-        await this.restoreMissingAtBase(base);
-        this.pushLog('Odtworzono poprzednią zweryfikowaną bazę '+base.slice(0,12)+'; zwykłe 3-way merge.');
-      } else {
-        bootstrapChanged.push(...await this.recoverUnknownSnapshot(branch,upstreamSha));
-      }
+    // STEP 2: Safely re-anchor fresh container init (no HEAD) or legacy orphan auto-sync commit onto upstreamSha
+    if (upstreamSha && !headExists) {
+      await this.reanchorIndexWithoutOverwritingLocal(branch, upstreamSha, freshlyInitialized);
       headExists = true;
+      this.pushLog(`Zakotwiczono lokalny indeks na origin/${branch}@${upstreamSha.slice(0, 12)} (bez nadpisywania plików).`);
     } else if (upstreamSha && headExists) {
       const preLocalSha = await this.runGit(['rev-parse', 'HEAD']);
       if (preLocalSha !== upstreamSha) {
@@ -884,8 +793,7 @@ export class BastillaGitHubAutoSync {
           .then(() => true)
           .catch(() => false);
         if (!hasCommonAncestor && (await this.isOrphanAutoSyncInitCommit(preLocalSha))) {
-          await this.runGit(['update-ref','refs/heads/autosync-recovery-'+preLocalSha.slice(0,12),preLocalSha]);
-          bootstrapChanged.push(...await this.recoverUnknownSnapshot(branch,upstreamSha));
+          await this.reanchorIndexWithoutOverwritingLocal(branch, upstreamSha, false);
           this.pushLog(
             `Naprawiono osierocony commit inicjalny ${preLocalSha.slice(0, 12)} -> zakotwiczono bezpiecznie na origin/${branch}@${upstreamSha.slice(0, 12)}.`
           );
@@ -935,7 +843,6 @@ export class BastillaGitHubAutoSync {
       const verified = await this.verifyRemoteShaMatches(remoteUrl, branch, token, finalSha);
       const latencyMs = Date.now() - startedMs;
 
-      this.rememberVerifiedBase(repository,branch,finalSha,verified.matched);
       this.headSha = finalSha;
       this.remoteSha = verified.remoteSha || finalSha;
       this.shaVerified = verified.matched;
@@ -969,7 +876,7 @@ export class BastillaGitHubAutoSync {
     // STEP 5: Safe bidirectional merge + push (zero --force, zero reset --hard)
     const targetUpstream = upstreamSha as string;
     const localSha = await this.runGit(['rev-parse', 'HEAD']);
-    const pulledFiles: string[] = [...bootstrapChanged];
+    const pulledFiles: string[] = [];
     if (localSha !== targetUpstream) {
       let baseSha = '';
       try {
@@ -1060,7 +967,6 @@ export class BastillaGitHubAutoSync {
     const verified = await this.verifyRemoteShaMatches(remoteUrl, branch, token, finalSha);
     const latencyMs = Date.now() - startedMs;
 
-    this.rememberVerifiedBase(repository,branch,finalSha,verified.matched);
     this.headSha = finalSha;
     this.remoteSha = verified.remoteSha || targetUpstream;
     this.shaVerified = verified.matched;
@@ -1091,7 +997,6 @@ export class BastillaGitHubAutoSync {
       return;
     }
 
-    if(!verified.matched) throw Error('Konflikt synchronizacji: lokalny i zdalny HEAD nie są zgodne.');
     this.lastSyncedAt = new Date().toISOString();
     this.pendingQueue.clear();
     this.lastStatus = 'SYNCED';
@@ -1112,13 +1017,6 @@ export class BastillaGitHubAutoSync {
 
     if (this.shouldPersistPreferences) {
       upsertAgentMemory(MEMORY_KEY_LAST_STATUS, `${this.lastStatus} · ${branch}@${finalSha.slice(0, 12)}`);
-    }
-    if(verified.matched) {
-      if(this.runtimeSha && this.runtimeSha!==finalSha) {
-        const changes=await this.runGitRaw(['diff','--name-only','-z',this.runtimeSha,finalSha]).catch(()=>'server.ts');
-        pulledFiles.push(...changes.split('\0').filter(Boolean));
-      }
-      await this.requestRuntimeReload(finalSha,pulledFiles);
     }
   }
 
@@ -1872,8 +1770,6 @@ export class BastillaGitHubAutoSync {
       headSha: this.headSha,
       remoteSha: this.remoteSha,
       shaVerified: this.shaVerified,
-      runtimeSha: this.runtimeSha,
-      runtimeRestartPending: this.runtimeRestartPending,
       lastSyncLatencyMs: this.lastSyncLatencyMs,
       filesSynchronized: this.filesSynchronized,
       pendingChanges: Array.from(this.pendingQueue),

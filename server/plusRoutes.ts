@@ -5,7 +5,7 @@ import { analyzePlusVision, getPlusVisionStatus } from './plusVision';
 import { getPlusMemoryStore, startPlusMemoryAutomation, PlusMemoryError, type PlusMemoryStore } from './plusMemory';
 import { getPlusDevopsStatus, auditPlusDependencies } from './plusDevops';
 import { getPlusCodexStatus } from './plusCodex';
-import { plusGmailConfiguration, inspectPlusGmail, diagnosePlusGmail } from './plusGmail';
+import { plusGmailConfiguration, inspectPlusGmail } from './plusGmail';
 
 // Mount only AFTER secureOperator(app). This surface is operator-only and is
 // deliberately not exposed to the text relay or the general agent tool loop.
@@ -76,7 +76,7 @@ export function installPlusRoutes(app: Express, deps: {store?:PlusMemoryStore; a
   app.get('/api/plus/devops/status', guarded(async (_req,res)=>{ res.json(await getPlusDevopsStatus()); }));
   app.post('/api/plus/devops/audit', guarded(async (_req,res)=>{ res.json(await auditPlusDependencies()); }));
   app.get('/api/plus/codex/status', guarded(async (_req,res)=>{ res.json(await getPlusCodexStatus()); }));
-  app.get('/api/plus/gmail/status', guarded(async (_req,res)=>{ res.json(await diagnosePlusGmail()); }));
+  app.get('/api/plus/gmail/status', guarded(async (_req,res)=>{ res.json(await inspectPlusGmail()); }));
   app.get('/api/plus/gmail/unread', guarded(async (_req,res)=>{ res.json(await inspectPlusGmail({},true)); }));
   return { stop:()=>scheduler.stop() };
 }
