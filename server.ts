@@ -135,6 +135,7 @@ async function bootstrap() {
       message: prompt,
       history: recentHistory,
       allowTools: false,
+      readOnlyArs28Question: question,
       readOnlyGmailStatusQuestion: question,
       readOnlyNetworkQuestion: question,
     });

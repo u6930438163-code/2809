@@ -1358,7 +1358,7 @@ export async function runAgentChatTurn(params: {
   let finalText = extractInteractionText(interaction);
 
   const forcedGeminiCalls =
-    useTools && !plusActive && executionDetails.length === 0
+    useTools && !plusActive && !ars28Intent && executionDetails.length === 0
       ? detectRequiredMcpPreflightCalls(params.message)
       : [];
 
