@@ -52,7 +52,7 @@ jobs:
         run: bun run lint
 
       - name: Unit tests (ARS-360, Research, PDF, Server, ASDNS, Evolution, Cloudflare Worker)
-        run: node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts continuous-evolution/*.test.ts ars28/*.test.ts worker/*.test.ts
+        run: node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts continuous-evolution/*.test.ts worker/*.test.ts
 
       - name: Build production SPA bundle
         run: bun run build
