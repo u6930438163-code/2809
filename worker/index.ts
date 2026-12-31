@@ -107,8 +107,18 @@ async function proxyToOriginIfConfigured(
       redirect: 'manual',
     });
     const outHeaders = new Headers(resp.headers);
-    for (const [k, v] of Object.entries(buildWorkerSecurityHeaders(true))) {
+    // Never inherit a broader CORS policy from the upstream Node server.
+    for (const header of [...outHeaders.keys()]) {
+      if (header.toLowerCase().startsWith('access-control-')) outHeaders.delete(header);
+    }
+    const vary = outHeaders.get('Vary');
+    for (const [k, v] of Object.entries(buildWorkerCorsHeaders(request, env))) {
       outHeaders.set(k, v);
+    }
+    if (vary) {
+      const values = vary.split(',').map(s => s.trim()).filter(Boolean);
+      if (outHeaders.get('Vary') === 'Origin' && !values.some(v => v.toLowerCase() === 'origin' || v === '*')) values.push('Origin');
+      outHeaders.set('Vary', values.join(', '));
     }
     return new Response(resp.body, {
       status: resp.status,

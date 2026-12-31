@@ -7,6 +7,8 @@
  *   - credentials: 'same-origin'
  */
 
+import { resolveFirebaseApiTarget } from './firebaseHostingBackend';
+
 let inMemorySessionToken: string | null = null;
 const unauthorizedListeners = new Set<() => void>();
 
@@ -79,10 +81,19 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
   }
 
-  const resp = await fetchImpl(input, {
+  const hostedTarget = resolveFirebaseApiTarget(
+    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+    window.location.origin,
+  );
+  if (hostedTarget && input instanceof Request) {
+    throw new Error('Firebase Hosting API calls must use a string or URL with explicit request options.');
+  }
+  // Cross-origin transport only to our fixed Worker. No cookies or redirect-following
+  // on that path; the existing short-lived in-memory access token is the credential.
+  const resp = await fetchImpl(hostedTarget || input, {
     ...init,
     headers,
-    credentials: init?.credentials ?? 'same-origin',
+    ...(hostedTarget ? { credentials: 'omit', redirect: 'error' } : { credentials: init?.credentials ?? 'same-origin' }),
   });
 
   if (resp.status === 401 && !isPublicAuthPath(input)) {

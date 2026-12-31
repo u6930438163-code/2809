@@ -1,0 +1,19 @@
+{
+  "conditions": [],
+  "parameters": {
+    "bastilla_dashboard_notice": {
+      "defaultValue": {
+        "value": ""
+      },
+      "description": "Optional plain-text notice in Firebase Cloud panel; never include private information.",
+      "valueType": "STRING"
+    },
+    "bastilla_quick_snapshots_enabled": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "description": "UI convenience toggle; has no effect on access control.",
+      "valueType": "BOOLEAN"
+    }
+  }
+}

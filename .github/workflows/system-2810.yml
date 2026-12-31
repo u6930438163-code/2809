@@ -68,6 +68,8 @@ jobs:
       - run: bun run lint
       - run: node --import tsx --test server/*.test.ts arsdns/*.test.ts src/lib/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts
       - run: bun run build
+      - run: node --import tsx --test firestore.rules.test.ts
+      - run: node scripts/firebase-prepare-hosting.mjs
       - name: Audit locked dependencies
         if: always()
         run: bun audit
