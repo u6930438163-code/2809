@@ -1,4 +1,4 @@
-import { project0D } from './project0D';
+import { harmonizeContext } from './ai_core_ars360';
 import { diagnosePlusGmail, parseGmailDiagnostic } from './plusGmail';
 import {
   executePublicPing,
@@ -438,7 +438,7 @@ export function buildGeminiStepListInput(
       : { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.content }] }
   );
   // Context only. Never change the message routed to tools or persist this hint.
-  const { topic } = project0D(validHistory, current);
+  const { topic } = harmonizeContext(validHistory, current);
   const contextual = topic
     ? current + '\n[Możliwy temat pytania: ' + topic + '. W razie wątpliwości dopytaj.]'
     : current;
