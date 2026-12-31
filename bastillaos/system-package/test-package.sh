@@ -34,7 +34,7 @@ if [ -z "${SERVER_BUNDLE:-}" ]; then
 fi
 SERVER_BUNDLE="$SERVER_BUNDLE" OUTPUT_DIR="$WORK_DIR/out" \
   "$PACKAGE_DIR/build-package.sh"
-DEB="$WORK_DIR/out/bastillaos-system_1.1.1_amd64.deb"
+DEB="$WORK_DIR/out/bastillaos-system_1.1.2_amd64.deb"
 [ -f "$DEB" ] || { echo "test-package: package was not built." >&2; exit 1; }
 
 PACKAGE_INFO=$(dpkg-deb -f "$DEB")
@@ -61,6 +61,7 @@ for required in \
   usr/lib/bastillaos/without_nlp/engine.py \
   usr/bin/without-nlp \
   usr/bin/svl-ai \
+  usr/bin/bastillaos-setup \
   usr/share/bastillaos/system-defaults/apps/without_nlp/engine.py \
   usr/share/bastillaos/system-defaults/svl_kernel.py \
   usr/share/bastillaos/system-defaults/apps/matrix-telemetry/app.json \
@@ -79,6 +80,8 @@ done
 DEFAULTS="$ROOT/usr/share/bastillaos/system-defaults"
 [ -x "$ROOT/usr/bin/without-nlp" ]
 [ -x "$ROOT/usr/bin/svl-ai" ]
+[ -x "$ROOT/usr/bin/bastillaos-setup" ]
+"$ROOT/usr/bin/bastillaos-setup" --help | grep -q -- "--with-mcp"
 node "$ROOT/usr/bin/svl-ai" --help | grep -q 'svl-ai vision'
 grep -q '/usr/lib/bastillaos/without_nlp/engine.py' "$ROOT/usr/bin/without-nlp"
 WITHOUT_NLP_OUT=$(python3 -I "$ROOT/usr/lib/bastillaos/without_nlp/engine.py" --omega 2 --t 0.5 'Zażółć 🚀')

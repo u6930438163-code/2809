@@ -1,0 +1,290 @@
+#!/usr/bin/python3 -I
+"""Local owner-only setup for the native BastillaOS service."""
+import argparse
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+UNIT = "bastillaos-system.service"
+CONFIG = "system.env"
+MAX_CONFIG = 65536
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+TOKEN = re.compile(r"[A-Za-z0-9._~+/=\-]{32,512}\Z")
+
+
+class SetupError(Exception):
+    """Fixed public diagnostic, never includes a credential."""
+
+
+def secure_directory(parent, expected_uid=0, expected_gid=0):
+    """Open fixed child using directory-relative operations, reject symlinks."""
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != expected_uid or info.st_gid != expected_gid or info.st_mode & 0o022:
+            raise SetupError("Configuration parent is not protected.")
+        try:
+            os.mkdir("bastillaos", mode=0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        try:
+            child = os.open("bastillaos", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError as exc:
+            raise SetupError("Configuration directory is invalid or a symlink.") from exc
+        info = os.fstat(child)
+        if info.st_uid != expected_uid or info.st_gid != expected_gid or stat.S_IMODE(info.st_mode) != 0o700:
+            os.close(child)
+            raise SetupError("Existing configuration directory must be owner-only mode 0700; no changes made.")
+        return child
+    finally:
+        os.close(fd)
+
+
+def read_config(directory, expected_uid=0, expected_gid=0):
+    try:
+        fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SetupError("Existing configuration cannot be read safely; no changes made.") from exc
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                or info.st_gid != expected_gid or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > MAX_CONFIG):
+            raise SetupError("Existing configuration must be a regular owner-only 0600 file; no changes made.")
+        data = stream.read(MAX_CONFIG + 1)
+    if len(data) > MAX_CONFIG:
+        raise SetupError("Existing configuration exceeds the setup validation limit.")
+    return data
+
+
+def parsed_tokens(data):
+    """Read only simple literal token assignments; never source shell or echo values."""
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeError as exc:
+        raise SetupError("Existing configuration encoding is invalid; no changes made.") from exc
+    found = {}
+    keys = {"SVL_OPERATOR_TOKEN", "MCP_AUTH_TOKEN", "MCP_ENABLED"}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if key not in keys:
+            continue
+        if not sep or key in found:
+            raise SetupError("Existing token assignments are ambiguous; review them locally.")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        found[key] = value
+    operator = found.get("SVL_OPERATOR_TOKEN", "")
+    mcp = found.get("MCP_AUTH_TOKEN", "")
+    enabled = found.get("MCP_ENABLED", "")
+    if not TOKEN.fullmatch(operator):
+        raise SetupError("Existing operator token is absent or not a simple valid literal; review locally.")
+    if enabled not in ("", "true", "false"):
+        raise SetupError("Existing MCP_ENABLED is not a valid literal; review locally.")
+    if mcp and (not TOKEN.fullmatch(mcp) or mcp == operator):
+        raise SetupError("Existing MCP token is invalid or reused; review locally.")
+    if enabled == "true" and not mcp:
+        raise SetupError("Existing MCP is enabled without a distinct token; review locally.")
+    return operator, bool(mcp and enabled != "false")
+
+
+def create_config(directory, with_mcp=False, expected_uid=0, expected_gid=0):
+    """Publish using a same-directory hard link; no overwrite even with concurrent setup."""
+    old = read_config(directory, expected_uid, expected_gid)
+    if old is not None:
+        token, mcp_enabled = parsed_tokens(old)
+        if with_mcp and not mcp_enabled:
+            raise SetupError("Existing configuration preserved. Enable optional MCP manually in the protected file.")
+        return False, token, mcp_enabled
+    operator = secrets.token_hex(32)
+    mcp = secrets.token_hex(32) if with_mcp else ""
+    while mcp and mcp == operator:
+        mcp = secrets.token_hex(32)
+    text = ("# BastillaOS local owner configuration. Keep private.\n"
+            f"SVL_OPERATOR_TOKEN={operator}\n"
+            f"MCP_ENABLED={'true' if with_mcp else 'false'}\n")
+    if with_mcp:
+        text += f"MCP_AUTH_TOKEN={mcp}\n"
+    text += ("LLM_PROVIDERS=none\nSVL_LEGACY_AGENTS_ENABLED=false\n"
+             "SVL_GIT_AUTO_SYNC=off\nSVL_GIT_AUTO_PUSH=off\n")
+    tmp = ".setup-" + secrets.token_hex(16)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(text.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(tmp, CONFIG, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        except FileExistsError:
+            # Concurrent winner is authoritative; never write a replacement.
+            pass
+        finally:
+            os.unlink(tmp, dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+    saved = read_config(directory, expected_uid, expected_gid)
+    if saved is None:
+        raise SetupError("Configuration creation was not completed.")
+    saved_operator, saved_mcp = parsed_tokens(saved)
+    if with_mcp and not saved_mcp:
+        raise SetupError("Concurrent configuration preserved; optional MCP was not enabled.")
+    return saved_operator == operator, saved_operator, saved_mcp
+
+
+def run(*args):
+    # Fixed local system paths and sanitized environment; no external host.
+    return subprocess.run(args, env=ENV, capture_output=True, text=True, timeout=30, check=False)
+
+
+def ctl(*args):
+    return run("/usr/bin/systemctl", "--system", *args)
+
+
+def read_unit_property(name):
+    result = ctl("show", UNIT, "--property", name, "--value")
+    if result.returncode:
+        raise SetupError("Unable to read local service state.")
+    return result.stdout.strip()
+
+
+def listeners():
+    response = run("/usr/bin/ss", "-H", "-ltnp", "sport = :3000")
+    if response.returncode:
+        raise SetupError("Unable to verify local TCP listener.")
+    return response.stdout.splitlines()
+
+
+def request(token=None):
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    headers = {"X-SVL-Native-Token": token} if token else {}
+    req = urllib.request.Request("http://127.0.0.1:3000/", headers=headers)
+    try:
+        with opener.open(req, timeout=3) as response:
+            return response.status, response.read(65536)
+    except urllib.error.HTTPError as error:
+        return error.code, b""
+
+
+def service_verified(token):
+    pid = int(read_unit_property("MainPID"))
+    if pid <= 0 or read_unit_property("User") != "bastilla-system":
+        return False
+    uid = pwd.getpwnam("bastilla-system").pw_uid
+    if uid == 0:
+        return False
+    proc = Path(f"/proc/{pid}/status").read_text()
+    match = re.search(r"^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", proc, re.M)
+    if not match or any(int(v) != uid for v in match.groups()):
+        return False
+    rows = listeners()
+    # ss columns: state, receive queue, send queue, local endpoint, peer, process.
+    if len(rows) != 1:
+        return False
+    columns = rows[0].split(maxsplit=5)
+    if len(columns) != 6 or columns[3] != "127.0.0.1:3000" or not re.search(rf"\bpid={pid}(?:,|\))", columns[5]):
+        return False
+    anonymous, _ = request()
+    authenticated, content = request(token)
+    return anonymous == 401 and authenticated == 200 and b"<html" in content.lower()
+
+
+def enable_service(token):
+    was_active = ctl("is-active", "--quiet", UNIT).returncode == 0
+    was_enabled = ctl("is-enabled", "--quiet", UNIT).returncode == 0
+    if (read_unit_property("User") != "bastilla-system"
+            or read_unit_property("NoNewPrivileges") != "yes"
+            or read_unit_property("ProtectSystem") != "strict"):
+        raise SetupError("Configured service does not have the dedicated user and expected protective settings.")
+    fragment = read_unit_property("FragmentPath")
+    if Path(fragment).resolve() != Path("/usr/lib/systemd/system/bastillaos-system.service").resolve():
+        raise SetupError("Unexpected local service unit. Review it manually before activation.")
+    if read_unit_property("DropInPaths"):
+        raise SetupError("Custom service overrides exist. Review them manually before activation.")
+    if not was_active and listeners():
+        raise SetupError("Port 3000 already occupied; no activation attempted.")
+    if was_active:
+        try:
+            if not service_verified(token):
+                raise SetupError("Existing active service failed authentication/loopback checks; left untouched.")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise SetupError("Existing active service could not be verified; left untouched.") from exc
+    try:
+        if ctl("daemon-reload").returncode or ctl("enable", "--now", UNIT).returncode:
+            raise SetupError("Service activation failed.")
+        for _ in range(20):
+            try:
+                if ctl("is-active", "--quiet", UNIT).returncode == 0 and service_verified(token):
+                    return
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                pass
+            time.sleep(1)
+        raise SetupError("Service did not pass actual loopback and operator authentication checks.")
+    except (SetupError, OSError, subprocess.SubprocessError) as failure:
+        # Roll back only changes initiated here, never stop a pre-existing active service.
+        restored = True
+        try:
+            if not was_active:
+                restored = ctl("stop", UNIT).returncode == 0 and ctl("is-active", "--quiet", UNIT).returncode != 0
+            if not was_enabled:
+                disabled = ctl("disable", UNIT).returncode == 0 and ctl("is-enabled", "--quiet", UNIT).returncode != 0
+                restored = restored and disabled
+        except (OSError, subprocess.SubprocessError):
+            restored = False
+        if not restored:
+            raise SetupError("Activation failed and rollback could not be verified. Inspect the local service immediately.") from failure
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--with-mcp", action="store_true", help="Create a separate local MCP token on initial setup.")
+    parser.add_argument("--enable", action="store_true", help="Explicitly activate and verify the local service.")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.exit(1, "Run this command as the local system administrator.\n")
+    os.umask(0o077)
+    directory = None
+    try:
+        directory = secure_directory("/etc")
+        created, operator, mcp_enabled = create_config(directory, args.with_mcp)
+        print("Created protected configuration." if created else "Existing protected configuration preserved.")
+        print("Local MCP configured." if mcp_enabled else "Local MCP not enabled.")
+        if args.enable:
+            enable_service(operator)
+            print("Verified: service running unprivileged, only on 127.0.0.1:3000, operator authentication works.")
+        else:
+            print("No service was started. Use --enable when ready.")
+        print("Read the operator credential only in your own private local administrator terminal using sudoedit /etc/bastillaos/system.env.")
+    except SetupError as exc:
+        parser.exit(1, f"Setup blocked: {exc}\n")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        parser.exit(1, "Setup blocked by a local configuration or service error. Review privately; no token was printed.\n")
+    finally:
+        if directory is not None:
+            os.close(directory)
+
+
+if __name__ == "__main__":
+    main()

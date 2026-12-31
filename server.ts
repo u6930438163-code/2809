@@ -17,6 +17,7 @@ import { createGlobalLiveSync } from './src/lib/globalLiveSync';
 import { runChatInferenceBatch } from './src/kernel/chatInferenceBatch';
 import { requireGitHubWriteToken } from './src/lib/githubWriteAuth';
 import { nativeOperatorAuth } from './src/lib/nativeOperatorAuth';
+import { validAppId, safeLocalPath, writeLocalText, trustedPreview, sandboxPreviewCsp } from './src/lib/localFileBoundary';
 import { createNativeMcpRouter } from './src/lib/nativeMcp';
 import { SharedSystemMemory, memoryContext, type MemoryScope } from './src/kernel/systemMemory';
 import { resolveVisionModel } from './src/kernel/visionModel';
@@ -368,8 +369,8 @@ function formatFileSize(bytes: number) {
 // API to list exported files (simulated Downloads folder)
 app.get('/api/explorer/files', (_req, res) => {
   try {
-    const files = fs.readdirSync(EXPORTS_DIR).map(name => {
-      const stats = fs.statSync(path.join(EXPORTS_DIR, name));
+    const files = fs.readdirSync(EXPORTS_DIR).filter(name=>!!safeLocalPath(EXPORTS_DIR,name,'file')).map(name => {
+      const stats = fs.lstatSync(path.join(EXPORTS_DIR, name));
       return {
         name,
         size: formatFileSize(stats.size),
@@ -385,10 +386,9 @@ app.get('/api/explorer/files', (_req, res) => {
 
 // API to download a file from the exports directory
 app.get('/api/explorer/download/:filename', (req, res) => {
-  const filename = path.basename(req.params.filename);
-  const filePath = path.join(EXPORTS_DIR, filename);
-  
-  if (fs.existsSync(filePath)) {
+  const filename = req.params.filename;
+  const filePath = !filename.includes('/') ? safeLocalPath(EXPORTS_DIR,filename,'file') : null;
+  if (filePath) {
     res.download(filePath);
   } else {
     res.status(404).json({ error: 'Plik nie istnieje' });
@@ -401,9 +401,8 @@ app.get('/download', (req, res) => {
     return res.status(400).json({ error: 'Brak parametru file' });
   }
 
-  const filename = path.basename(requestedFile);
-  const filePath = path.join(EXPORTS_DIR, filename);
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+  const filePath = !requestedFile.includes('/') ? safeLocalPath(EXPORTS_DIR,requestedFile,'file') : null;
+  if (!filePath) {
     return res.status(404).json({ error: 'Plik nie istnieje w katalogu eksportów' });
   }
 
@@ -418,9 +417,11 @@ app.post('/api/explorer/export', (req, res) => {
   }
 
   try {
-    const safeName = path.basename(filename).replace(/[^a-zA-Z0-9_\-\.]/g, '_');
-    const filePath = path.join(EXPORTS_DIR, safeName);
-    fs.writeFileSync(filePath, content, 'utf-8');
+    if(typeof filename!=='string'||typeof content!=='string'||filename.includes('/'))return res.status(400).json({error:'Nieprawidłowy plik eksportu.'});
+    const safeName=filename.replace(/[^a-zA-Z0-9_\-\.]/g,'_');
+    const filePath=safeLocalPath(EXPORTS_DIR,safeName,'new-file');
+    if(!filePath)return res.status(400).json({error:'Nieprawidłowy plik eksportu.'});
+    writeLocalText(filePath,content);
     
     pushSystemLog('info', 'KERNEL', `[EKSPORT] Plik ${safeName} został zapisany w szynie wyjściowej.`);
     res.json({ success: true, path: safeName });
@@ -1282,7 +1283,7 @@ app.get('/api/apps/list', (_req, res) => {
     // No silent reseeding: removed applications stay removed.
     const appDirs = fs.readdirSync(APPS_DIR).filter(item => {
       try {
-        return fs.statSync(path.join(APPS_DIR, item)).isDirectory();
+        return validAppId(item)&&!!safeLocalPath(APPS_DIR,item,'directory');
       } catch {
         return false;
       }
@@ -1293,10 +1294,10 @@ app.get('/api/apps/list', (_req, res) => {
 
     for (const appDirName of appDirs) {
       const fullPath = path.join(APPS_DIR, appDirName);
-      const manifestPath = path.join(fullPath, 'app.json');
+      const manifestPath = safeLocalPath(fullPath,'app.json','file');
       let manifest: Partial<AppManifest> = {};
 
-      if (fs.existsSync(manifestPath)) {
+      if (manifestPath) {
         try {
           manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
         } catch {}
@@ -1306,8 +1307,8 @@ app.get('/api/apps/list', (_req, res) => {
       let appSize = 0;
       for (const f of files) {
         try {
-          const st = fs.statSync(path.join(fullPath, f));
-          appSize += st.size;
+          const entry=safeLocalPath(fullPath,f,'file')||safeLocalPath(fullPath,f,'directory');
+          if(entry) appSize += fs.lstatSync(entry).size;
         } catch {}
       }
       totalSizeBytes += appSize;
@@ -1493,13 +1494,15 @@ app.post('/api/hyper-com/transmissions', async (req, res) => {
 });
 
 app.post('/api/apps/:id/launch', (req, res) => {
-  const appId = path.basename(req.params.id);
-  const appPath = path.join(APPS_DIR, appId);
+  const appId = req.params.id;
+  const appPath = validAppId(appId) ? safeLocalPath(APPS_DIR, appId, 'directory') : null;
+  if (!appPath) return res.status(404).json({error:'Aplikacja nie istnieje lub nie jest bezpiecznym katalogiem.'});
   if (!fs.existsSync(appPath) || !fs.statSync(appPath).isDirectory()) {
     return res.status(404).json({ success: false, error: 'Aplikacja nie istnieje.' });
   }
 
-  const manifestPath = path.join(appPath, 'app.json');
+  const manifestPath = safeLocalPath(appPath,'app.json','new-file');
+  if(!manifestPath)return res.status(400).json({error:'Nieprawidłowy manifest.'});
   let manifest: Partial<AppManifest> = {};
   try {
     if (fs.existsSync(manifestPath)) {
@@ -1512,11 +1515,10 @@ app.post('/api/apps/:id/launch', (req, res) => {
   const entry = typeof manifest.entry === 'string' ? manifest.entry : 'index.html';
   const resolvedEntry = path.resolve(appPath, entry);
   const appRoot = path.resolve(appPath);
-  const previewEntry = entry.endsWith('.html') ? resolvedEntry : path.join(appPath, 'index.html');
+  const previewEntry = safeLocalPath(appPath,entry.endsWith('.html')?entry:'index.html','file');
   if (
     (!resolvedEntry.startsWith(`${appRoot}${path.sep}`) && resolvedEntry !== appRoot) ||
-    !fs.existsSync(previewEntry) ||
-    !fs.statSync(previewEntry).isFile()
+    !previewEntry
   ) {
     return res.status(422).json({
       success: false,
@@ -1541,68 +1543,43 @@ app.post('/api/apps/:id/launch', (req, res) => {
 
 // 2. GET /api/apps/preview/:id - Serve app entrypoint (e.g. index.html) for sandbox preview
 app.get('/api/apps/preview/:id', (req, res) => {
-  const appId = path.basename(req.params.id);
-  const appPath = path.join(APPS_DIR, appId);
-
-  if (!fs.existsSync(appPath)) {
-    return res.status(404).send('<h2 style="color:#ef4444;font-family:monospace;background:#030712;padding:20px;">[BŁĄD 404] Aplikacja nie istnieje.</h2>');
-  }
-
-  const manifestPath = path.join(appPath, 'app.json');
-  let entryFile = 'index.html';
-  if (fs.existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-      if (manifest.entry) entryFile = manifest.entry;
-    } catch {}
-  }
-
-  let targetPath = path.resolve(appPath, entryFile);
-  if (!targetPath.startsWith(`${path.resolve(appPath)}${path.sep}`) && targetPath !== path.resolve(appPath)) {
-    return res.status(400).send('Nieprawidłowy plik startowy aplikacji.');
-  }
-  if (!entryFile.endsWith('.html') && fs.existsSync(path.join(appPath, 'index.html'))) {
-    entryFile = 'index.html';
-    targetPath = path.join(appPath, entryFile);
-  }
-  if (fs.existsSync(targetPath)) {
-    if (entryFile.endsWith('.html')) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      return res.send(fs.readFileSync(targetPath, 'utf-8'));
-    } else {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      return res.send(fs.readFileSync(targetPath, 'utf-8'));
-    }
-  }
-
-  // Fallback if no entry file
-  const files = fs.readdirSync(appPath);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(`<!DOCTYPE html><html><body style="background:#090d16;color:#e2e8f0;font-family:monospace;padding:20px;">
-    <h3 style="color:#10b981;">Aplikacja: ${appId}</h3>
-    <p>Pliki w projekcie:</p>
-    <ul>${files.map(f => `<li>${f}</li>`).join('')}</ul>
-  </body></html>`);
+  const appId=req.params.id;
+  const appPath=validAppId(appId)?safeLocalPath(APPS_DIR,appId,'directory'):null;
+  if(!appPath)return res.status(404).json({error:'Aplikacja nie istnieje.'});
+  const manifestPath=safeLocalPath(appPath,'app.json','file');
+  let entry='index.html';
+  if(manifestPath)try{const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));if(typeof manifest.entry==='string')entry=manifest.entry;}catch{}
+  if(!entry.endsWith('.html') && safeLocalPath(appPath,'index.html','file'))entry='index.html';
+  const file=safeLocalPath(appPath,entry,'file');
+  if(!file)return res.status(404).json({error:'Brak bezpiecznego pliku startowego.'});
+  const content=fs.readFileSync(file);
+  res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  if(!trustedPreview(appId,entry,content))res.set('Content-Security-Policy',sandboxPreviewCsp);
+  return res.type(entry.endsWith('.html')?'html':'text/plain').send(content);
 });
 
-app.get('/api/apps/preview/:id/:assetPath(*)', (req, res) => {
-  const appPath = path.resolve(APPS_DIR, path.basename(req.params.id));
-  const requestedPath = path.resolve(appPath, req.params.assetPath || '');
-  if (!requestedPath.startsWith(`${appPath}${path.sep}`)) {
-    return res.status(400).json({ error: 'Nieprawidłowa ścieżka zasobu aplikacji.' });
+app.get('/api/apps/preview/:id/:assetPath(*)', (req,res)=>{
+  const appId=req.params.id;
+  const appPath=validAppId(appId)?safeLocalPath(APPS_DIR,appId,'directory'):null;
+  const asset=req.params.assetPath;
+  const file=appPath?safeLocalPath(appPath,asset,'file'):null;
+  if(!file)return res.status(404).json({error:'Brak bezpiecznego zasobu.'});
+  res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  // Attach sandbox even to SVG or other active content opened as a document.
+  if(asset==='index.html'){
+    const content=fs.readFileSync(file);
+    if(!trustedPreview(appId,asset,content))res.set('Content-Security-Policy',sandboxPreviewCsp);
+    return res.type('html').send(content);
   }
-  if (!fs.existsSync(requestedPath) || !fs.statSync(requestedPath).isFile()) {
-    return res.status(404).json({ error: 'Zasób aplikacji nie istnieje.' });
-  }
-  res.setHeader('Cache-Control', 'no-store');
-  return res.sendFile(requestedPath);
+  res.set('Content-Security-Policy',sandboxPreviewCsp);
+  return res.sendFile(file);
 });
 
 // 3. GET /api/apps/:id/files - List files and load content
 app.get('/api/apps/:id/files', (req, res) => {
-  const appId = path.basename(req.params.id);
-  const appPath = path.join(APPS_DIR, appId);
+  const appId = req.params.id;
+  const appPath = validAppId(appId) ? safeLocalPath(APPS_DIR, appId, 'directory') : null;
+  if (!appPath) return res.status(404).json({error:'Aplikacja nie istnieje lub nie jest bezpiecznym katalogiem.'});
 
   if (!fs.existsSync(appPath)) {
     return res.status(404).json({ error: 'Aplikacja nie istnieje' });
@@ -1610,9 +1587,9 @@ app.get('/api/apps/:id/files', (req, res) => {
 
   try {
     const fileNames = fs.readdirSync(appPath);
-    const files = fileNames.map(f => {
+    const files = fileNames.filter(f=>!!safeLocalPath(appPath,f,'file')||!!safeLocalPath(appPath,f,'directory')).map(f => {
       const filePath = path.join(appPath, f);
-      const stats = fs.statSync(filePath);
+      const stats = fs.lstatSync(filePath);
       let content = '';
       if (!stats.isDirectory() && stats.size < 500000) {
         try {
@@ -1634,22 +1611,24 @@ app.get('/api/apps/:id/files', (req, res) => {
 
 // 4. POST /api/apps/:id/save-file - Save or update code in an application
 app.post('/api/apps/:id/save-file', (req, res) => {
-  const appId = path.basename(req.params.id);
+  const appId = req.params.id;
   const { filename, content } = req.body;
 
   if (!filename || content === undefined) {
     return res.status(400).json({ error: 'Brak nazwy pliku lub zawartości' });
   }
 
-  const safeFilename = path.basename(filename);
-  const appPath = path.join(APPS_DIR, appId);
+  const safeFilename = filename;
+  const appPath = validAppId(appId) ? safeLocalPath(APPS_DIR, appId, 'directory') : null;
+  if (!appPath) return res.status(404).json({error:'Nieprawidłowa aplikacja.'});
   if (!fs.existsSync(appPath)) {
     return res.status(404).json({ error: 'Aplikacja nie istnieje' });
   }
 
   try {
-    const filePath = path.join(appPath, safeFilename);
-    fs.writeFileSync(filePath, content, 'utf-8');
+    const filePath = typeof safeFilename==='string' && !safeFilename.includes('/') ? safeLocalPath(appPath,safeFilename,'new-file') : null;
+    if (!filePath || typeof content!=='string') return res.status(400).json({error:'Nieprawidłowy plik aplikacji.'});
+    writeLocalText(filePath,content);
     pushSystemLog('healed', 'KERNEL', `[STUDIO APLIKACJI] Zapisano plik ${safeFilename} w aplikacji ${appId}.`);
     res.json({ success: true, message: `Zapisano ${safeFilename}` });
   } catch (err: any) {
@@ -1858,8 +1837,9 @@ console.log("[AGENT] Czuwanie nad spójnością zadań dla Taty...");
 
 // 6. POST /api/apps/:id/export - Bundle application into /exports/*.tar.gz for File Explorer
 app.post('/api/apps/:id/export', async (req, res) => {
-  const appId = path.basename(req.params.id);
-  const appPath = path.join(APPS_DIR, appId);
+  const appId = req.params.id;
+  const appPath = validAppId(appId) ? safeLocalPath(APPS_DIR, appId, 'directory') : null;
+  if (!appPath) return res.status(404).json({error:'Aplikacja nie istnieje lub nie jest bezpiecznym katalogiem.'});
 
   if (!fs.existsSync(appPath)) {
     return res.status(404).json({ error: 'Aplikacja nie istnieje' });
@@ -1867,7 +1847,8 @@ app.post('/api/apps/:id/export', async (req, res) => {
 
   try {
     const archiveName = `app_${appId}_${Date.now().toString().slice(-6)}.tar.gz`;
-    const targetArchivePath = path.join(EXPORTS_DIR, archiveName);
+    const targetArchivePath=safeLocalPath(EXPORTS_DIR,archiveName,'new-file');
+    if(!targetArchivePath||fs.existsSync(targetArchivePath))return res.status(409).json({error:'Plik eksportu już istnieje lub jest nieprawidłowy.'});
 
     // Use tar command to create archive
     try {
@@ -1878,11 +1859,13 @@ app.post('/api/apps/:id/export', async (req, res) => {
       const bundle: Record<string, string> = {};
       for (const f of files) {
         try {
-          bundle[f] = fs.readFileSync(path.join(appPath, f), 'utf-8');
+          const file=safeLocalPath(appPath,f,'file');if(file)bundle[f]=fs.readFileSync(file,'utf-8');
         } catch {}
       }
       const jsonArchiveName = `app_${appId}_bundle.json`;
-      fs.writeFileSync(path.join(EXPORTS_DIR, jsonArchiveName), JSON.stringify(bundle, null, 2), 'utf-8');
+      const fallbackPath=safeLocalPath(EXPORTS_DIR,jsonArchiveName,'new-file');
+      if(!fallbackPath)return res.status(409).json({error:'Nieprawidłowy plik eksportu.'});
+      writeLocalText(fallbackPath,JSON.stringify(bundle,null,2));
       pushSystemLog('healed', 'KERNEL', `[EKSPORT APLIKACJI] Wyeksportowano ${jsonArchiveName} do Eksploratora RING-0.`);
       return res.json({
         success: true,
@@ -1906,8 +1889,9 @@ app.post('/api/apps/:id/export', async (req, res) => {
 
 // 7. DELETE /api/apps/:id - Remove application
 app.delete('/api/apps/:id', (req, res) => {
-  const appId = path.basename(req.params.id);
-  const appPath = path.join(APPS_DIR, appId);
+  const appId = req.params.id;
+  const appPath = validAppId(appId) ? safeLocalPath(APPS_DIR, appId, 'directory') : null;
+  if (!appPath) return res.status(404).json({error:'Aplikacja nie istnieje lub nie jest bezpiecznym katalogiem.'});
 
   if (!fs.existsSync(appPath)) {
     return res.status(404).json({ error: 'Aplikacja nie istnieje' });
@@ -2039,9 +2023,10 @@ Wpisz 'run ${cleanId}' aby uruchomić podgląd lub 'export ${cleanId}' aby wysł
 ID APLIKACJI          | TYP                 | STATUS  | PLIKI
 ================================================================================\n`;
       for (const d of dirs) {
-        const mPath = path.join(APPS_DIR, d, 'app.json');
+        const directory=safeLocalPath(APPS_DIR,d,'directory');
+        const mPath=directory?safeLocalPath(directory,'app.json','file'):null;
         let m: any = { type: 'html5-web', status: 'ready' };
-        if (fs.existsSync(mPath)) {
+        if(mPath) {
           try { m = JSON.parse(fs.readFileSync(mPath, 'utf-8')); } catch {}
         }
         const filesCount = fs.readdirSync(path.join(APPS_DIR, d)).length;
@@ -2054,8 +2039,8 @@ ID APLIKACJI          | TYP                 | STATUS  | PLIKI
         output = 'Użycie: build <nazwa-aplikacji>';
       } else {
         const cleanId = target.toLowerCase();
-        const appPath = path.join(APPS_DIR, cleanId);
-        if (!fs.existsSync(appPath)) {
+        const appPath = validAppId(cleanId)?safeLocalPath(APPS_DIR,cleanId,'directory'):null;
+        if (!appPath) {
           output = `[BŁĄD]: Aplikacja '${cleanId}' nie istnieje w apps/.`;
         } else {
           output = `[BUILD ENGINE: ASTYRIA]
@@ -2073,8 +2058,8 @@ Aplikacja '${cleanId}' jest gotowa do uruchomienia. Wpisz 'run ${cleanId}'.`;
         output = 'Użycie: run <nazwa-aplikacji>';
       } else {
         const cleanId = target.toLowerCase();
-        const appPath = path.join(APPS_DIR, cleanId);
-        if (!fs.existsSync(appPath)) {
+        const appPath = validAppId(cleanId)?safeLocalPath(APPS_DIR,cleanId,'directory'):null;
+        if (!appPath) {
           output = `[BŁĄD]: Aplikacja '${cleanId}' nie istnieje.`;
         } else {
           output = `[ASTYRIA RUNNER] Aplikacja '${cleanId}' została aktywowana w trybie piaskownicy!
@@ -2103,8 +2088,9 @@ Plik został zapisany w katalogu /exports i jest natychmiast widoczny w zakładc
         output = 'Użycie: inspect <nazwa-aplikacji>';
       } else {
         const cleanId = target.toLowerCase();
-        const mPath = path.join(APPS_DIR, cleanId, 'app.json');
-        if (fs.existsSync(mPath)) {
+        const appPath=validAppId(cleanId)?safeLocalPath(APPS_DIR,cleanId,'directory'):null;
+        const mPath=appPath?safeLocalPath(appPath,'app.json','file'):null;
+        if(mPath) {
           output = fs.readFileSync(mPath, 'utf-8');
         } else {
           output = `[BŁĄD]: Brak manifestu app.json dla '${cleanId}'.`;
@@ -2114,8 +2100,8 @@ Plik został zapisany w katalogu /exports i jest natychmiast widoczny w zakładc
       if (!target) {
         output = 'Użycie: cat <nazwa-aplikacji>/<plik>';
       } else {
-        const targetFile = path.join(APPS_DIR, target);
-        if (fs.existsSync(targetFile)) {
+        const targetFile=safeLocalPath(APPS_DIR,target,'file');
+        if(targetFile) {
           output = fs.readFileSync(targetFile, 'utf-8');
         } else {
           output = `[BŁĄD]: Plik '${target}' nie istnieje.`;
@@ -2126,8 +2112,8 @@ Plik został zapisany w katalogu /exports i jest natychmiast widoczny w zakładc
         output = 'Użycie: rm <nazwa-aplikacji>';
       } else {
         const cleanId = target.toLowerCase();
-        const appPath = path.join(APPS_DIR, cleanId);
-        if (fs.existsSync(appPath)) {
+        const appPath=validAppId(cleanId)?safeLocalPath(APPS_DIR,cleanId,'directory'):null;
+        if (appPath) {
           fs.rmSync(appPath, { recursive: true, force: true });
           output = `[ASTYRIA FORGE] Usunięto aplikację '${cleanId}'.`;
         } else {
@@ -2135,6 +2121,7 @@ Plik został zapisany w katalogu /exports i jest natychmiast widoczny w zakładc
         }
       }
     } else if (action === 'sh' || action === 'exec') {
+      if(nativeMode)return res.status(403).json({error:'Powłoka przez API jest wyłączona w trybie natywnym. Użyj lokalnego terminala operatora.'});
       const shellCmd = parts.slice(1).join(' ');
       if (!shellCmd) {
         output = 'Użycie: sh <komenda powłoki>';
@@ -3800,14 +3787,16 @@ app.post('/api/terminal/save-script', async (req, res) => {
   }
 
   try {
-    const safeFilename = path.basename(filename).replace(/[^a-zA-Z0-9_\-\.]/g, '_');
+    if(typeof filename!=='string'||filename.includes('/')||typeof code!=='string')return res.status(400).json({error:'Nieprawidłowy plik skryptu.'});
+    const safeFilename = filename.replace(/[^a-zA-Z0-9_\-\.]/g, '_');
     const scriptsDir = path.resolve('scripts');
     if (!fs.existsSync(scriptsDir)) {
       fs.mkdirSync(scriptsDir, { recursive: true });
     }
 
-    const filePath = path.join(scriptsDir, safeFilename);
-    fs.writeFileSync(filePath, code, 'utf-8');
+    const filePath=safeLocalPath(scriptsDir,safeFilename,'new-file');
+    if(!filePath)return res.status(400).json({error:'Nieprawidłowy plik skryptu.'});
+    writeLocalText(filePath,code);
 
     if (safeFilename.endsWith('.sh')) {
       try {
@@ -3953,6 +3942,7 @@ Możliwości Root:      EXEC_SHELL, MODIFY_CONFIG, MODIFY_FILES, HOT_PATCH_UI, D
       output = `[SVL-PYTHON-KERNEL] Ustawiono parametr ${key} = ${JSON.stringify(parsedVal)} w DATA_STORE.config.`;
       updatedState = await getPythonKernelState(true);
     } else if (cmd === 'sh' || cmd === 'exec') {
+      if(nativeMode)return res.status(403).json({error:'Powłoka przez API jest wyłączona w trybie natywnym. Użyj lokalnego terminala operatora.'});
       const shellCmd = args.join(' ');
       if (!shellCmd) {
         output = 'Użycie: exec <komenda>';
@@ -4683,6 +4673,7 @@ async function tryExecuteChatCommand(message: string): Promise<ChatExecResult | 
   // /exec <polecenie> lub !<polecenie> — powłoka z nieograniczonymi uprawnieniami ROOT
   const shellMatch = trimmed.match(/^(?:\/exec\s+|!)([\s\S]+)$/);
   if (shellMatch) {
+    if(nativeMode)return {kind:'shell',output:'Powłoka przez czat jest wyłączona w trybie natywnym. Użyj lokalnego terminala operatora.'};
     const shellCmd = shellMatch[1].trim();
     if (!shellCmd) return null;
     try {

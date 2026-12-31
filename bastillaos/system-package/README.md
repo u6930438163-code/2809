@@ -39,15 +39,37 @@ root-run installation, stop the old service and make an owner-controlled
 verified backup of its state; migrate ownership of only the reviewed state
 directory. Do not recursively change unrelated host ownership.
 
+Use the installed local administrator helper (no root access from chat):
+
 ```bash
-sudo install -d -m 0700 /etc/bastillaos
-sudoedit /etc/bastillaos/system.env
-# enter an owner-generated SVL_OPERATOR_TOKEN (32+ random chars)
-sudo chmod 0600 /etc/bastillaos/system.env
-sudo systemctl daemon-reload
-sudo systemctl enable --now bastillaos-system.service
-sudo systemctl status bastillaos-system.service
+sudo bastillaos-setup
+# Optional: choose this instead on an initial unconfigured installation:
+sudo bastillaos-setup --with-mcp
+# Once the owner is ready, explicitly activate:
+sudo bastillaos-setup --enable
 ```
+
+The first invocation exclusively creates a root-owned 0600 configuration in
+a root-owned 0700 directory, generates a random 64-hex-character operator
+credential, and leaves the service stopped. `--with-mcp` additionally creates
+a distinct random local MCP credential; otherwise MCP is disabled. Neither
+option creates model credentials, agents, OpenAI billing or external
+connections. Existing configuration is never rewritten, including malformed
+or insecure files. Review such a file locally rather than running reset.
+`--enable` activates only the native local systemd service, checks that the
+actual non-root process listens solely on 127.0.0.1:3000, anonymously rejects
+access and accepts the authenticated frontend. Failed newly initiated
+activation is rolled back and checked; a failed rollback is explicitly reported.
+A previously active service is not stopped by a read/verification failure.
+Existing custom systemd overrides require manual owner review before activation. No credential appears in setup stdout or logs.
+
+In your own private local terminal, retrieve the operator credential with
+`sudoedit /etc/bastillaos/system.env`; do not share screenshots or paste it into
+chat. Browser username is `bastilla`. Keep the account password distinct.
+If you chose to enable MCP initially, its separate token is in the same
+protected file for authorized local MCP clients. For an existing installation,
+add a distinct token manually using the owner-only file and explicitly
+configure MCP; setup deliberately refuses to overwrite an existing secret.
 
 Open http://127.0.0.1:3000 in the installed desktop browser. This initial native
 package deliberately disables all remote model calls and other-agent

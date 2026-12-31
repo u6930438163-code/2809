@@ -1,1 +1,1 @@
-{"profile":"original-full-kde","reason":"Retry after fixing independently reproduced missing packaged runtime dependencies and isolating package tests"}
+{"profile":"original-full-kde","reason":"Verified 1.1.2: native owner setup, scoped file paths, sandboxed previews and native authentication hardening"}

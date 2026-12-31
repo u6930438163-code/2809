@@ -10,13 +10,14 @@ const safeToken = (expected: string | undefined, candidate: string | undefined):
 export function nativeOperatorAuth(req: Request, res: Response, next: NextFunction) {
   if (process.env.SVL_NATIVE_MODE !== 'true') return next();
   const host = (req.get('host') || '').toLowerCase();
-  if (!/^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host)
+  const hostMatch = /^(127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/.exec(host);
+  if (!hostMatch || (hostMatch[2] ? Number(hostMatch[2]) !== req.socket.localPort : req.socket.localPort !== 80)
       || !['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
     return res.status(403).json({error: 'Native Bastilla requires direct loopback access.'});
   }
   res.set('Cache-Control', 'no-store');
   const origin = req.get('origin');
-  if (req.get('sec-fetch-site') === 'cross-site') return res.status(403).json({error: 'Cross-site access denied.'});
+  if (['cross-site','same-site'].includes(req.get('sec-fetch-site') || '')) return res.status(403).json({error: 'Cross-site access denied.'});
   if (origin && origin !== 'http://' + host && origin !== 'https://' + host) {
     return res.status(403).json({error: 'Cross-origin access denied.'});
   }

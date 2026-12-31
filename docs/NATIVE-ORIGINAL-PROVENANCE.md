@@ -44,3 +44,7 @@ The original historical app compiled (including Vite GUI, backend, package and r
 ## Independent package isolation correction
 
 The first DEB 1.1.0 was found to inherit missing Node packages when extracted under the repository. A second test outside the source tree reproduced `ERR_MODULE_NOT_FOUND @google/genai`. Version **1.1.1** fixes the complete dependency closure, including Google GenAI, MCP SDK, Zod and Fflate; validates resolution from the packaged module directory and extracts/runs all package tests outside the source checkout. The previous package is not a valid installation candidate.
+
+## Security and owner setup revision 1.1.2
+
+Independent source review identified unsafe legacy application path handling, symlink following and ambient operator-origin risks in generated previews. Version 1.1.2 adds strict local path boundaries and no-follow writes, sandboxed untrusted preview responses, exact loopback Host/port and Fetch Metadata checks, and disables arbitrary shell dispatch from the native web/API; the real owner's local OS terminal remains separate. It also adds the owner-only `bastillaos-setup` command for protected, exclusive random credential creation and optional explicit service enablement with live verification. It never provisions extra AI agents or prints credentials. OS and host-level CVEs still require the real ISO inventory; no claim that all vulnerabilities are absent. An isolated service account remains essential for concurrent filesystem writer risk.

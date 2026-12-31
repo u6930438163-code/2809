@@ -8,7 +8,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$REPO_ROOT/bastillaos/build}"
 SERVER_BUNDLE="${SERVER_BUNDLE:-$REPO_ROOT/bastillaos/build/server.mjs}"
 WORK_DIR="$PACKAGE_DIR/.build-work"
 PACKAGE_NAME=bastillaos-system
-PACKAGE_VERSION=1.1.1
+PACKAGE_VERSION=1.1.2
 PACKAGE_ARCH=amd64
 DEB_NAME="${PACKAGE_NAME}_${PACKAGE_VERSION}_${PACKAGE_ARCH}.deb"
 
@@ -60,8 +60,9 @@ cp "$REPO_ROOT/apps/without_nlp/engine.py" "$ROOT/usr/lib/bastillaos/without_nlp
 cp "$PACKAGE_DIR/bin/without-nlp" "$ROOT/usr/bin/without-nlp"
 # Unified Linux CLI: real local API for Vision, rendering and AI memory.
 cp "$PACKAGE_DIR/bin/svl-ai" "$ROOT/usr/bin/svl-ai"
-# Dedicated AI agent Linux accounts are created by the package postinst.
+# Historical agent account utility is retained, but provisioning/root grants are disabled.
 cp "$PACKAGE_DIR/bin/bastilla-agent-accounts" "$ROOT/usr/bin/bastilla-agent-accounts"
+install -m 0755 "$PACKAGE_DIR/bin/bastillaos-setup" "$ROOT/usr/bin/bastillaos-setup"
 chmod 0755 "$ROOT/usr/lib/bastillaos/without_nlp/engine.py" "$ROOT/usr/bin/without-nlp" "$ROOT/usr/bin/svl-ai" "$ROOT/usr/bin/bastilla-agent-accounts"
 
 cp -a "$REPO_ROOT/dist" "$RUNTIME/dist"
@@ -103,6 +104,7 @@ for required_file in \
   usr/bin/without-nlp \
   usr/bin/svl-ai \
   usr/bin/bastilla-agent-accounts \
+  usr/bin/bastillaos-setup \
   usr/share/bastillaos/system-defaults/apps/without_nlp/engine.py \
   usr/share/bastillaos/system-defaults/.gitignore \
   usr/share/bastillaos/system-defaults/src/App.tsx \
