@@ -29,6 +29,8 @@ export function StatusBadge({ status }: StatusBadgeProps) {
     upper === 'FALLBACK_CONNECTED' ||
     upper === 'GEMINI_FALLBACK_ACTIVE' ||
     upper === 'BLOCKED_MISSING_CREDENTIALS' ||
+    upper === 'BLOCKED_MISSING_ORACLE_CREDENTIALS' ||
+    upper === 'BLOCKED_INVALID_TARGET_HOST' ||
     upper === 'PARTIAL_BLOCKED' ||
     upper === 'UNCONFIGURED' ||
     upper === 'CONFLICT_DIVERGED' ||
