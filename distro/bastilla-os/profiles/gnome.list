@@ -1,0 +1,7 @@
+# Alternative GNOME desktop with Wayland support.
+gnome-core
+gdm3
+xwayland
+network-manager
+firefox-esr
+pipewire-audio

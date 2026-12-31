@@ -1,0 +1,4 @@
+BASTILLA_NAME="Bastilla OS"
+BASTILLA_RELEASE="2810"
+BASTILLA_CHANNEL="experimental"
+BASTILLA_BASE="Debian 13 trixie"

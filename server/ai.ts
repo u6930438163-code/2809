@@ -138,7 +138,7 @@ function createGeminiClient(apiKey: string, timeout = 20000) {
 export type ChatHistoryTurn = { role: 'user' | 'assistant'; content: string };
 
 const TOOL_NAME_REGEX =
-  /\b(?:host_inspect|exec_diagnostic_command|ars360_diagnose|project_list_files|project_read_file|run_unit_tests|process_list|service_status|subagent_memory_save|subagent_enqueue_task|ebon_hawk_28_migrate_over_ssh|ebon_hawk_28_deploy_vllm|ebon_hawk_28_bridge_status|vessel_vm_provision|alex1_migrate_over_ssh|system_sync|github_sync|si_ask|plus_document_generate|plus_github_status|plus_cve_audit)\b/i;
+  /\b(?:host_inspect|exec_diagnostic_command|ars360_diagnose|project_list_files|project_read_file|run_unit_tests|process_list|service_status|subagent_memory_save|subagent_enqueue_task|ebon_hawk_28_migrate_over_ssh|ebon_hawk_28_deploy_vllm|ebon_hawk_28_bridge_status|vessel_vm_provision|alex1_migrate_over_ssh|system_sync|github_sync|si_ask|plus_document_generate|plus_github_status|plus_cve_audit|distribution_status|evolution_status|evolution_run)\b/i;
 
 const TECHNICAL_ACTION_REGEX =
   /(?:wylistuj|listuj|odczytaj|pokaż pliki|pokaz pliki|pliki projektu|kod źródłowy|kod zrodlowy|testy jednostkowe|testy projektu|ars[\s-]?360|kobayashi|arsdns|asdns|parametry (?:środowiska|srodowiska|hosta|systemu|serwera)|procesy na hoście|procesy systemowe|usługi systemd|uslugi systemd|zapisz w pamięci|zapamiętaj w bazie|pamięć agenta|kolejk[aę] zadań|task_queue|migruj|migracj|przenie[sś]\b|stw[oó]rz\s+(?:statek|vm|maszyn|serwer)|utw[oó]rz\s+(?:statek|vm|maszyn|serwer)|nowy\s+statek|jako\s+vm\b|\bbastilla_\d+\b|automatyczn\S*\s+dzia[łl]ani|dowodzeni\S*\s+z\s+admin|przejmij\s+dowodz|połączeni[aeu]?\s+(?:ssh|mcp|vllm)|novnc|xfce|ebon[\s_-]?hawk|alex[\s_-]?1|debian 13|konektor\s*2809|outbound-preview|zsynchronizuj|synchronizuj|github|repozytorium|git\s+(?:push|pull|status|commit)|(?:serwer|status|wdroż|wdroz|zainstaluj|sprawdź|sprawdz)\s+(?:vllm|gpu)|(?:uruchom|wykonaj|odpal)\s+(?:polecenie|komend|test|diagnostyk|skrypt|narzędzi|narzedzi|vllm)|(?:sprawdź|sprawdz|zweryfikuj|przeanalizuj|zbadaj)\s+(?:pliki|plik|kod|testy|środowisk|srodowisk|host|system|połączeni|polaczeni|ssh|mcp|vllm|ars|ram|cpu|gpu|dysk|usług|uslug|proces|pamię|pamie|serwer|baz[ęe]|sqlite))/i;
@@ -793,7 +793,7 @@ export async function runAgentChatTurn(params: {
   // not remote SSH, shell, other external actions, or unrelated memory scopes.
   const offeredTools = plusActive
     ? [...BASTILLA_MITEK_TOOLS.filter(t=>plusNames.has(t.name)),...plusChatDeclarations(plusNames)]
-    : BASTILLA_MITEK_TOOLS;
+    : BASTILLA_MITEK_TOOLS.filter(t=>t.name!=='evolution_run');
   const offeredNames = new Set(offeredTools.map(t=>t.name));
   const runPlusTool = createPlusChatExecutor(plusNames,params.operatorRequestId ?? randomUUID());
   const useTools = params.allowTools !== false && (plusActive || shouldAttachSystemTools(params.message));

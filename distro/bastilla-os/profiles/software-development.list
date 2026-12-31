@@ -1,0 +1,10 @@
+build-essential
+cmake
+ninja-build
+pkg-config
+clang
+gdb
+python3-pip
+nodejs
+npm
+shellcheck

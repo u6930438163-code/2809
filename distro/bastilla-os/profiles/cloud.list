@@ -1,0 +1,5 @@
+# On virtual machines only; cloud-init and QEMU guest integration.
+cloud-init
+cloud-guest-utils
+qemu-guest-agent
+openssh-server

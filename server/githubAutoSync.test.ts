@@ -54,6 +54,8 @@ test('isSafeSyncPath blocks secrets/runtime artifacts and sovereign private suba
   assert.equal(isSafeSyncPath('.git/config'), false);
   assert.equal(isSafeSyncPath('certs/server.pem'), false);
   assert.equal(isSafeSyncPath('../escape.txt'), false);
+  for(const name of ['bastilla-build-output/core.iso','build-artifact.qcow2','test.raw','pkg.deb','backend.env','knowledge-engine/__pycache__/x.pyc','.wrangler/tmp/deploy/index.js']) assert.equal(isSafeSyncPath(name), false);
+  assert.equal(isSafeSyncPath('deploy/debian13/backend.env.example'),true);
 });
 
 test('containsSecretPatterns flags credential literals constructed dynamically', () => {
@@ -523,3 +525,17 @@ test('BastillaGitHubAutoSync eliminates empty/no-op commits and enforces 15s pol
 });
 
 
+
+
+test('auto-sync protects distribution source against stale snapshot deletion', async()=>{
+  const fx=createTempRepoFixture();
+  try {
+    fs.mkdirSync(path.join(fx.workspaceDir,'distro/bastilla-os'),{recursive:true});
+    const file=path.join(fx.workspaceDir,'distro/bastilla-os/build.sh');fs.writeFileSync(file,'#!/bin/sh\necho safe\n');
+    const syncer=new BastillaGitHubAutoSync({cwd:fx.workspaceDir,remoteUrlOverride:fx.bareDir,repositoryOverride:'u6930438163-code/2809',branchOverride:'system-2810',tokenOverride:'test-token-value',persistPreferences:false});
+    const first=await syncer.runNow(); assert.equal(first.lastStatus,'SYNCED');
+    fs.unlinkSync(file);
+    const second=await syncer.runNow(); assert.notEqual(second.lastStatus,'SYNCED');
+    const remote=runGit(fx.bareDir,['show','system-2810:distro/bastilla-os/build.sh']);assert.match(remote,/echo safe/);
+  } finally {fx.cleanup()}
+});

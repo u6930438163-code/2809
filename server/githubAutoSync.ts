@@ -127,9 +127,9 @@ export interface GitHubAutoSyncOptions {
 }
 
 const PROTECTED_PATH_REGEX =
-  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|private(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.env(?:\..+)?$|[^/]*(?:bastilla[_-]?mitek)[^/]*$)/i;
+  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|private(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.wrangler(?:\/|$)|bastilla-build-output(?:\/|$)|__pycache__(?:\/|$)|\.env(?:\..+)?$|[^/]*(?:bastilla[_-]?mitek)[^/]*$)/i;
 
-const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm|tar\.gz|log|tmp|swp|swo|bak)$/i;
+const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm|tar\.gz|log|tmp|swp|swo|bak|iso|qcow2|raw|deb|pyc|env)$/i;
 
 const IGNORED_WATCH_DIRS = new Set([
   '.git',
@@ -141,6 +141,7 @@ const IGNORED_WATCH_DIRS = new Set([
   'private',
   '.playwright-cli',
   '.aistudio',
+  '.wrangler',
   'workspace_uploads',
   '__pycache__',
 ]);
@@ -599,17 +600,26 @@ export class BastillaGitHubAutoSync {
   // from silently deleting the supervisor and credential controls during auto-push.
   private async verifyContinuity(base: string, next: string) {
     const changed = new Set((await this.runGitRaw(['diff','--no-renames','--name-only','-z',base,next])).split('\0'));
+    // A stale preview may have an older tree after reanchoring. Never allow
+    // automatic removal of the new distribution's source, packages or tests.
+    const distributionPaths=/^(?:distro\/bastilla-os\/|deploy\/(?:daemon|debian13)\/|command-engine\/|continuous-evolution\/|knowledge-engine\/|kernel\/|migration\/|backup\/|deploy\/systemd\/bastilla-autonomous\.service$|\.github\/workflows\/bastilla-distro\.yml$|server\/(?:distributionStatus|evolutionTools)\.ts$)/;
+    for (const file of changed) {
+      if (!distributionPaths.test(file)) continue;
+      const previous=await this.runGit(['cat-file','-e',base+':'+file]).then(()=>true).catch(()=>false);
+      const present=await this.runGit(['cat-file','-e',next+':'+file]).then(()=>true).catch(()=>false);
+      if(previous&&!present) throw new Error('Konflikt ochrony 0D: '+file+' — automatyczne usunięcie źródła dystrybucji zablokowane.');
+    }
     const controls: Record<string,string[]> = {
-      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()'],
+      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution'],
       'server/terminal.ts':['--no-new-privs','hostVerifier'],
       'server/infra.ts':['isSymbolicLink()', 'verifyVesselHost'],
       'server/access.ts':['OPERATOR_SETUP_KEY','OPERATOR_TOKEN'],
-      'server/githubAutoSync.ts':['verifyContinuity','OPERATOR_SETUP_KEY'],
+      'server/githubAutoSync.ts':['verifyContinuity','OPERATOR_SETUP_KEY','distributionPaths'],
       'server/sphere.ts':['planSphere'],
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
       'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint'],
-      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status'],
+      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],

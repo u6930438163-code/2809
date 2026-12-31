@@ -1,0 +1,7 @@
+# Alternative KDE desktop; do not install all display managers together.
+xorg
+kde-plasma-desktop
+sddm
+firefox-esr
+network-manager
+pipewire-audio

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#081322"/><stop offset="1" stop-color="#143a52"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#49d6e5" stop-opacity=".2"/><stop offset="1" stop-color="#49d6e5" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <circle cx="960" cy="450" r="430" fill="url(#glow)"/>
+  <g fill="none" stroke="#52d4e5"><circle cx="960" cy="450" r="210" stroke-width="2"/><ellipse cx="960" cy="450" rx="210" ry="76" stroke-opacity=".6"/><ellipse cx="960" cy="450" rx="84" ry="210" stroke-opacity=".6"/></g>
+  <circle cx="960" cy="450" r="8" fill="#efc971"/>
+  <text x="960" y="785" text-anchor="middle" fill="#e1f4fa" font-family="sans-serif" font-size="52" letter-spacing="10">BASTILLA OS</text>
+  <text x="960" y="840" text-anchor="middle" fill="#9bc4d1" font-family="monospace" font-size="24">2810 · DEBIAN 13 · EXPERIMENTAL</text>
+</svg>

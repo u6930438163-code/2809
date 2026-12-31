@@ -1,0 +1,43 @@
+[Unit]
+Description=Bastilla OS 2810 authenticated application backend
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+ConditionPathExists=/opt/bastilla-os/current/server.ts
+ConditionPathExists=/etc/bastilla-os/backend.env
+
+[Service]
+Type=simple
+User=bastilla-agent
+Group=bastilla-agent
+WorkingDirectory=/opt/bastilla-os/current
+EnvironmentFile=/etc/bastilla-os/backend.env
+Environment=NODE_ENV=production
+Environment=BASTILLA_DATA_DIR=/var/lib/bastilla-os
+Environment=BASTILLA_BIND_HOST=127.0.0.1
+Environment=GITHUB_AUTO_SYNC=false
+ExecStart=/usr/bin/node --import tsx /opt/bastilla-os/current/server.ts
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+StateDirectory=bastilla-os
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=256
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target
