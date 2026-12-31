@@ -13,6 +13,10 @@ export async function provisionRelay2810(options: Opts = {}) {
   const agent = env.RELAY_AGENT_TOKEN?.trim() || '', client = agentOnly?'':env.RELAY_CHATGPT_TOKEN?.trim() || '';
   const token = env.CLOUDFLARE_API_TOKEN?.trim() || '';
   const errors: string[] = [];
+  // Per-host secrets are provisioned only by the owner; never rewrite the other host's token.
+  if ([env.RELAY_HOST_ID, env.RELAY_PRIMARY_HOST, env.RELAY_AISTUDIO_AGENT_TOKEN, env.RELAY_DEBIAN_AGENT_TOKEN].some(v=>Boolean(v?.trim()))) {
+    return {ok:false,errors:['MANUAL_PER_HOST_SECRETS_REQUIRED'],changed:[]};
+  }
   if (env.PREVIEW_RELAY_EDGE_URL?.trim().replace(/\/+$/,'') !== SYSTEM_2810_EDGE) errors.push('SET_EXPLICIT_PREVIEW_RELAY_EDGE_URL_TO_SYSTEM_2810');
   if (agent.length < 32 || (!agentOnly&&client.length < 32)) errors.push(agentOnly?'PERSIST_RELAY_AGENT_TOKEN_IN_AI_STUDIO':'PERSIST_DISTINCT_RELAY_SECRETS_IN_AI_STUDIO');
   const reserved = forbidden.map(k=>env[k]?.trim()).filter(Boolean);

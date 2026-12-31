@@ -1,4 +1,5 @@
 import type { System2810Env } from './types';
+import { rawRelayAgentSecrets } from '../src/lib/relayHosts';
 
 export function buildWorkerSecurityHeaders(isApi = true): Record<string, string> {
   const headers: Record<string, string> = {
@@ -171,14 +172,17 @@ export async function verifyWorkerApiAuth(
   const operatorSecret = (env.OPERATOR_TOKEN || '').trim();
   const mcpReadSecret = (env.MCP_AUTH_TOKEN || '').trim();
   const mcpWriteSecret = (env.MCP_WRITE_TOKEN || '').trim();
-  const agentSecret = (env.RELAY_AGENT_TOKEN || '').trim();
+  let bearerIsAgent = false;
+  for (const agentSecret of rawRelayAgentSecrets(env)) {
+    if (bearer && await constantTimeSecretEquals(bearer, agentSecret)) bearerIsAgent = true;
+  }
 
-  if (bearer && agentSecret && (await constantTimeSecretEquals(bearer, agentSecret))) {
+  if (bearerIsAgent) {
     return {
       authorized: false,
       status: 403,
       code: 'AGENT_TOKEN_SCOPE_MISMATCH',
-      error: 'RELAY_AGENT_TOKEN cannot be used for client API/MCP requests.',
+      error: 'Relay host credentials cannot be used for client API/MCP requests.',
       principal: null,
     };
   }

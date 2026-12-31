@@ -5,9 +5,11 @@ import {
   isWorkerJsonContentType,
   isWorkerRequestOriginAllowed,
   readBoundedRequestText,
+  sha256Hex,
 } from './security';
 import type { System2810Env } from './types';
 import { makeRelayTestImage } from '../src/lib/relayMedia';
+import { rawRelayAgentSecrets, relayHostConfiguration, RELAY_HOST_HEADER, RELAY_CREDENTIAL_HEADER, RELAY_LEGACY_HEADER, type RelayCredential } from '../src/lib/relayHosts';
 
 function jsonWithCors(
   request: Request,
@@ -31,40 +33,18 @@ function getRelayStub(env: System2810Env) {
   return env.SYSTEM_2810_DO.get(id);
 }
 
-async function isValidRelayAgentToken(token: string, env: System2810Env): Promise<{ ok: boolean; status: number; code: string }> {
-  const agentSecret = (env.RELAY_AGENT_TOKEN || '').trim();
-  if (agentSecret.length < 32) {
-    return { ok: false, status: 503, code: 'RELAY_AGENT_TOKEN_UNCONFIGURED' };
+type RelayAuth = { ok: boolean; status: number; code: string; hostCredential?: RelayCredential };
+async function isValidRelayAgentToken(token: string, env: System2810Env): Promise<RelayAuth> {
+  const config = relayHostConfiguration(env);
+  if (config.error) return { ok: false, status: 503, code: config.error };
+  if (!config.credentials.length) return { ok: false, status: 503, code: 'RELAY_AGENT_TOKEN_UNCONFIGURED' };
+  if (!token) return { ok: false, status: 401, code: 'AUTH_BEARER_MISSING' };
+  let credential: RelayCredential | undefined;
+  for (const candidate of config.credentials) {
+    if (await constantTimeSecretEquals(token, candidate.token)) credential = candidate;
   }
-  if (!token) {
-    return { ok: false, status: 401, code: 'AUTH_BEARER_MISSING' };
-  }
-
-  // Enforce strict isolation: agent token must never match client/operator/LLM secrets
-  const reserved = [
-    env.OPERATOR_TOKEN,
-    env.MCP_AUTH_TOKEN,
-    env.MCP_WRITE_TOKEN,
-    env.RELAY_CHATGPT_TOKEN,
-    env.ORIGIN_2809_TOKEN,
-    env.GEMINI_API_KEY,
-    env.VLLM_API_KEY,
-    env.GPT_OSS_API_KEY,
-  ]
-    .map((v) => (v || '').trim())
-    .filter((v) => v.length >= 32);
-
-  for (const r of reserved) {
-    if (await constantTimeSecretEquals(agentSecret, r)) {
-      return { ok: false, status: 503, code: 'RELAY_TOKEN_SCOPE_COLLISION' };
-    }
-  }
-
-  const matches = await constantTimeSecretEquals(token, agentSecret);
-  if (!matches) {
-    return { ok: false, status: 401, code: 'INVALID_RELAY_AGENT_TOKEN' };
-  }
-  return { ok: true, status: 200, code: 'OK' };
+  return credential ? { ok: true, status: 200, code: 'OK', hostCredential: credential }
+    : { ok: false, status: 401, code: 'INVALID_RELAY_AGENT_TOKEN' };
 }
 
 async function isValidRelayClientToken(token: string, env: System2810Env): Promise<{ ok: boolean; status: number; code: string }> {
@@ -72,9 +52,8 @@ async function isValidRelayClientToken(token: string, env: System2810Env): Promi
     return { ok: false, status: 401, code: 'AUTH_BEARER_MISSING' };
   }
 
-  const agentSecret = (env.RELAY_AGENT_TOKEN || '').trim();
-  if (agentSecret.length >= 32 && (await constantTimeSecretEquals(token, agentSecret))) {
-    return { ok: false, status: 403, code: 'AGENT_TOKEN_SCOPE_MISMATCH' };
+  for (const agentSecret of rawRelayAgentSecrets(env)) {
+    if (await constantTimeSecretEquals(token, agentSecret)) return { ok: false, status: 403, code: 'AGENT_TOKEN_SCOPE_MISMATCH' };
   }
 
   const allowedClientSecrets = [
@@ -117,7 +96,7 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
   const token = extractBearerToken(request);
   const isAgentRoute = subPath === 'agent/poll' || subPath === 'agent/complete';
 
-  const auth = isAgentRoute
+  const auth: RelayAuth = isAgentRoute
     ? await isValidRelayAgentToken(token, env)
     : await isValidRelayClientToken(token, env);
 
@@ -160,9 +139,16 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     forwardedBody = bounded.text;
   }
 
+  const internalHeaders = new Headers(request.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined);
+  // Administer identity only after bearer auth; caller-supplied identity headers are never forwarded.
+  if (auth.hostCredential) {
+    internalHeaders.set(RELAY_HOST_HEADER, auth.hostCredential.hostId);
+    internalHeaders.set(RELAY_CREDENTIAL_HEADER, await sha256Hex(auth.hostCredential.token));
+    internalHeaders.set(RELAY_LEGACY_HEADER, auth.hostCredential.legacy ? 'true' : 'false');
+  }
   const doResp = await stub.fetch(`https://do.internal/do/relay/${subPath}`, {
     method: request.method,
-    headers: request.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+    headers: internalHeaders,
     body: forwardedBody,
   });
 

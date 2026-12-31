@@ -1,3 +1,4 @@
+import { localRelayIdentity } from '../src/lib/relayHosts';
 import { resolvePreviewEdgeUrl } from './relayEndpoint';
 import type { SecretStatus } from '../src/lib/types';
 
@@ -176,7 +177,7 @@ export function loadServerConfig(): ServerConfig {
     ).trim(),
     relayEnabled: process.env.RELAY_ENABLED?.trim() !== 'false',
     previewRelayEdgeUrl: resolvePreviewEdgeUrl(),
-    relayAgentToken: (process.env.RELAY_AGENT_TOKEN || '').trim(),
+    relayAgentToken: localRelayIdentity(process.env).agentToken,
     mcpAuthToken: (process.env.MCP_AUTH_TOKEN || '').trim(),
     cfEdgeMcpToken: (process.env.CF_EDGE_MCP_TOKEN || '').trim(),
     backendAuthToken: (
@@ -252,7 +253,7 @@ export function getSecretsInventory(cfg: ServerConfig = loadServerConfig()): Sec
       requiredFor: 'Zewnętrzny endpoint WireGuard (opcjonalny)',
     },
     {
-      name: 'RELAY_AGENT_TOKEN',
+      name: 'RELAY_AGENT_TOKEN / RELAY_AISTUDIO_AGENT_TOKEN / RELAY_DEBIAN_AGENT_TOKEN',
       configured: cfg.relayAgentToken.length >= 32,
       requiredFor: 'Prywatny konektor outbound-preview 2809 (heartbeat/polling ChatGPT <-> Bastilla Mitek)',
     },
@@ -287,6 +288,9 @@ export function sanitizeOutput(input: string, cfg: ServerConfig = loadServerConf
     cfg.vesselMcpToken,
     cfg.vesselAgentToken,
     cfg.relayAgentToken,
+    process.env.RELAY_AGENT_TOKEN?.trim() || '',
+    process.env.RELAY_AISTUDIO_AGENT_TOKEN?.trim() || '',
+    process.env.RELAY_DEBIAN_AGENT_TOKEN?.trim() || '',
     cfg.mcpAuthToken,
     cfg.cfEdgeMcpToken,
     cfg.backendAuthToken,

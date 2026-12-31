@@ -65,3 +65,11 @@ test('startup repair skips legacy and missing durable credentials and does not r
   }});
   assert.equal((await c.start()).state,'failed');assert.deepEqual(c.status().changed,[]);
 });
+
+
+test('modern host provisioning requires manual per-host secrets and never rotates a peer credential', async () => {
+  for (const hostEnv of [{RELAY_HOST_ID:'debian-2810'}, {RELAY_PRIMARY_HOST:'debian-2810'}, {RELAY_AISTUDIO_AGENT_TOKEN:'new-ai-fixture'}, {RELAY_DEBIAN_AGENT_TOKEN:'new-debian-fixture'}]) {
+    const result = await provisionRelay2810({env:{...env,...hostEnv},apply:true,transport:async()=>{throw Error('must not fetch or update credentials');}});
+    assert.equal(result.ok,false); assert.deepEqual(result.errors,['MANUAL_PER_HOST_SECRETS_REQUIRED']); assert.deepEqual(result.changed,[]);
+  }
+});
