@@ -924,3 +924,149 @@ test('authenticated image transport returns true PNG only, validates the relay i
   assert.equal(expired.status, 410);
   assert.equal((await expired.json() as { code: string }).code, 'RESULT_EXPIRED');
 });
+
+test('Worker MCP supports 2025-06-18, prompts/list, prompts/get, research engine persistence, relay history, long replies, and DO session revocation', async () => {
+  const { env, tokens, close } = makeEnv();
+  try {
+    const base = 'https://system-2810.bastilla-u6930438163.workers.dev';
+    const mcp = (body: unknown, token = tokens.mcpRead, headers: Record<string, string> = {}) =>
+      handleWorkerFetch(new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      }), env);
+
+    // 1. Negotiate 2025-06-18 and confirm capabilities.prompts
+    const initResp = await mcp({
+      jsonrpc: '2.0',
+      id: 'init-2025-06',
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18' },
+    });
+    assert.equal(initResp.status, 200);
+    assert.equal(initResp.headers.get('Mcp-Protocol-Version'), '2025-06-18');
+    const sid = initResp.headers.get('Mcp-Session-Id');
+    assert.ok(sid && sid.startsWith('s2810_'));
+    const initJson = await initResp.json() as { result: { protocolVersion: string; capabilities: { prompts?: { listChanged: boolean } } } };
+    assert.equal(initJson.result.protocolVersion, '2025-06-18');
+    assert.equal(initJson.result.capabilities.prompts?.listChanged, false);
+
+    // 2. prompts/list & prompts/get (and Mcp-Protocol-Version echoed on subsequent calls)
+    const promptsResp = await mcp({ jsonrpc: '2.0', id: 'pl', method: 'prompts/list' }, tokens.mcpRead, { 'Mcp-Session-Id': sid });
+    assert.equal(promptsResp.headers.get('Mcp-Protocol-Version'), '2025-06-18');
+    const promptsJson = await promptsResp.json() as { result: { prompts: Array<{ name: string }> } };
+    assert.ok(promptsJson.result.prompts.some((p) => p.name === 'bastilla_research_experiment'));
+
+    const promptGet = await (await mcp({
+      jsonrpc: '2.0',
+      id: 'pg',
+      method: 'prompts/get',
+      params: { name: 'bastilla_research_experiment', arguments: { projectId: 'algebra97' } },
+    })).json() as { result: { messages: Array<{ content: { text: string } }> } };
+    assert.match(promptGet.result.messages[0].content.text, /algebra97/);
+
+    // 3. Research catalog resource + research_run + research_results persistence in DO SQLite
+    const catRes = await (await mcp({
+      jsonrpc: '2.0',
+      id: 'rc',
+      method: 'resources/read',
+      params: { uri: 'system2810://research/catalog' },
+    })).json() as { result: { contents: Array<{ text: string }> } };
+    assert.equal(JSON.parse(catRes.result.contents[0].text).totalProjects, 9);
+
+    const runRes = await (await mcp({
+      jsonrpc: '2.0',
+      id: 'rr',
+      method: 'tools/call',
+      params: { name: 'research_run', arguments: { projectId: 'sphere-antisphere', params: { vector: [1, -2, 3] } } },
+    })).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(runRes.result.isError, false);
+    const runData = JSON.parse(runRes.result.content[0].text) as { runId: string; persisted: boolean; measurements: { invariantVerified: boolean } };
+    assert.equal(runData.persisted, true);
+    assert.equal(runData.measurements.invariantVerified, true);
+
+    const savedRes = await (await mcp({
+      jsonrpc: '2.0',
+      id: 'rl',
+      method: 'tools/call',
+      params: { name: 'research_results', arguments: { projectId: 'sphere-antisphere', limit: 5 } },
+    })).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(savedRes.result.isError, false);
+    const savedData = JSON.parse(savedRes.result.content[0].text) as { results: Array<{ runId: string }> };
+    assert.ok(savedData.results.some((r) => r.runId === runData.runId));
+
+    // 4. Long reply (> 20k chars) transported intact via relay + sanitized si2809_history
+    const longReply = 'B'.repeat(22_000);
+    const agentHeaders = { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' };
+    const clientHeaders = { Authorization: `Bearer ${tokens.chatgpt}`, 'Content-Type': 'application/json' };
+    await handleWorkerFetch(new Request(`${base}/api/relay/agent/poll`, { method: 'POST', headers: agentHeaders, body: '{}' }), env);
+    const askId = 'long_reply_test_2810';
+    const askResp = await handleWorkerFetch(new Request(`${base}/api/relay/ask`, {
+      method: 'POST',
+      headers: clientHeaders,
+      body: JSON.stringify({ requestId: askId, question: 'Wygeneruj długą odpowiedź testową' }),
+    }), env);
+    assert.equal(askResp.status, 202);
+    const polled = await (await handleWorkerFetch(new Request(`${base}/api/relay/agent/poll`, {
+      method: 'POST',
+      headers: agentHeaders,
+      body: '{}',
+    }), env)).json() as { job: { requestId: string; claim: string } };
+    const completeResp = await handleWorkerFetch(new Request(`${base}/api/relay/agent/complete`, {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        requestId: polled.job.requestId,
+        claim: polled.job.claim,
+        success: true,
+        result: { reply: longReply, model: 'test-model', provider: 'test-provider' },
+      }),
+    }), env);
+    assert.equal(completeResp.status, 200);
+    const resultJson = await (await handleWorkerFetch(new Request(`${base}/api/relay/result`, {
+      method: 'POST',
+      headers: clientHeaders,
+      body: JSON.stringify({ requestId: askId }),
+    }), env)).json() as { state: string; result: { reply: string } };
+    assert.equal(resultJson.state, 'done');
+    assert.equal(resultJson.result.reply.length, 22_000);
+
+    const histJson = await (await mcp({
+      jsonrpc: '2.0',
+      id: 'hist',
+      method: 'tools/call',
+      params: { name: 'si2809_history', arguments: { limit: 5 } },
+    })).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(histJson.result.isError, false);
+    const histRaw = histJson.result.content[0].text;
+    assert.ok(!histRaw.includes('BBBBBB'), 'History must not leak raw reply text');
+    const histData = JSON.parse(histRaw) as { entries: Array<{ requestId: string; resultLength: number }> };
+    assert.ok(histData.entries.some((e) => e.requestId === askId && e.resultLength === 22_000));
+
+    // 5. CORS preflight headers include Last-Event-ID and expose Retry-After
+    const optResp = await handleWorkerFetch(new Request(`${base}/mcp`, {
+      method: 'OPTIONS',
+      headers: { Origin: base },
+    }), env);
+    assert.equal(optResp.status, 204);
+    assert.match(optResp.headers.get('Access-Control-Allow-Headers') || '', /Last-Event-ID/);
+    assert.match(optResp.headers.get('Access-Control-Expose-Headers') || '', /Retry-After/);
+
+    // 6. DELETE /mcp revokes session durably in DO
+    const delResp = await handleWorkerFetch(new Request(`${base}/mcp`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Mcp-Session-Id': sid },
+    }), env);
+    assert.equal(delResp.status, 204);
+    const afterDel = await mcp({ jsonrpc: '2.0', id: 'after-del', method: 'ping' }, tokens.mcpRead, { 'Mcp-Session-Id': sid });
+    assert.equal(afterDel.status, 404);
+  } finally {
+    close();
+  }
+});
+
