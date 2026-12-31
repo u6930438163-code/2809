@@ -44,6 +44,13 @@ import {
   upsertAgentMemory,
 } from './store';
 import { queryAbarkusAttachmentDatabase } from './abarkusKernel';
+import {
+  executePublicPing,
+  fetchPublicWebPage,
+  isPublicIPv4,
+  publicWebUrl,
+  searchPublicInternet,
+} from './networkDiagnostics';
 
 const execFileAsync = promisify(execFile);
 
@@ -328,6 +335,48 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'web_search',
+    description:
+      'Przeszukuje publiczny internet przez bezpieczne zapytania HTTPS (Wikipedia PL/EN, DuckDuckGo + automatyczne pobranie i streszczenie najlepszej oficjalnej strony docelowej). Tylko do odczytu; bez kluczy płatnych i z ochroną SSRF.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 300 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'web_fetch',
+    description:
+      'Pobiera i parsuje treść publicznej strony HTTPS (tytuł, oczyszczony tekst, odnośniki) z weryfikacją DNS przeciwko SSRF i blokadą adresów prywatnych/lokalnych.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', maxLength: 500 },
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'network_ping',
+    description:
+      'Wykonuje pojedynczy, rzeczywisty pomiar ICMP (ping -n -4 -c 1 -W 2) na jeden publiczny adres IPv4. Zwraca rzeczywisty RTT i kod wyjścia procesu.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', maxLength: 40 },
+      },
+      required: ['target'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -431,6 +480,9 @@ export async function callMcpTool(
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
     name !== 'abarkus_query' &&
+    name !== 'web_search' &&
+    name !== 'web_fetch' &&
+    name !== 'network_ping' &&
     !name.startsWith('si2809_') &&
     !name.startsWith('plus_')
   ) {
@@ -1483,6 +1535,89 @@ export async function callMcpTool(
       };
     }
 
+    case 'web_search': {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!query || query.length > 300) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_QUERY', error: 'Wymagany niepusty parametr query (maks. 300 znaków).' },
+          durationMs: Date.now() - started,
+          hostId: 'outbound-https',
+          exitCode: 1,
+          command: 'web_search',
+        };
+      }
+      const res = await searchPublicInternet(query);
+      return {
+        ok: res.ok,
+        output: res,
+        durationMs: res.durationMs,
+        hostId: 'outbound-https',
+        exitCode: res.ok ? 0 : 1,
+        command: `web_search (${res.query})`,
+      };
+    }
+
+    case 'web_fetch': {
+      const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+      const safeUrl = publicWebUrl(rawUrl);
+      if (!safeUrl) {
+        return {
+          ok: false,
+          output: {
+            ok: false,
+            code: 'URL_REJECTED_BY_POLICY',
+            error: 'Wymagany publiczny adres HTTPS bez parametrów query, haseł, IP ani tuneli.',
+          },
+          durationMs: Date.now() - started,
+          hostId: 'bastilla-policy',
+          exitCode: 126,
+          command: 'web_fetch (odrzucony URL)',
+        };
+      }
+      const res = await fetchPublicWebPage(safeUrl);
+      return {
+        ok: res.ok,
+        output: res,
+        durationMs: res.durationMs,
+        hostId: 'outbound-https',
+        exitCode: res.ok ? 0 : 1,
+        command: `web_fetch ${safeUrl}`,
+      };
+    }
+
+    case 'network_ping': {
+      const target = typeof args.target === 'string' ? args.target.trim() : '';
+      if (!isPublicIPv4(target)) {
+        const blocked = await executePublicPing(null);
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_TARGET_IP', error: blocked.content },
+          durationMs: blocked.detail.durationMs,
+          hostId: blocked.detail.hostId,
+          exitCode: blocked.detail.exitCode,
+          command: blocked.detail.command,
+        };
+      }
+      const res = await executePublicPing(target);
+      return {
+        ok: res.detail.exitCode === 0,
+        output: {
+          ok: res.detail.exitCode === 0,
+          target,
+          exitCode: res.detail.exitCode,
+          hostId: res.detail.hostId,
+          command: res.detail.command,
+          output: res.detail.output,
+          summary: res.content,
+        },
+        durationMs: res.detail.durationMs,
+        hostId: res.detail.hostId,
+        exitCode: res.detail.exitCode,
+        command: res.detail.command,
+      };
+    }
+
     default:
       return {
         ok: false,
@@ -1499,7 +1634,8 @@ export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status','plus_github_status','plus_cve_audit','abarkus_query',
+  'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status',
+  'plus_github_status','plus_cve_audit','abarkus_query','web_search','web_fetch','network_ping',
 ]);
 export async function handleMcpJsonRpc(body: {
   jsonrpc?: string;

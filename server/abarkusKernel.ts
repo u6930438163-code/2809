@@ -35,7 +35,7 @@ export interface AbarkusBestFitToolCandidate {
   args: Record<string, unknown>;
   score: number;
   reason: string;
-  category: 'diagnostic' | 'files' | 'sync' | 'edge' | 'vessel' | 'memory' | 'abarkus' | 'pdf';
+  category: 'diagnostic' | 'files' | 'sync' | 'edge' | 'vessel' | 'memory' | 'abarkus' | 'pdf' | 'internet';
 }
 
 export interface AbarkusBestFitEvaluation {
@@ -684,6 +684,54 @@ const TOOL_BEST_FIT_MATRIX: ToolMatrixRule[] = [
       { text: 'zapamietaj w bazie', weight: 0.94 },
       { text: 'zapisz notatke', weight: 0.82 },
     ],
+  },
+  {
+    tool: 'web_search',
+    category: 'internet',
+    reason: 'Wyszukiwanie w publicznym internecie przez HTTPS (Wikipedia PL/EN, DuckDuckGo + pobranie strony źródłowej).',
+    phrases: [
+      { text: 'web_search', weight: 1.0 },
+      { text: 'wyszukaj w internecie', weight: 0.96 },
+      { text: 'poszukaj w internecie', weight: 0.96 },
+      { text: 'znajdz w internecie', weight: 0.96 },
+      { text: 'sprawdz w internecie', weight: 0.94 },
+      { text: 'wyszukaj online', weight: 0.92 },
+      { text: 'oficjalna strone', weight: 0.85 },
+    ],
+    extractArgs: (raw) => ({ query: raw.slice(0, 300) }),
+  },
+  {
+    tool: 'web_fetch',
+    category: 'internet',
+    reason: 'Pobranie i odczyt treści publicznej strony HTTPS z ochroną SSRF.',
+    phrases: [
+      { text: 'web_fetch', weight: 1.0 },
+      { text: 'odczytaj strone', weight: 0.92 },
+      { text: 'pobierz strone', weight: 0.92 },
+      { text: 'sprawdz url', weight: 0.9 },
+      { text: 'https://', weight: 0.88 },
+    ],
+    extractArgs: (raw) => {
+      const m = raw.match(/https:\/\/[^\s<>"']+/i);
+      return m ? { url: m[0].replace(/[),.;:!?]+$/, '') } : {};
+    },
+  },
+  {
+    tool: 'network_ping',
+    category: 'internet',
+    reason: 'Pojedynczy pomiar ICMP ping do publicznego adresu IPv4.',
+    phrases: [
+      { text: 'network_ping', weight: 1.0 },
+      { text: 'polecenie ping', weight: 0.95 },
+      { text: 'wykonaj ping', weight: 0.95 },
+      { text: 'pusc ping', weight: 0.95 },
+      { text: 'ping 1.1.1.1', weight: 0.96 },
+      { text: 'ping 8.8.8.8', weight: 0.96 },
+    ],
+    extractArgs: (raw) => {
+      const m = raw.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+      return m ? { target: m[0] } : { target: '1.1.1.1' };
+    },
   },
   {
     tool: 'pdf_generate',
