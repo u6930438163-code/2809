@@ -351,15 +351,14 @@ async function bootstrap() {
       const safeHistory = (Array.isArray(history) ? history : [])
         .slice(-40)
         .filter(
-            (m): m is { role: 'user' | 'assistant'; content: string } =>
-              Boolean(m) &&
-              (m.role === 'user' || m.role === 'assistant') &&
-              typeof m.content === 'string' &&
-              m.content.trim().length > 0 &&
-              m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
-              !m.content.trim().startsWith('Błąd wykonania:')
-          )
-        : [];
+          (m): m is { role: 'user' | 'assistant'; content: string } =>
+            Boolean(m) &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.content === 'string' &&
+            m.content.trim().length > 0 &&
+            m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
+            !m.content.trim().startsWith('Błąd wykonania:')
+        );
 
       const reply = vision!==undefined
         ? await (async()=>{
