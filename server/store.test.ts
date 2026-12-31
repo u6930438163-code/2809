@@ -60,5 +60,14 @@ test('syncClientChatMessages merges without duplicating and checkpointDatabase f
   assert.equal(ck.walCheckpointed, true);
   assert.equal(ck.messagesCount, 2);
 
+  const {reserveOperatorChat,settleOperatorChat}=await import('./store');
+  assert.deepEqual(reserveOperatorChat('request1','digest1'),{state:'new'});
+  assert.deepEqual(reserveOperatorChat('request1','digest1'),{state:'pending'});
+  assert.deepEqual(reserveOperatorChat('request1','digest2'),{state:'conflict'});
+  settleOperatorChat('request1',{provider:'actual',content:'observed'});
+  assert.deepEqual(reserveOperatorChat('request1','digest1'),{state:'done',receipt:{provider:'actual',content:'observed'}});
+  assert.deepEqual(reserveOperatorChat('request2','digest2'),{state:'new'});
+  settleOperatorChat('request2',null);
+  assert.deepEqual(reserveOperatorChat('request2','digest2'),{state:'failed'});
   fs.rmSync(tempDir, { recursive: true, force: true });
 });

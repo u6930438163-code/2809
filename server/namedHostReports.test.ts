@@ -19,7 +19,7 @@ test('Mitek_1 report checks fixed endpoints and reports actual HTTP 401 without 
    if(u.includes('api.github.com'))return Response.json({full_name:'u6930438163-code/Mitek_1',default_branch:'main'});
    return new Response('OK');
  }});
- assert.equal(seen,5);const text=renderNamedReports(r);assert.match(text,/HTTP 401/);assert.match(text,/NO_VERIFIED_VM_TELEMETRY_ENDPOINT/);assert.doesNotMatch(text,new RegExp(token));assert.doesNotMatch(text,/GPU|ramTotal/);
+ assert.equal(seen,4);const text=renderNamedReports(r);assert.match(text,/HTTP 401/);assert.match(text,/NO_VERIFIED_VM_TELEMETRY_ENDPOINT/);assert.doesNotMatch(text,new RegExp(token));assert.doesNotMatch(text,/GPU|ramTotal/);
 });
 test('no explicit Ebon Hawk endpoint and pinned SSH means no network or misleading local metrics',async()=>{
  let called=0;
@@ -41,4 +41,13 @@ test('authenticated MCP report initializes, lists and calls only host_inspect; w
   assert.deepEqual(calls,['initialize','notifications/initialized','tools/list','tools/call']);
   const result=r[0].observations.find(o=>o.source.includes('remote host_inspect'))!;assert.equal(result.ok,!wrong);if(wrong)assert.equal(result.data,undefined);
  }
+});
+
+test('Mitek_1 bearer status uses the real studio endpoint and extracts only bounded facts',async()=>{
+ const token='t'.repeat(48),sha='a'.repeat(40);let verified=false;
+ const result=await collectNamedReports(['Mitek_1'],{env:{MITEK_1_REPORT_TOKEN:token},fetcher:async(url,init)=>{
+  const u=String(url),headers=new Headers(init?.headers);if(u.endsWith('/api/studio/status')){verified=true;assert.equal(headers.get('Authorization'),'Bearer '+token);return Response.json({worker:{source:'Cloudflare Workers',text:`Wersja wdrożona: ${sha}\nMagazyn KV: skonfigurowany\nVM i terminal: brak połączenia\n${token}`},github:{source:'GitHub API · Cloudflare',text:`main: ${sha}`}});}
+  assert.equal(headers.get('Authorization'),null);return Response.json({sha});
+ }});
+ assert.equal(verified,true);const obs=result[0].observations.find(x=>x.source.includes('/api/studio/status'))!;assert.equal(obs.ok,true);assert.deepEqual(obs.data,{deployedSha:sha,mainSha:sha,versionsMatch:true,kvConfigured:true,vm:'NOT_CONNECTED'});assert.doesNotMatch(renderNamedReports(result),new RegExp(token));
 });
