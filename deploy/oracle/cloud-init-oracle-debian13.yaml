@@ -1,0 +1,155 @@
+#cloud-config
+# SYSTEM 2810 — Oracle Cloud Infrastructure (OCI) Always Free User-Data
+# Obsługuje: VM.Standard.A1.Flex (ARM64 / Ampere) oraz VM.Standard.E2.1.Micro (AMD64)
+# Systemy bazowe: Debian 12/13, Ubuntu 24.04 Minimal/LTS (OCI)
+
+hostname: oracle-bastilla-2810
+manage_etc_hosts: true
+package_update: true
+package_upgrade: false
+
+users:
+  - default
+  - name: bastilla-agent
+    groups: sudo
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+
+packages:
+  - curl
+  - wget
+  - git
+  - ca-certificates
+  - gnupg
+  - sqlite3
+  - nginx
+  - build-essential
+  - python3
+  - jq
+  - iptables-persistent
+
+write_files:
+  - path: /etc/bastilla/README.txt
+    permissions: '0644'
+    content: |
+      SYSTEM 2810 — Oracle Cloud Always Free Node
+      Katalog aplikacji: /opt/bastilla/current
+      Trwałe bazy SQLite: /var/lib/bastilla
+      Plik sekretów środowiskowych (chmod 600): /etc/bastilla/env
+
+  - path: /etc/bastilla/env.template
+    permissions: '0600'
+    content: |
+      NODE_ENV=production
+      PORT=3000
+      BASTILLA_BIND_HOST=127.0.0.1
+      BASTILLA_DATA_DIR=/var/lib/bastilla
+      GITHUB_REPO=u6930438163-code/2809
+      GITHUB_BRANCH=main
+      GITHUB_AUTO_SYNC=true
+      # Uzupełnij swoje sekrety na instancji Oracle i skopiuj do /etc/bastilla/env:
+      # GEMINI_API_KEY=
+      # OPERATOR_TOKEN=
+      # RELAY_AGENT_TOKEN=
+      # MCP_AUTH_TOKEN=
+      # PREVIEW_RELAY_EDGE_URL=https://system-2810.bastilla-u6930438163.workers.dev
+
+  - path: /etc/systemd/system/bastilla-backend.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=SYSTEM 2810 Bastilla Mitek Backend (Oracle Cloud)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=bastilla-agent
+      Group=bastilla-agent
+      WorkingDirectory=/opt/bastilla/current
+      EnvironmentFile=-/etc/bastilla/env
+      Environment=NODE_ENV=production
+      Environment=PORT=3000
+      Environment=BASTILLA_BIND_HOST=127.0.0.1
+      Environment=BASTILLA_DATA_DIR=/var/lib/bastilla
+      ExecStart=/usr/bin/npx --yes tsx server.ts
+      Restart=always
+      RestartSec=3
+      NoNewPrivileges=true
+      ProtectSystem=full
+      ReadWritePaths=/var/lib/bastilla /opt/bastilla /tmp
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/nginx/sites-available/bastilla-oracle.conf
+    permissions: '0644'
+    content: |
+      server {
+          listen 80 default_server;
+          listen [::]:80 default_server;
+          server_name _;
+
+          client_max_body_size 8m;
+
+          location / {
+              proxy_pass http://127.0.0.1:3000;
+              proxy_http_version 1.1;
+              proxy_set_header Upgrade $http_upgrade;
+              proxy_set_header Connection "upgrade";
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_read_timeout 180s;
+          }
+      }
+
+runcmd:
+  - |
+    set -euo pipefail
+    # 1. Swap 2GB dla małych instancji Always Free (np. VM.Standard.E2.1.Micro 1GB RAM)
+    TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+    if [ "${TOTAL_MEM_MB:-0}" -lt 2048 ] && [ ! -f /swapfile ]; then
+      fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+      chmod 600 /swapfile
+      mkswap /swapfile
+      swapon /swapfile
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+
+    # 2. Instalacja Node.js 22 LTS (wspiera natywny node:sqlite na ARM64 i AMD64)
+    if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed -E 's/^v([0-9]+).*/\1/')" -lt 22 ]; then
+      curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+      apt-get install -y nodejs
+    fi
+
+    # 3. Katalogi trwałe SYSTEM 2810
+    mkdir -p /opt/bastilla/current /var/lib/bastilla /etc/bastilla
+    chown -R bastilla-agent:bastilla-agent /opt/bastilla /var/lib/bastilla
+
+    # 4. Klonowanie repozytorium 2809/main
+    if [ ! -d /opt/bastilla/current/.git ]; then
+      su - bastilla-agent -c "git clone --branch main https://github.com/u6930438163-code/2809.git /opt/bastilla/current" || true
+    fi
+    if [ -f /opt/bastilla/current/package.json ]; then
+      su - bastilla-agent -c "cd /opt/bastilla/current && npm ci --no-audit --no-fund && npm run build" || true
+    fi
+
+    # 5. Odblokowanie portów HTTP/HTTPS w lokalnym iptables OCI (obok VCN Security List)
+    iptables -C INPUT -p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT 2>/dev/null || \
+      iptables -I INPUT 6 -p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT || true
+    iptables -C INPUT -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT 2>/dev/null || \
+      iptables -I INPUT 6 -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT || true
+    netfilter-persistent save 2>/dev/null || true
+
+    # 6. Konfiguracja Nginx i uruchomienie systemd
+    rm -f /etc/nginx/sites-enabled/default
+    ln -sf /etc/nginx/sites-available/bastilla-oracle.conf /etc/nginx/sites-enabled/bastilla-oracle.conf
+    systemctl daemon-reload
+    systemctl enable nginx bastilla-backend
+    systemctl restart nginx || true
+    if [ -f /etc/bastilla/env ]; then
+      systemctl restart bastilla-backend || true
+    fi
