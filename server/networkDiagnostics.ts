@@ -288,7 +288,7 @@ export function extractHtmlSummary(
   const seenHref = new Set<string>();
   const linkRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
-  while ((m = linkRegex.exec(html)) !== null && links.length < 60) {
+  while ((m = linkRegex.exec(html)) !== null && links.length < 200) {
     try {
       const resolved = new URL(decodeHtmlEntities(m[1].trim()), baseUrl);
       const safe = publicWebUrl(resolved.href);
@@ -657,7 +657,7 @@ export async function searchPublicInternet(
         exintro: '1',
         explaintext: '1',
         elprotocol: 'https',
-        ellimit: '12',
+        ellimit: '25',
         format: 'json',
       }).toString()}`;
       const json = await fetchJsonWithSafety(detailUrl, fetchFn, dnsLookup, timeoutMs);
@@ -687,7 +687,7 @@ export async function searchPublicInternet(
             : '';
         if (!href) continue;
         const linkScore = scoreCandidateUrl(href, detail.title, tokens);
-        if (linkScore >= 4) {
+        if (linkScore >= 2) {
           pushHit({
             title: `${String(page.title || detail.title)} — oficjalne źródło zewnętrzne`,
             url: href,
