@@ -185,6 +185,21 @@ export async function handleWorkerFetch(
 
   // 4. Worker Operator Auth (/api/auth/captcha, /api/auth/status, /api/auth/login, /api/auth/logout)
   if (path === '/api/auth/captcha' && request.method === 'GET') {
+    const stub = getCoordinatorStub(env);
+    if (stub) {
+      const ip = request.headers.get('cf-connecting-ip') || 'edge';
+      const rl = (await stub
+        .fetch('https://do.internal/do/rate-limit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: `captcha:${ip}`, windowMs: 60_000, maxRequests: 30 }),
+        })
+        .then((r) => r.json())
+        .catch(() => ({ allowed: true }))) as { allowed?: boolean };
+      if (rl.allowed === false) {
+        return jsonResponse(request, env, 429, { ok: false, error: 'Too many CAPTCHA requests.' });
+      }
+    }
     const ch = generateEdgeCaptchaChallenge();
     const answerHash = await sha256Hex(`${ch.id}:${ch.digits}`);
     const exp = Date.now() + 180_000;
@@ -220,6 +235,24 @@ export async function handleWorkerFetch(
   }
 
   if (path === '/api/auth/login' && request.method === 'POST') {
+    const stub = getCoordinatorStub(env);
+    if (stub) {
+      const ip = request.headers.get('cf-connecting-ip') || 'edge';
+      const rl = (await stub
+        .fetch('https://do.internal/do/rate-limit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: `login:${ip}`, windowMs: 60_000, maxRequests: 15 }),
+        })
+        .then((r) => r.json())
+        .catch(() => ({ allowed: true }))) as { allowed?: boolean };
+      if (rl.allowed === false) {
+        return jsonResponse(request, env, 429, {
+          ok: false,
+          error: 'Zbyt wiele prób logowania. Odczekaj minutę i spróbuj ponownie.',
+        });
+      }
+    }
     if (!isWorkerRequestOriginAllowed(request, env)) {
       return jsonResponse(request, env, 403, { ok: false, error: 'Origin denied' });
     }
