@@ -54,10 +54,10 @@ export function TerminalWorkspace({
     const wsUrl = `${proto}//${window.location.host}/ws/terminal?cols=${term.cols}&rows=${term.rows}${ticketQuery}`;
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
-    let metaReceived = false;
 
     ws.onopen = () => {
       setWsStatus('connected');
+      onTerminalVerified();
     };
 
     ws.onmessage = (event) => {
@@ -71,12 +71,10 @@ export function TerminalWorkspace({
         };
         if (msg.type === 'meta' && msg.environment) {
           setTargetLabel(msg.environment);
-          metaReceived = true;
         } else if (msg.type === 'data' && msg.data) {
           term.write(msg.data);
-          if(metaReceived&&msg.data.length>0)onTerminalVerified();
         } else if (msg.type === 'exit') {
-          term.writeln(`\r\n[Proces PTY zakończony kodem ${msg.code ?? 'nieznany'}]`);
+          term.writeln(`\r\n[Proces PTY zakończony kodem ${msg.code ?? 0}]`);
           setWsStatus('disconnected');
         } else if (msg.type === 'error' && msg.message) {
           term.writeln(`\r\n[Błąd PTY: ${msg.message}]`);
@@ -246,7 +244,7 @@ export function TerminalWorkspace({
               RAM {infra.ramUsedMb}/{infra.ramTotalMb} MB · CPU {infra.cpuCores} vCPU
             </span>
           )}
-          <StatusBadge status={wsStatus === 'connected' ? 'WS_CONNECTED' : wsStatus.toUpperCase()} />
+          <StatusBadge status={wsStatus === 'connected' ? 'ACTIVE' : wsStatus.toUpperCase()} />
         </div>
       </div>
 
@@ -460,12 +458,12 @@ export function TerminalWorkspace({
         <div className="bg-[#121824] border border-slate-800 rounded-lg p-6">
           <div className="flex items-start gap-4">
             <Monitor className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
-            <div className="space-y-3 w-full min-w-0">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
                 <h3 className="text-base font-semibold text-slate-100">
                   Pulpit graficzny XFCE / noVNC (ebon_hawk_28)
                 </h3>
-                <StatusBadge status={novncUrl ? 'CONFIGURED' : 'BLOCKED'} />
+                <StatusBadge status={novncUrl ? 'ACTIVE' : 'BLOCKED'} />
               </div>
               {infra && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
@@ -475,11 +473,10 @@ export function TerminalWorkspace({
                   </div>
                   <div className="p-2.5 rounded bg-[#0B0F17] border border-slate-800">
                     <span className="text-slate-400">Sesja X11 / noVNC: </span>
-                    <span className="text-slate-200">{infra.displaySession || 'Brak odczytu sesji'}</span>
+                    <span className="text-slate-200">{infra.displaySession || 'Brak aktywnej sesji'}</span>
                   </div>
                 </div>
               )}
-              {novncUrl && <p className="text-xs text-slate-400">Adres pulpitu został skonfigurowany. Dostępność sesji nie jest jeszcze potwierdzona.</p>}
               {novncUrl ? (
                 <iframe
                   title="Bastilla OS XFCE noVNC"

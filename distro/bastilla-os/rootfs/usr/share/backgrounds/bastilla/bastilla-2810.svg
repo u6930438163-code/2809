@@ -1,34 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
-  <title>Bastilla OS 2810 · Meridian</title>
   <defs>
-    <linearGradient id="depth" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#07111f"/><stop offset="1" stop-color="#1b3440"/></linearGradient>
-    <radialGradient id="halo"><stop stop-color="#6fc8a8" stop-opacity=".17"/><stop offset="1" stop-color="#6fc8a8" stop-opacity="0"/></radialGradient>
-    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f8dfa1"/><stop offset=".5" stop-color="#b58a46"/><stop offset="1" stop-color="#f4d28a"/></linearGradient>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#081322"/><stop offset="1" stop-color="#143a52"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#49d6e5" stop-opacity=".2"/><stop offset="1" stop-color="#49d6e5" stop-opacity="0"/></radialGradient>
   </defs>
-  <rect width="1920" height="1080" fill="url(#depth)"/>
-  <g stroke="#c09e60" fill="none" opacity=".14">
-    <path d="M56 178H1864M56 902H1864M192 50V1030M1728 50V1030"/>
-    <path d="M258 540H1662M960 122V958" stroke-dasharray="2 12"/>
-    <circle cx="960" cy="470" r="345"/><circle cx="960" cy="470" r="322"/>
-  </g>
-  <ellipse cx="960" cy="470" rx="520" ry="520" fill="url(#halo)"/>
-  <g transform="translate(960 470)" fill="none">
-    <circle r="228" stroke="url(#metal)" stroke-width="2"/>
-    <circle r="185" stroke="#76c5aa" stroke-opacity=".48" stroke-dasharray="2 10" stroke-width="2"/>
-    <ellipse rx="228" ry="82" transform="rotate(-27)" stroke="#d4b370" stroke-width="1.6"/>
-    <ellipse rx="228" ry="82" transform="rotate(27)" stroke="#75c5aa" stroke-width="1.6"/>
-    <path d="M-145 66L0-164L145 66L0 164Z" stroke="url(#metal)" stroke-width="3"/>
-    <path d="M-72 0L0-80L72 0L0 80Z" stroke="#77c8aa" stroke-width="2"/>
-    <path d="M0-145V145M-145 66H145" stroke="#c9a363" stroke-opacity=".55"/>
-    <circle r="10" fill="#f3d48f"/>
-    <g fill="#e1c17d"><circle cx="-228" r="4"/><circle cx="228" r="4"/><circle cy="-228" r="4"/><circle cy="228" r="4"/></g>
-  </g>
-  <g font-family="sans-serif" text-anchor="middle">
-    <text x="960" y="790" font-size="52" letter-spacing="12" fill="#f6e2b2">BASTILLA OS</text>
-    <text x="960" y="844" font-size="20" letter-spacing="6" fill="#a2c9bc">2810 / MERIDIAN / DEBIAN 13</text>
-  </g>
-  <g stroke="#a58b59" stroke-width="2" fill="none" opacity=".75">
-    <path d="M56 100v-44h44M1820 56h44v44M56 980v44h44M1820 1024h44v-44"/>
-    <path d="M745 875H900M1020 875H1175M940 875h40"/>
-  </g>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <circle cx="960" cy="450" r="430" fill="url(#glow)"/>
+  <g fill="none" stroke="#52d4e5"><circle cx="960" cy="450" r="210" stroke-width="2"/><ellipse cx="960" cy="450" rx="210" ry="76" stroke-opacity=".6"/><ellipse cx="960" cy="450" rx="84" ry="210" stroke-opacity=".6"/></g>
+  <circle cx="960" cy="450" r="8" fill="#efc971"/>
+  <text x="960" y="785" text-anchor="middle" fill="#e1f4fa" font-family="sans-serif" font-size="52" letter-spacing="10">BASTILLA OS</text>
+  <text x="960" y="840" text-anchor="middle" fill="#9bc4d1" font-family="monospace" font-size="24">2810 · DEBIAN 13 · EXPERIMENTAL</text>
 </svg>

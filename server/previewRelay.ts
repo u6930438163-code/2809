@@ -1,6 +1,5 @@
 import { sanitizeOutput } from './config';
 import { makeRelayTestImage, RELAY_IMAGE_MODEL, RELAY_IMAGE_PROVIDER } from '../src/lib/relayMedia';
-import { AISTUDIO_HOST, isRelayHost, localRelayIdentity, relayHostConfiguration, type RelayHostId } from '../src/lib/relayHosts';
 
 import { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
 export { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
@@ -27,8 +26,6 @@ export function resolveSystem2810WorkerUrl(env: NodeJS.ProcessEnv = process.env)
 }
 
 export interface PreviewRelayCredentials {
-  hostId: RelayHostId;
-  explicitHost: boolean;
   agent: string;
   client: string;
   backend: string;
@@ -46,9 +43,7 @@ export function previewRelayCredentials(
   const host = (env.MCP_AUTH_TOKEN || env.EBON_HAWK_28_MCP_TOKEN || env.ALEX_1_MCP_TOKEN || '').trim();
   const client = (env.CF_EDGE_MCP_TOKEN || host).trim();
   const backend = (env.CF_EDGE_BACKEND_TOKEN || env.BACKEND_AUTH_TOKEN || '').trim();
-  const identity = localRelayIdentity(env);
-  const agent = identity.agentToken;
-  if (!identity.hostId || relayHostConfiguration(env).error || (identity.explicit && resolvePreviewEdgeUrl(env) !== SYSTEM_2810_EDGE)) return null;
+  const agent = (env.RELAY_AGENT_TOKEN || '').trim();
   const mcpWrite = (env.MCP_WRITE_TOKEN || '').trim();
   const chatgptSite = (env.RELAY_CHATGPT_TOKEN || '').trim();
   const gemini = (env.GEMINI_API_KEY || '').trim();
@@ -63,7 +58,7 @@ export function previewRelayCredentials(
     return null;
   }
 
-  return { hostId: identity.hostId, explicitHost: identity.explicit, agent, client, backend, chatgptSite };
+  return { agent, client, backend, chatgptSite };
 }
 
 const rec = (v: unknown): v is Record<string, unknown> =>
@@ -88,8 +83,6 @@ function scrubEnvSecrets(value: string, env: NodeJS.ProcessEnv = process.env): s
 export interface PreviewRelayStatus {
   mode: 'outbound-preview';
   edgeUrl: string;
-  hostId: RelayHostId | null;
-  selectedHost: RelayHostId | null;
   enabled: boolean;
   configured: boolean;
   running: boolean;
@@ -163,15 +156,11 @@ export function createPreviewRelayAgent(
   let lastRequestId: string | null = null;
   let lastModel: string | null = null;
   let lastProvider: string | null = null;
-  let selectedHost: RelayHostId | null = null;
 
   function configurationError() {
     if (!enabled) return 'RELAY_DISABLED';
     if (!edgeUrl) return 'RELAY_EDGE_URL_INVALID';
-    const identity = localRelayIdentity(env);
-    if (!identity.hostId) return 'RELAY_HOST_ID_INVALID';
-    if (identity.explicit && edgeUrl !== SYSTEM_2810_EDGE) return 'RELAY_HOST_REQUIRES_SYSTEM_2810';
-    const token = identity.agentToken;
+    const token = env.RELAY_AGENT_TOKEN?.trim();
     if (!token) return 'RELAY_AGENT_TOKEN_MISSING';
     if (token.length < 32) return 'RELAY_AGENT_TOKEN_TOO_SHORT';
     if (!creds) {
@@ -184,32 +173,30 @@ export function createPreviewRelayAgent(
   function reloadCredentials() {
     const next = previewRelayCredentials(env);
     enabled = env.RELAY_ENABLED?.trim() !== 'false';
-    if (!enabled || next?.agent !== creds?.agent || next?.hostId !== creds?.hostId || next?.explicitHost !== creds?.explicitHost) {
-      lastSuccessAt = null; lastHeartbeatAt = null; selectedHost = null;
-    }
+    if (!enabled || next?.agent !== creds?.agent) lastSuccessAt = null;
     creds = edgeUrl ? next : null;
   }
 
-  function recordSuccess(heartbeat = true) {
+  function recordSuccess() {
     const nowIso = new Date().toISOString();
     lastSuccessAt = nowIso;
-    if (heartbeat) lastHeartbeatAt = nowIso;
+    lastHeartbeatAt = nowIso;
     consecutiveFailures = 0;
     lastErrorCode = null;
   }
 
   function recordError(code: string) {
     lastErrorAt = new Date().toISOString();
-    selectedHost = null;
     lastErrorCode = scrubEnvSecrets(code, env).slice(0, 64);
     consecutiveFailures++;
   }
 
-  async function post(endpoint: 'poll' | 'complete', body: unknown, credential: PreviewRelayCredentials) {
+  async function post(endpoint: 'poll' | 'complete', body: unknown) {
+    if (!creds) throw new Error('RELAY_UNCONFIGURED');
     const res = await transport(`${edgeUrl}/api/relay/agent/${endpoint}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${credential.agent}`,
+        Authorization: `Bearer ${creds.agent}`,
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
@@ -246,15 +233,10 @@ export function createPreviewRelayAgent(
     if (stopped || busy || !creds || !enabled) {
       return { ok: false, hadJob: false };
     }
-    const credential = creds; // pin credential/identity until completion; do not switch mid-request
     busy = true;
     lastPollAttemptAt = Date.now();
     try {
-      const response = await post('poll', credential.explicitHost ? { hostId: credential.hostId } : {}, credential);
-      if (credential.explicitHost && (response.hostId !== credential.hostId || !(response.selectedHost === null || isRelayHost(response.selectedHost)))) {
-        throw new Error('RELAY_HOST_PROTOCOL_MISMATCH');
-      }
-      selectedHost = isRelayHost(response.selectedHost) ? response.selectedHost : null;
+      const response = await post('poll', {});
       if (!Object.hasOwn(response, 'job')) throw new Error('RELAY_INVALID_RESPONSE');
       const job = response.job;
       if (job === null) {
@@ -265,9 +247,7 @@ export function createPreviewRelayAgent(
       if (
         !rec(job) ||
         !validJobId(job.requestId) ||
-        !boundedStr(job.claim, 100) || !job.claim ||
-        (credential.explicitHost && (job.hostId !== credential.hostId || selectedHost !== credential.hostId || !boundedStr(job.fence, 100) || !job.fence)) ||
-        (!credential.explicitHost && job.hostId !== undefined && job.hostId !== AISTUDIO_HOST) ||
+        !boundedStr(job.claim, 100) ||
         !boundedStr(job.question, 2000) ||
         !job.question.trim() ||
         !(job.context === undefined || boundedStr(job.context, 8000))
@@ -284,7 +264,6 @@ export function createPreviewRelayAgent(
       let completion: Record<string, unknown> = {
         requestId: job.requestId,
         claim: job.claim,
-        ...(credential.explicitHost ? { hostId: credential.hostId, fence: job.fence } : {}),
         success: false,
       };
       let succeeded = false;
@@ -367,9 +346,8 @@ export function createPreviewRelayAgent(
       // Retry only completion receipt; never re-run model inference for a claimed job.
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const receipt = await post('complete', completion, credential);
-          if (receipt.state !== (succeeded ? 'done' : 'failed')) throw new Error('RELAY_COMPLETION_STATE_MISMATCH');
-          recordSuccess(false);
+          await post('complete', completion);
+          recordSuccess();
           if (succeeded) jobsCompleted++;
           else jobsFailed++;
           return { ok: true, hadJob: true };
@@ -420,13 +398,11 @@ export function createPreviewRelayAgent(
     tick,
     tickWithOutcome,
     getStatus(): PreviewRelayStatus {
-      const lastOkMs = lastHeartbeatAt ? Date.parse(lastHeartbeatAt) : 0;
-      const online = Boolean(creds && enabled && running && consecutiveFailures === 0 && lastOkMs > 0 && Date.now() - lastOkMs >= 0 && Date.now() - lastOkMs < ONLINE_TTL_MS);
+      const lastOkMs = lastSuccessAt ? Date.parse(lastSuccessAt) : 0;
+      const online = Boolean(creds && enabled && running && consecutiveFailures === 0 && lastOkMs > 0 && Date.now() - lastOkMs < ONLINE_TTL_MS);
       return {
         mode: 'outbound-preview',
         edgeUrl,
-        hostId: creds?.hostId ?? localRelayIdentity(env).hostId,
-        selectedHost: online ? selectedHost : null,
         enabled,
         configured: Boolean(creds),
         running,
@@ -522,8 +498,6 @@ export function getActivePreviewRelayStatus(env: NodeJS.ProcessEnv = process.env
   return {
     mode: 'outbound-preview',
     edgeUrl,
-    hostId: localRelayIdentity(env).hostId,
-    selectedHost: null,
     enabled,
     configured,
     running: false,
@@ -556,9 +530,6 @@ export async function probePreviewRelayEdgeStatus(
   agentOnline: boolean | null;
   lastContactAt: string | null;
   errorCode: string | null;
-  selectedHost?: RelayHostId | null;
-  primaryHost?: RelayHostId | null;
-  relayHosts?: Array<{hostId: RelayHostId; online: boolean; configured: boolean; eligible: boolean; lastContactAt: string | null}>;
 }> {
   const edgeUrl = resolvePreviewEdgeUrl(env);
   if (!edgeUrl) return { checked: false, reachable: false, httpStatus: null, agentOnline: null, lastContactAt: null, errorCode: 'RELAY_EDGE_URL_INVALID' };
@@ -618,16 +589,6 @@ export async function probePreviewRelayEdgeStatus(
       httpStatus: resp.status,
       agentOnline: valid ? body.agentOnline === true && age >= 0 && age < ONLINE_TTL_MS : null,
       lastContactAt,
-      ...(valid ? {
-        selectedHost: body.agentOnline === true && age >= 0 && age < ONLINE_TTL_MS && isRelayHost(body.selectedHost) ? body.selectedHost : null,
-        primaryHost: isRelayHost(body.primaryHost) ? body.primaryHost : null,
-        relayHosts: Array.isArray(body.hosts) ? body.hosts.flatMap((host) => rec(host) && isRelayHost(host.hostId) &&
-          typeof host.online === 'boolean' && typeof host.configured === 'boolean' && typeof host.eligible === 'boolean' ? [{
-          hostId: host.hostId, online: host.online && host.configured && typeof host.lastContactAt === 'string' &&
-            Date.now() - Date.parse(host.lastContactAt) >= 0 && Date.now() - Date.parse(host.lastContactAt) < ONLINE_TTL_MS, configured: host.configured, eligible: host.eligible,
-          lastContactAt: typeof host.lastContactAt === 'string' && Number.isFinite(Date.parse(host.lastContactAt)) ? host.lastContactAt : null,
-        }] : []).slice(0, 2) : [],
-      } : {}),
       errorCode: valid ? null : resp.ok ? 'RELAY_INVALID_RESPONSE' : rec(body) && typeof body.code === 'string' ? scrubEnvSecrets(body.code, env).slice(0, 64) : `HTTP_${resp.status}`,
     };
   } catch (err: unknown) {

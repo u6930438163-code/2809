@@ -3,7 +3,7 @@
 This directory builds actual Debian 13 (trixie) **amd64** operating-system artifacts.
 It is not a browser-based imitation of Linux. It uses Debian's signed package archives,
 native Linux/systemd/apt, Debian live-build, and a real bastilla-os-core DEB containing
-the repository's local autonomous daemon. The default desktop is KDE Plasma 6 with original Meridian artwork. No paid API,
+the repository's local autonomous daemon. The desktop is Xfce. No paid API,
 Cloudflare inference, credentials, or model weights are embedded.
 
 **Qualification:** source/build pipeline, not a released image. A successful build
@@ -16,10 +16,10 @@ the interactive installer succeeds in a disposable VM, and security checks pass.
 | Profile | System |
 |---|---|
 | core | Debian console, native development tools, Bash, apt, systemd |
-| desktop (default) | KDE Plasma 6, SDDM, Dolphin, Konsole, Kate, Firefox ESR, audio, NetworkManager, local Cockpit |
+| desktop (default) | Xorg, Xfce, LightDM, Firefox ESR, audio, NetworkManager, development tools |
 | server | Headless server tools, SSH installed but disabled in ISO until explicitly configured |
 
-Additional opt-in profiles are `kde`, `xfce`, `gnome`, `ai-workstation`, `scientific`, `software-development`, `cloud-infrastructure`, `virtualization`, `cybersecurity`, `multimedia`, `network-administration`, and `full-infrastructure`. These are package manifests, not already-built images. `full-infrastructure` aggregates selected profiles with KDE Plasma only; XFCE/GNOME remain separate choices to avoid conflicting display managers. Network-facing infrastructure services are disabled in the built images until an owner explicitly configures them. Every chosen package must actually resolve from the signed Debian archive during build.
+Additional opt-in profiles are `kde`, `gnome`, `ai-workstation`, `scientific`, `software-development`, `cloud-infrastructure`, `virtualization`, `cybersecurity`, `multimedia`, `network-administration`, and `full-infrastructure`. These are package manifests, not already-built images. `full-infrastructure` aggregates selected profiles with XFCE only; KDE/GNOME remain separate choices to avoid conflicting display managers. Network-facing infrastructure services are disabled in the built images until an owner explicitly configures them. Every chosen package must actually resolve from the signed Debian archive during build.
 
 The cloud variants additionally contain cloud-init, QEMU guest tools and SSH.
 The rootfs includes local derivative identity, key-only SSH policy, APT signature checks,
@@ -159,69 +159,3 @@ References: [Debian trixie live-build config](https://manpages.debian.org/trixie
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual.en.html),
 [virt-resize](https://manpages.debian.org/trixie/guestfs-tools/virt-resize.1.en.html),
 [virt-customize](https://manpages.debian.org/trixie/guestfs-tools/virt-customize.1.en.html).
-
-## Meridian desktop and local administration
-
-Debian 13's official package archive supplies KDE Plasma 6 (including the
-actual `plasma-apply-colorscheme` and `plasma-apply-wallpaperimage` programs).
-The original navy/gold/emerald Meridian color scheme, wallpaper and application
-launcher are installed by Bastilla's core DEB. New desktop accounts created
-from the system skeleton get one first-login attempt to apply the theme;
-existing accounts are not automatically changed. Apply it manually from
-"Bastilla Meridian appearance" or run the following in a KDE user session:
-
-```bash
-/usr/libexec/bastilla-desktop-theme apply
-```
-
-For a privately supplied wallpaper, save the authorized image in your own
-Pictures folder, then run as the signed-in desktop user (not as root):
-
-```bash
-plasma-apply-wallpaperimage "$HOME/Pictures/my-wallpaper.png"
-```
-
-The supplied image stays on the user's machine and is not included in the
-public repository, build, release, or GitHub Actions. You can also choose it
-through Plasma's Desktop and Wallpaper settings.
-
-The default desktop/KDE and server images install the signed Debian Cockpit
-web console components, but both socket and service are disabled by image
-hardening. The package's socket drop-in blocks activation in the live session
-and resets wildcard listeners to IPv4 loopback `127.0.0.1:9090`. Remote-host
-login/switching is disabled and the interactive password session idle timeout
-is 15 minutes. Real authentication is via Linux accounts/PAM with existing
-administrator policy; the image gate ensures Cockpit's documented root-login denylist contains root.
-No credentials, browser token, passwordless sudo or public admin route is
-created by these defaults.
-
-Only after installing to an owned Debian machine, setting a strong password
-for a normal authorized Linux account and reviewing the existing admin
-policy/certificates, an administrator can opt in:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now cockpit.socket
-sudo systemctl show cockpit.socket -p Listen -p ActiveState -p UnitFileState
-sudo ss -ltnp 'sport = :9090'
-```
-
-Verify the sole listener is 127.0.0.1:9090; otherwise immediately stop the
-socket. Open https://127.0.0.1:9090/ locally, verify the host's TLS certificate
-and sign in using the normal account. For remote access use an already
-authorized SSH connection with an explicit local port forward, not a public
-port or Cloudflare route. Do not ignore a certificate error. Stop using
-`sudo systemctl disable --now cockpit.socket` and
-`sudo systemctl stop cockpit.service`. Existing operator configurations can
-override packaged defaults; inspect the actual effective state first.
-
-References: [Debian Plasma package](https://packages.debian.org/trixie/plasma-desktop),
-[Plasma utilities](https://packages.debian.org/trixie/amd64/plasma-workspace/filelist),
-[Debian Cockpit packages](https://packages.debian.org/trixie/cockpit-ws),
-[Cockpit socket binding](https://docs.cockpit-project.org/cockpit-guide/main/guide/listen.html)
-and [Cockpit configuration](https://docs.cockpit-project.org/cockpit-guide/main/man/cockpit.conf.5.html).
-
-These are actual package/profile/branding inputs, not evidence that a running
-KDE session or Cockpit login has been deployed. The standard ISO CI baseline
-remains core; manually select desktop for a larger build, then verify the GUI
-and a real local authenticated Cockpit session on an installed disposable VM.

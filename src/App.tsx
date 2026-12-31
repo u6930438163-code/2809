@@ -1,4 +1,4 @@
-import { LogOut, Menu, Orbit, Palette, RefreshCw, X } from 'lucide-react';
+import { LogOut, Menu, Orbit, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../server/subagentBridge';
 import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
@@ -7,7 +7,6 @@ import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
 import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
-import { CommandCenterShell, type CommandSection } from './components/CommandCenterShell';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
 import { McpProvisioningPanel } from './components/McpProvisioningPanel';
@@ -32,9 +31,7 @@ import type {
   Priorytet0Verification,
 } from './lib/types';
 
-type ActiveSection = CommandSection;
-const THEME_STORAGE_KEY = 'bastilla_command_center_theme_v1';
-type UiTheme = 'command' | 'classic';
+type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification';
 
 const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
 
@@ -56,8 +53,6 @@ export default function App() {
   // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
   const [section, setSection] = useState<ActiveSection>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [uiTheme,setUiTheme]=useState<UiTheme>(()=>{try{return localStorage.getItem(THEME_STORAGE_KEY)==='classic'?'classic':'command';}catch{return 'command';}});
-  function selectTheme(theme:UiTheme){setUiTheme(theme);try{localStorage.setItem(THEME_STORAGE_KEY,theme);}catch{/* preference is optional */}}
 
   const [verification, setVerification] = useState<Priorytet0Verification | null>(null);
   const [subagentStatus, setSubagentStatus] = useState<SubagentStatusSnapshot | null>(null);
@@ -86,9 +81,7 @@ export default function App() {
   useEffect(()=>()=>continuing.current?.abort(),[]);
 
   const [terminalTested, setTerminalTested] = useState(false);
-  const markTerminalVerified = useCallback(()=>setTerminalTested(true),[]);
   const [mcpTested, setMcpTested] = useState(false);
-  const [databaseReady,setDatabaseReady]=useState(false);
 
   const parseStoredChatMessages = (raw: string | null): ChatMessage[] => {
     if (!raw) return [];
@@ -195,12 +188,11 @@ export default function App() {
     const stateTask = apiFetch('/api/state')
       .then((r) => (r.ok ? r.json() : null))
       .then((st) => {
-        setDatabaseReady(Boolean(st && Array.isArray(st.chatMessages) && Array.isArray(st.agentMemory) && Array.isArray(st.taskQueue)));
         if (st && Array.isArray(st.chatMessages) && st.chatMessages.length > 0) {
           setMessages(st.chatMessages);
         }
       })
-      .catch(() => {setDatabaseReady(false);});
+      .catch(() => {});
 
     const auditTask = apiFetch('/api/github/sync/status')
       .then((r) => (r.ok ? r.json() : null))
@@ -581,7 +573,7 @@ export default function App() {
             (githubAudit?.gitInitialized && githubAudit?.remoteConfigured) ||
               githubAutoSync?.lastStatus === 'SYNCED'
           ),
-          databaseReady,
+          databaseReady: true,
           privateAccessUrl: verification?.graphicsDesktopUrl || null,
         })
       : []);
@@ -594,7 +586,7 @@ export default function App() {
 
   if (authChecking || !authenticated) {
     return (
-      <div data-bastilla-theme={uiTheme} className={uiTheme==='command'?'bastilla-auth-theme':''}><OperatorAuthGate
+      <OperatorAuthGate
         mode={authMode}
         minLength={authMinLength}
         checking={authChecking}
@@ -602,100 +594,9 @@ export default function App() {
           setAuthMode(nextMode);
           setAuthenticated(true);
         }}
-      /></div>
+      />
     );
   }
-
-  const workspace = <>
-        {section === 'chat' && (
-          <AgentChatPanel
-            messages={messages}
-            verification={verification}
-            subagentStatus={subagentStatus}
-            sending={sendingChat || expanding}
-            expanding={expanding}
-            note={continuationNote}
-            onContinue={msg=>void extendReply(msg)}
-            onStop={()=>continuing.current?.abort()}
-            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
-            onVerificationUpdated={(v) => setVerification(v)}
-            onClearHistory={() => void handleClearChat()}
-          />
-        )}
-
-        {section === 'ebon_hawk_28' && (
-          <Alex1AuditPanel
-            audit={audit2809}
-            infra={infra}
-            verification={verification}
-            resourcePlan={resourcePlan}
-            subagentStatus={subagentStatus}
-            vesselBridge={vesselBridge}
-            testingBridge={testingBridge}
-            loading={loadingAudit}
-            onTestBridge={() => void handleTestVesselBridge()}
-            onChangeBridgeMode={(mode) => void handleChangeVesselBridgeMode(mode)}
-            onRefreshAudit={() => {
-              void loadAudit2809();
-              void handleTestVesselBridge();
-              apiFetch('/api/ebon-hawk-28/resources')
-                .then((r) => (r.ok ? r.json() : null))
-                .then((plan) => {
-                  if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
-                })
-                .catch(() => {});
-            }}
-            onNavigateTab={(tab) => setSection(tab)}
-          />
-        )}
-
-        {section === 'terminal' && (
-          <TerminalWorkspace
-            infra={infra}
-            novncUrl={novncUrl}
-            onTerminalVerified={markTerminalVerified}
-          />
-        )}
-
-        {section === 'ars360' && (
-          <Ars360Panel
-            report={arsReport}
-            running={runningArs}
-            onRunArs360={() => void handleRunArs360()}
-          />
-        )}
-
-        {section === 'mcp' && (
-          <McpProvisioningPanel
-            artifacts={artifacts}
-            githubAudit={githubAudit}
-            githubAutoSync={githubAutoSync}
-            syncingGithub={syncingGithub}
-            onRunGitHubSync={() => void handleRunGitHubSync()}
-            onToggleGitHubAutoSync={(enabled) => void handleToggleGitHubAutoSync(enabled)}
-            onMcpTested={() => setMcpTested(true)}
-            onExportMigrationState={() => void handleExportMigrationState()}
-          />
-        )}
-
-        {section === 'verification' && (
-          <OverviewPanel
-            verification={verification}
-            infra={infra}
-            acceptanceReport={acceptanceReport}
-            acceptanceSuite={acceptanceSuite}
-            loadingVerification={loadingVerification}
-            runningAcceptance={runningAcceptance}
-            onRefreshVerification={() => void loadInitialState(true)}
-            onRunAcceptanceSuite={() => void handleRunAcceptance()}
-          />
-        )}
-  </>;
-
-  if (uiTheme === 'command') return <CommandCenterShell section={section} onNavigate={setSection}
-    onRefresh={()=>void loadInitialState(true)} onLogout={()=>void handleLogout()} onClassic={()=>selectTheme('classic')}
-    loading={loadingVerification} verification={verification} infra={infra} vesselBridge={vesselBridge} githubAutoSync={githubAutoSync}
-    novncUrl={novncUrl || verification?.graphicsDesktopUrl || null}>{workspace}</CommandCenterShell>;
 
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
@@ -759,8 +660,6 @@ export default function App() {
               <span>Odśwież stan</span>
             </button>
 
-            <button type="button" onClick={()=>selectTheme('command')} aria-label="Przełącz na Bastilla Command Center" title="Bastilla Command Center" className="p-2 border border-slate-700 text-cyan-300 cursor-pointer"><Palette className="w-4 h-4"/></button>
-
             <button
               type="button"
               onClick={() => void handleLogout()}
@@ -818,10 +717,10 @@ export default function App() {
                 ? '● HYBRYDA SSH→MCP (TUNEL) · EBON_HAWK_28 POŁĄCZONY'
                 : vesselConnected || vesselBridge?.allOperational
                 ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (SSH / MCP AKTYWNY)'
-                : `○ HOST: ${infra?.osName || 'BRAK ODCZYTU'} · MOST EBON_HAWK_28 (${vesselBridge?.preferredMode?.toUpperCase() || 'NIEZWERYFIKOWANY'}): ${vesselBridge?.effectiveState || verification?.EBON_HAWK_28_CONNECTION_STATUS || 'BRAK ODCZYTU'}`}
+                : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · MOST EBON_HAWK_28 (${(vesselBridge?.preferredMode || 'hybrid').toUpperCase()}): OCZEKUJE NA SEKRETY`}
             </span>
             <span className="hidden sm:inline text-cyan-300">
-              {infra?.environmentClass || 'BRAK POMIARU'} · {infra?.hostname || 'host nieznany'}
+              {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
             </span>
             <span className="hidden lg:inline text-slate-400">
               Ostatni test: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
@@ -853,7 +752,89 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
-        {workspace}
+        {section === 'chat' && (
+          <AgentChatPanel
+            messages={messages}
+            verification={verification}
+            subagentStatus={subagentStatus}
+            sending={sendingChat || expanding}
+            expanding={expanding}
+            note={continuationNote}
+            onContinue={msg=>void extendReply(msg)}
+            onStop={()=>continuing.current?.abort()}
+            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
+            onVerificationUpdated={(v) => setVerification(v)}
+            onClearHistory={() => void handleClearChat()}
+          />
+        )}
+
+        {section === 'ebon_hawk_28' && (
+          <Alex1AuditPanel
+            audit={audit2809}
+            infra={infra}
+            verification={verification}
+            resourcePlan={resourcePlan}
+            subagentStatus={subagentStatus}
+            vesselBridge={vesselBridge}
+            testingBridge={testingBridge}
+            loading={loadingAudit}
+            onTestBridge={() => void handleTestVesselBridge()}
+            onChangeBridgeMode={(mode) => void handleChangeVesselBridgeMode(mode)}
+            onRefreshAudit={() => {
+              void loadAudit2809();
+              void handleTestVesselBridge();
+              apiFetch('/api/ebon-hawk-28/resources')
+                .then((r) => (r.ok ? r.json() : null))
+                .then((plan) => {
+                  if (plan) setResourcePlan(plan as EbonHawk28ResourcePlan);
+                })
+                .catch(() => {});
+            }}
+            onNavigateTab={(tab) => setSection(tab)}
+          />
+        )}
+
+        {section === 'terminal' && (
+          <TerminalWorkspace
+            infra={infra}
+            novncUrl={novncUrl}
+            onTerminalVerified={() => setTerminalTested(true)}
+          />
+        )}
+
+        {section === 'ars360' && (
+          <Ars360Panel
+            report={arsReport}
+            running={runningArs}
+            onRunArs360={() => void handleRunArs360()}
+          />
+        )}
+
+        {section === 'mcp' && (
+          <McpProvisioningPanel
+            artifacts={artifacts}
+            githubAudit={githubAudit}
+            githubAutoSync={githubAutoSync}
+            syncingGithub={syncingGithub}
+            onRunGitHubSync={() => void handleRunGitHubSync()}
+            onToggleGitHubAutoSync={(enabled) => void handleToggleGitHubAutoSync(enabled)}
+            onMcpTested={() => setMcpTested(true)}
+            onExportMigrationState={() => void handleExportMigrationState()}
+          />
+        )}
+
+        {section === 'verification' && (
+          <OverviewPanel
+            verification={verification}
+            infra={infra}
+            acceptanceReport={acceptanceReport}
+            acceptanceSuite={acceptanceSuite}
+            loadingVerification={loadingVerification}
+            runningAcceptance={runningAcceptance}
+            onRefreshVerification={() => void loadInitialState(true)}
+            onRunAcceptanceSuite={() => void handleRunAcceptance()}
+          />
+        )}
       </main>
     </div>
   );

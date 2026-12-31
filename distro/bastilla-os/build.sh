@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     *) die "Unrecognized option: $1" ;;
   esac
 done
-profiles=(core desktop server kde xfce gnome ai-workstation scientific software-development cloud-infrastructure virtualization cybersecurity multimedia network-administration full-infrastructure)
+profiles=(core desktop server kde gnome ai-workstation scientific software-development cloud-infrastructure virtualization cybersecurity multimedia network-administration full-infrastructure)
 [[ " ${profiles[*]} " == *" $profile "* ]] || die 'Unknown profile'
 [[ $base_sha =~ ^[0-9a-f]{128}$ ]] || die 'Base SHA-512 must be exactly 128 hexadecimal digits'
 need bash awk sort grep
@@ -166,7 +166,7 @@ build_iso() {
       --mirror-binary-security https://security.debian.org/debian-security --mirror-debian-installer https://deb.debian.org/debian \
       --firmware-chroot true --firmware-binary true --uefi-secure-boot auto \
       --checksums sha256 --build-with-chroot true --initsystem systemd \
-      --bootappend-live 'boot=live components username=bastilla hostname=bastilla-2810 console=tty0 console=ttyS0,115200n8' \
+      --bootappend-live 'boot=live components username=bastilla hostname=bastilla-2810' \
       --iso-application 'Bastilla OS 2810 (Debian 13)' --iso-publisher 'Bastilla OS' --iso-volume 'BASTILLA2810_AMD64'
     mkdir -p config/package-lists config/packages.chroot config/hooks/live config/includes.chroot/var/lib
     package_list > config/package-lists/bastilla.list.chroot
@@ -175,10 +175,6 @@ build_iso() {
     # SSH on live/installed ISO is disabled by default; operator enables after provisioning.
     cp -- "$here/live-hardening.hook.chroot" config/hooks/live/0999-bastilla.hook.chroot
     chmod 0755 config/hooks/live/0999-bastilla.hook.chroot
-    install -D -m 0755 "$here/ci/live-boot-proof.sh" config/includes.chroot/usr/libexec/bastilla-live-boot-proof
-    install -D -m 0644 "$here/ci/live-boot-proof.service" config/includes.chroot/etc/systemd/system/bastilla-live-boot-proof.service
-    mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
-    ln -s ../bastilla-live-boot-proof.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/bastilla-live-boot-proof.service
     lb build
   )
   mapfile -d '' -t isos < <(find "$build" -maxdepth 1 -type f -name '*.iso' -print0)
@@ -207,7 +203,7 @@ build_cloud() {
   qemu-img check -f qcow2 "$base" >/dev/null
   root=$(guestfish --ro --format=qcow2 -a "$base" -i inspect-get-roots)
   [[ $root =~ ^/dev/sd[a-z][0-9]+$ ]] || die 'Unsupported cloud root layout; no disk modified'
-  size=12G; case $profile in desktop|kde|xfce|gnome) size=24G ;; full-infrastructure) size=48G ;; esac
+  size=12G; [[ $profile != desktop ]] || size=24G
   qemu-img create -f qcow2 "$disk" "$size" >/dev/null
   # Both operands are regular files in our private staging directory.
   virt-resize --format qcow2 --output-format qcow2 --unknown-filesystems error --expand "$root" "$base" "$disk"

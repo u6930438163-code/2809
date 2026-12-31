@@ -1,4 +1,3 @@
-import { dispatchBastillaChat } from './server/bastillaChatDispatch';
 import { inspectEvolution, startEvolution, stopEvolution } from './server/evolutionTools';
 import { inspectDistribution } from './server/distributionStatus';
 import { relayBootEnv } from './server/relayBootEnv';
@@ -7,7 +6,7 @@ import { analyzePlusVision } from './server/plusVision';
 import { createRelayAutoProvisioner } from './server/relayProvision2810';
 import { installPlusRoutes } from './server/plusRoutes';
 import { continueText } from './server/ai';
-import { appendReply, linkChatTurn, readChatTurn, reserveOperatorChat, settleOperatorChat } from './server/store';
+import { appendReply, linkChatTurn, readChatTurn } from './server/store';
 import { statfsSync } from 'node:fs';
 import { freemem } from 'node:os';
 import { recentModelObservation } from './server/ai';
@@ -16,7 +15,7 @@ import { bindSphereSummary } from './server/subagentBridge';
 import { probeLocalEbonHawk28ResourcePlan } from './server/resourcePlanner';
 import { createBastillaBackground } from './server/bastillaBackground';
 import { secureOperator } from './server/access';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -125,8 +124,11 @@ async function bootstrap() {
     const recentHistory = listChatMessages()
       .slice(-8, -1)
       .map((m) => ({ role: m.role, content: m.content }));
-    // Only the explicit current question may activate fixed read-only reports; context never authorizes tools.
-    const reply = await dispatchBastillaChat({origin:'private-relay',question,message:prompt,history:recentHistory});
+    const reply = await runAgentChatTurn({
+      message: prompt,
+      history: recentHistory,
+      allowTools: false,
+    });
     saveChatMessage({
       id: `relay-a-${Date.now()}`,
       role: 'assistant',
@@ -140,7 +142,7 @@ async function bootstrap() {
       executionDetails: reply.executionDetails,
       timestamp: new Date().toISOString(),
     });
-    if(reply.modelId!=='none') upsertAgentMemory('preview_relay_last_reply', `${reply.provider} / ${reply.modelId} (${reply.latencyMs}ms)`);
+    upsertAgentMemory('preview_relay_last_reply', `${reply.provider} / ${reply.modelId} (${reply.latencyMs}ms)`);
     return {
       reply: reply.content,
       model: reply.modelId,
@@ -315,7 +317,6 @@ async function bootstrap() {
 
   // ETAP 4 — AI Chat (GPT-OSS 20B primary + Gemini fallback + Execution Details + SQLite persistence)
   app.post('/api/chat', async (req, res) => {
-    let receiptId:string|undefined;
     try {
       const { message, history, preferPrimary, clientMessageId, vision } = (req.body || {}) as {
         message?: string;
@@ -335,11 +336,6 @@ async function bootstrap() {
           ? clientMessageId
           : null;
       const userId = safeClientId || `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const digest=createHash('sha256').update(JSON.stringify([trimmed,history??null,preferPrimary??null,vision??null])).digest('hex');
-      const reserved=reserveOperatorChat(userId,digest);
-      if(reserved.state==='done'){res.json(reserved.receipt);return;}
-      if(reserved.state!=='new'){res.status(409).json({error:reserved.state==='conflict'?'ID wiadomości jest przypisane do innego żądania.':'To żądanie już przyjęto. Sprawdź historię, nie ponawiaj operacji automatycznie.',code:'CHAT_REQUEST_'+reserved.state.toUpperCase()});return;}
-      receiptId=userId;
       const userMsg = {
         id: userId,
         role: 'user' as const,
@@ -369,7 +365,13 @@ async function bootstrap() {
               fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:true,latencyMs:result.latencyMs,
               executionDetails:[{tool:'plus_vision_analyze',command:'gemini-vision',hostId:'google-gemini',exitCode:0,durationMs:result.latencyMs,output:JSON.stringify({verifiedLive:result.verifiedLive,width:result.width,height:result.height,bytes:result.bytes})}]};
           })()
-        : await dispatchBastillaChat({origin:'operator',question:trimmed,message:trimmed,history:safeHistory,preferPrimary,operatorRequestId:userId});
+        : await runAgentChatTurn({
+            message: trimmed,
+            history: safeHistory,
+            preferPrimary,
+            operatorChat:true,
+            operatorRequestId:userId,
+          });
 
       const aiMsg = {
         id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -389,11 +391,12 @@ async function bootstrap() {
       upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
       bastillaGitHubAutoSync.notifyWorkspaceChange('ai-chat');
 
-      const receipt={...reply,userMessage:userMsg,assistantMessage:aiMsg};
-      settleOperatorChat(userId,receipt);receiptId=undefined;
-      res.json(receipt);
+      res.json({
+        ...reply,
+        userMessage: userMsg,
+        assistantMessage: aiMsg,
+      });
     } catch (err: unknown) {
-      if(receiptId)settleOperatorChat(receiptId,null);
       res.status(500).json({ error: err instanceof Error ? err.message : 'AI request failed' });
     }
   });

@@ -1,5 +1,3 @@
-import { collectNamedReports } from './namedHostReports';
-import { execSshCommand as reportSshRead } from './infra';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
 import { generatePlusDocument } from './plusDocuments';
@@ -64,7 +62,6 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
-  {name:'named_host_report',description:'Read an actual scoped report for fixed named project Mitek_1 or ebon_hawk_28, with observed errors and no simulated host telemetry. No writes or arbitrary endpoints.',inputSchema:{type:'object',properties:{target:{type:'string',enum:['Mitek_1','ebon_hawk_28']}},required:['target'],additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'evolution_status',description:'Read the bounded Bastilla evolution supervisor and actual existing local benchmark evidence. No changes applied.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'evolution_run',description:'Perform one reviewed local ARS-360 or ASDNS synthetic benchmark; no deployment, network, external model, arbitrary code or source changes. Requires explicit owner request and enabled host.',inputSchema:{type:'object',properties:{experiment:{type:'string',enum:['ars360-step-zero','asdns-step-zero']},samples:{type:'integer',minimum:5,maximum:9},size:{type:'integer',minimum:64,maximum:4096},iterations:{type:'integer',minimum:1,maximum:5}},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'distribution_status',description:'Read-only observation of the current application host, Debian version, installed Bastilla package and actual systemd daemon state. Does not verify external hosting or image boot.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
@@ -400,11 +397,6 @@ export async function callMcpTool(
 }> {
   const started = Date.now();
   const cfg = loadServerConfig();
-  if(name==='named_host_report'){
-    if(Object.keys(args).length!==1||(args.target!=='Mitek_1'&&args.target!=='ebon_hawk_28'))return {ok:false,output:{code:'INVALID_TARGET'},durationMs:Date.now()-started,hostId:'named-report',exitCode:1,command:name};
-    const report=await collectNamedReports([args.target],{sshRead:reportSshRead});
-    return {ok:true,output:JSON.parse(sanitizeOutput(JSON.stringify(report),cfg)),durationMs:Date.now()-started,hostId:args.target,exitCode:0,command:name};
-  }
 
   // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping local-only / edge tools)
   if (
@@ -1456,7 +1448,6 @@ export async function callMcpTool(
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
 const READ_ONLY_MCP_TOOLS = new Set([
-  'named_host_report',
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
   'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status','plus_github_status','plus_cve_audit',
 ]);

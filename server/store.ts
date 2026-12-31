@@ -253,7 +253,7 @@ export function checkpointDatabase() {
 }
 
 export function clearChatMessages() {
-  db.exec('DELETE FROM chat_messages; DELETE FROM chat_turns; DELETE FROM operator_chat_requests');
+  db.exec('DELETE FROM chat_messages');
 }
 
 export function listAgentMemory(): AgentMemoryEntry[] {
@@ -415,23 +415,4 @@ export function readChatTurn(id:string) {
 export function appendReply(id:string, previous:string, delta:string, elapsed:number) {
   return db.prepare(`UPDATE chat_messages SET content=content || ?, latency_ms=COALESCE(latency_ms,0)+?
     WHERE id=? AND role='assistant' AND content=?`).run(delta,elapsed,id,previous).changes===1;
-}
-
-
-// A durable receipt per operator message prevents a reconnect/retransmit from
-// replaying actual tools. An unknown outcome is not automatically executed again.
-db.exec(`CREATE TABLE IF NOT EXISTS operator_chat_requests (
-  request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL,
-  receipt TEXT, created_at TEXT NOT NULL)`);
-export function reserveOperatorChat(id:string,digest:string):
-  {state:'new'|'pending'|'conflict'|'failed'}|{state:'done';receipt:unknown} {
-  const inserted=db.prepare("INSERT OR IGNORE INTO operator_chat_requests VALUES (?,?,'pending',NULL,?)").run(id,digest,new Date().toISOString());
-  if(inserted.changes===1)return {state:'new'};
-  const existing=db.prepare('SELECT digest,state,receipt FROM operator_chat_requests WHERE request_id=?').get(id) as {digest:string;state:string;receipt:string|null}|undefined;
-  if(!existing||existing.digest!==digest)return {state:'conflict'};
-  if(existing.state==='done'&&existing.receipt)return {state:'done',receipt:JSON.parse(existing.receipt)};
-  return {state:existing.state==='failed'?'failed':'pending'};
-}
-export function settleOperatorChat(id:string,receipt:unknown|null) {
-  db.prepare("UPDATE operator_chat_requests SET state=?,receipt=? WHERE request_id=? AND state='pending'").run(receipt===null?'failed':'done',receipt===null?null:JSON.stringify(receipt),id);
 }

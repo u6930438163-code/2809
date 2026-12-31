@@ -1,20 +1,17 @@
-# Native Debian 13 KDE Plasma 6 desktop. No competing display manager.
+# Native lightweight desktop (no service listening on TCP by default).
 build-essential
 xorg
-kde-plasma-desktop
-plasma-nm
-sddm
-kde-config-sddm
-konsole
-dolphin
-kate
-firefox-esr
+xfce4
+xfce4-goodies
+xfce4-terminal
+lightdm
+lightdm-gtk-greeter
 network-manager
+network-manager-gnome
+firefox-esr
+thunar
+mousepad
+pavucontrol
 pipewire-audio
 fonts-dejavu
-fonts-noto-core
-# Local, opt-in Cockpit browser administration; never public by default.
-cockpit-ws
-cockpit-system
-cockpit-storaged
-cockpit-networkmanager
+adwaita-icon-theme

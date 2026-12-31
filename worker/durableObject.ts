@@ -1,7 +1,6 @@
 import { sha256Hex } from './security';
 import { validateRelayImage, type RelayImage } from '../src/lib/relayMedia';
 import type { CfDurableObjectState, System2810Env } from './types';
-import { AISTUDIO_HOST, DEBIAN_HOST, RELAY_HOSTS, RELAY_HOST_HEADER, RELAY_CREDENTIAL_HEADER, RELAY_LEGACY_HEADER, relayHostConfiguration, isRelayHost, type RelayHostId, type RelayProtocol } from '../src/lib/relayHosts';
 
 export interface AsdnsEdgeEntry {
   seq: number;
@@ -24,20 +23,12 @@ interface RelayJob {
   kind?: 'image_test';
   claim?: string;
   claimed?: number;
-  claimHost?: RelayHostId | 'external-direct';
-  claimCredential?: string; // internal fingerprint only; never returned
-  claimMarked?: boolean; // durable hashed execution marker persisted before dispatch
-  claimProtocol?: RelayProtocol;
-  fence?: string;
-  failureCode?: string;
   result?: unknown;
   finished?: number;
 }
 
-interface RelayHeartbeat { at: number; credential: string; protocol: RelayProtocol; }
 interface RelayState {
-  lastPoll: number; // legacy storage; never infer a current authenticated heartbeat from this alone
-  hosts?: Partial<Record<RelayHostId, RelayHeartbeat>>;
+  lastPoll: number;
   lastRequest: number;
   windowStart: number;
   windowCount: number;
@@ -54,9 +45,6 @@ interface WalStatus {
 const RELAY_KEY = 'preview_relay_v1';
 // Store each image separately, not inside the aggregate queue storage value.
 const relayImageKey = (id: string) => 'preview_relay_image_v1:' + id;
-// Privacy-preserving lifetime dedupe: only the hashed opaque request ID; no
-// payload, identity, result, token or timestamps. Never auto-retry a spent ID.
-const relayExecutionKey = async (id: string) => 'preview_relay_execution_v1:' + await sha256Hex(id);
 const ASDNS_KEY = 'asdns_ledger_v1';
 const WAL_KEY = 'wal_status_v1';
 const MAX_JOBS = 128;
@@ -76,10 +64,6 @@ function validId(v: unknown): v is string {
 
 function bounded(v: unknown, maxLen: number): v is string {
   return typeof v === 'string' && v.length <= maxLen;
-}
-function activeDeadline(j: RelayJob): number { return (j.state === 'claimed' ? j.claimed ?? j.created : j.created) + ACTIVE_TTL_MS; }
-function claimHost(j: RelayJob): RelayHostId | 'external-direct' | undefined {
-  return j.claimHost ?? (j.claim || j.claimed ? AISTUDIO_HOST : undefined);
 }
 
 export class System2810CoordinatorDO {
@@ -315,23 +299,16 @@ export class System2810CoordinatorDO {
       jobs: [],
     };
     for (const job of s.jobs) {
-      // Migrate old execution records before removing content/retired jobs.
-      if (!job.claimMarked && (job.claimed !== undefined || job.state === 'claimed' || job.state === 'done' || job.state === 'failed')) {
-        await this.state.storage.put(await relayExecutionKey(job.id), true);
-        job.claimMarked = true;
-      }
       if (now - job.created >= RETENTION_MS && job.kind === 'image_test') await this.state.storage.delete(relayImageKey(job.id));
     }
     s.jobs = s.jobs.filter((j) => now - j.created < RETENTION_MS);
     for (const j of s.jobs) {
-      if ((j.state === 'queued' || j.state === 'claimed') && now >= activeDeadline(j)) {
+      if ((j.state === 'queued' || j.state === 'claimed') && now - j.created >= ACTIVE_TTL_MS) {
         j.state = 'expired';
         j.finished = now;
         delete j.question;
         delete j.context;
         delete j.claim;
-        delete j.fence;
-        delete j.claimCredential;
       }
       if (j.finished && now - j.finished >= CONTENT_TTL_MS) {
         if (j.kind === 'image_test' && j.result !== undefined) await this.state.storage.delete(relayImageKey(j.id));
@@ -339,46 +316,9 @@ export class System2810CoordinatorDO {
         delete j.question;
         delete j.context;
         delete j.claim;
-        delete j.fence;
-        delete j.claimCredential;
       }
     }
     return s;
-  }
-
-  private async routingSnapshot(s: RelayState, now: number) {
-    const config = relayHostConfiguration(this.env);
-    const current = await Promise.all(config.credentials.map(async c => ({ ...c, fingerprint: await sha256Hex(c.token) })));
-    const hosts = RELAY_HOSTS.map(hostId => {
-      const heartbeat = s.hosts?.[hostId];
-      const authenticated = heartbeat && Number.isFinite(heartbeat.at) && heartbeat.at > 0 && heartbeat.at <= now &&
-        current.some(c => c.hostId === hostId && c.fingerprint === heartbeat.credential);
-      const lastContactAt = authenticated ? new Date(heartbeat!.at).toISOString() : null;
-      return { hostId, configured: config.configured(hostId), eligible: config.eligible(hostId),
-        online: Boolean(authenticated && now - heartbeat!.at < ONLINE_TTL_MS), lastContactAt,
-        protocol: authenticated ? heartbeat!.protocol : null };
-    });
-    const selected = hosts.find(host => host.hostId === config.primaryHost && host.eligible && host.online)
-      ?? hosts.find(host => host.hostId === AISTUDIO_HOST && host.eligible && host.online);
-    const mostRecent = hosts.filter(host => host.eligible && host.lastContactAt).map(host => host.lastContactAt!).sort().at(-1) ?? null;
-    const active = s.jobs.find(j => j.state === 'claimed');
-    return { hosts, primaryHost: config.primaryHost, selectedHost: selected?.hostId ?? null,
-      configError: config.error, agentOnline: Boolean(selected), lastContactAt: selected?.lastContactAt ?? mostRecent,
-      activeClaimHost: active ? claimHost(active) ?? null : null, inferenceVerified: false };
-  }
-
-  private async authenticatedHost(request: Request) {
-    const host = request.headers.get(RELAY_HOST_HEADER);
-    const fingerprint = request.headers.get(RELAY_CREDENTIAL_HEADER);
-    const legacy = request.headers.get(RELAY_LEGACY_HEADER);
-    if (!isRelayHost(host) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || (legacy !== 'true' && legacy !== 'false')) return null;
-    const config = relayHostConfiguration(this.env);
-    for (const candidate of config.credentials) {
-      if (candidate.hostId === host && candidate.legacy === (legacy === 'true') && await sha256Hex(candidate.token) === fingerprint) {
-        return { hostId: host, fingerprint, legacy: candidate.legacy };
-      }
-    }
-    return null;
   }
 
   private async saveRelay(s: RelayState): Promise<void> {
@@ -388,7 +328,7 @@ export class System2810CoordinatorDO {
       const next = Math.min(
         ...s.jobs.map((j) =>
           j.state === 'queued' || j.state === 'claimed'
-            ? activeDeadline(j)
+            ? j.created + ACTIVE_TTL_MS
             : j.result !== undefined
               ? (j.finished ?? j.created) + CONTENT_TTL_MS
               : j.created + RETENTION_MS
@@ -485,7 +425,8 @@ export class System2810CoordinatorDO {
             ok: true,
             mode: 'outbound-preview',
             worker: this.env.CLOUDFLARE_WORKER_NAME || 'system-2810',
-            ...await this.routingSnapshot(s, now),
+            agentOnline: s.lastPoll > 0 && now - s.lastPoll < ONLINE_TTL_MS,
+            lastContactAt: s.lastPoll ? new Date(s.lastPoll).toISOString() : null,
           });
         }
         if (request.method !== 'POST') return reply(405, 'METHOD_NOT_ALLOWED');
@@ -508,9 +449,7 @@ export class System2810CoordinatorDO {
               ? reply(409, 'REQUEST_ID_CONFLICT')
               : Response.json({ ok: true, requestId: old.id, state: old.state, ...(old.kind ? { kind: old.kind } : {}) }, { status: old.state === 'done' ? 200 : 202 });
           }
-          if (await this.state.storage.get(await relayExecutionKey(b.requestId))) return reply(409, 'REQUEST_ID_ALREADY_EXECUTED');
-          const routing = await this.routingSnapshot(s, now);
-          if (!routing.agentOnline) return reply(503, 'PREVIEW_OFFLINE');
+          if (!s.lastPoll || now - s.lastPoll >= ONLINE_TTL_MS) return reply(503, 'PREVIEW_OFFLINE');
           if (now - s.windowStart >= 60_000) {
             s.windowStart = now;
             s.windowCount = 0;
@@ -525,54 +464,49 @@ export class System2810CoordinatorDO {
           return Response.json({ ok: true, requestId: b.requestId, state: 'queued', ...(imageTest ? { kind: 'image_test' } : {}) }, { status: 202 });
         }
 
-        if (sub === 'reserve-direct') {
-          if (relayHostConfiguration(this.env).explicitRouting) return reply(409, 'DIRECT_ROUTING_DISABLED');
+        if (sub === 'store-direct') {
           if (!validId(b.requestId) || !bounded(b.question, 2000) || !b.question.trim() || !(b.context === undefined || bounded(b.context, 8000))) {
             return reply(400, 'INVALID_QUESTION');
           }
           if (/^\/2809(?:\s|$)/i.test(b.question.trim())) return reply(400, 'TEXT_ONLY_RELAY');
-          const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
-          const old = s.jobs.find(j => j.id === b.requestId);
-          if (old) { await this.saveRelay(s); return reply(409, old.digest !== hash ? 'REQUEST_ID_CONFLICT' : 'REQUEST_ID_ALREADY_USED_USE_RESULT'); }
-          const marker = await relayExecutionKey(b.requestId);
-          if (await this.state.storage.get(marker)) return reply(409, 'REQUEST_ID_ALREADY_EXECUTED');
-          if (s.jobs.some(j => j.state === 'queued' || j.state === 'claimed')) return reply(409, 'RELAY_BUSY');
-          if (now - s.windowStart >= 60_000) { s.windowStart = now; s.windowCount = 0; }
-          if (s.jobs.length >= MAX_JOBS || s.windowCount >= 6) return reply(429, 'RELAY_LIMIT');
-          const claim = crypto.randomUUID();
-          s.windowCount++;
-          s.lastRequest = now;
-          // Marker first: on a partial storage failure no provider is contacted,
-          // and any subsequent use of this request ID is denied.
-          await this.state.storage.put(marker, true);
-          s.jobs.push({ id: b.requestId, digest: hash, created: now, claimed: now, state: 'claimed', claim, claimHost: 'external-direct', claimMarked: true });
-          await this.saveRelay(s);
-          return Response.json({ ok: true, requestId: b.requestId, claim });
-        }
-
-        if (sub === 'store-direct') {
-          if (!validId(b.requestId) || !bounded(b.claim, 100) || typeof b.success !== 'boolean') return reply(400, 'INVALID_COMPLETION');
-          const j = s.jobs.find(job => job.id === b.requestId);
-          if (!j || j.claimHost !== 'external-direct' || j.claim !== b.claim || !['claimed', 'done', 'failed'].includes(j.state)) {
-            return reply(409, 'STALE_CLAIM');
-          }
-          if (j.state === 'done' || j.state === 'failed') {
-            return Response.json({ ok: j.state === 'done', requestId: j.id, state: j.state, ...(j.state === 'done' ? { result: j.result } : { code: j.failureCode ?? 'MODEL_UNAVAILABLE' }) });
-          }
-          if (b.success && (!isRecord(b.result) || !bounded(b.result.reply,12000) || !bounded(b.result.model,200) || !bounded(b.result.provider,100) || b.result.image !== undefined)) {
+          if (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100)) {
             return reply(400, 'INVALID_RESULT');
           }
-          j.state = b.success ? 'done' : 'failed';
-          j.finished = now;
-          if (b.success && isRecord(b.result)) {
-            j.result = { reply: b.result.reply, model: b.result.model, provider: b.result.provider,
-              source: 'system-2810 authenticated external backend', hostId: 'external-direct' };
-          } else {
-            j.failureCode = typeof b.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(b.code) ? b.code : 'DIRECT_MODEL_UNAVAILABLE_NO_RETRY';
+          if (b.result.image !== undefined || b.kind === 'image_test') return reply(400, 'UNEXPECTED_IMAGE_RESULT');
+          const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
+          const old = s.jobs.find((j) => j.id === b.requestId);
+          if (old) {
+            await this.saveRelay(s);
+            return old.digest !== hash
+              ? reply(409, 'REQUEST_ID_CONFLICT')
+              : Response.json({ ok: true, requestId: old.id, state: old.state, result: old.result }, { status: 200 });
           }
+          if (s.jobs.length >= MAX_JOBS) {
+            const removed = s.jobs.shift();
+            if (removed?.kind === 'image_test') await this.state.storage.delete(relayImageKey(removed.id));
+          }
+          const storedResult = {
+            reply: b.result.reply,
+            model: b.result.model,
+            provider: b.result.provider,
+            source: typeof b.result.source === 'string' && b.result.source.trim()
+              ? b.result.source.trim().slice(0, 120)
+              : 'system-2810 edge autonomous (Bastilla Mitek · GPT-OSS 20B)',
+          };
+          s.lastRequest = now;
+          s.jobs.push({
+            id: b.requestId,
+            digest: hash,
+            created: now,
+            finished: now,
+            state: 'done',
+            result: storedResult,
+          });
           await this.saveRelay(s);
-          return Response.json({ ok: b.success, requestId: j.id, state: j.state,
-            ...(b.success ? { result: j.result } : { code: j.failureCode }) });
+          return Response.json(
+            { ok: true, requestId: b.requestId, state: 'done', result: storedResult },
+            { status: 200 }
+          );
         }
 
         if (sub === 'result') {
@@ -595,74 +529,36 @@ export class System2810CoordinatorDO {
               requestId: j.id,
               state: j.state,
               ...(j.kind ? { kind: j.kind } : {}),
-              ...(claimHost(j) ? { hostId: claimHost(j) } : {}),
-              ...(j.state === 'done' ? { result: storedResult } : j.state === 'failed' ? { code: j.failureCode ?? (j.kind === 'image_test' ? 'IMAGE_TEST_FAILED' : 'MODEL_UNAVAILABLE') } : j.state === 'expired' ? { code: 'REQUEST_EXPIRED' } : {}),
+              ...(j.state === 'done' ? { result: storedResult } : j.state === 'failed' ? { code: j.kind === 'image_test' ? 'IMAGE_TEST_FAILED' : 'MODEL_UNAVAILABLE' } : j.state === 'expired' ? { code: 'REQUEST_EXPIRED' } : {}),
             },
             { status: ['queued', 'claimed'].includes(j.state) ? 202 : 200 }
           );
         }
 
         if (sub === 'agent/poll') {
-          const authenticated = await this.authenticatedHost(request);
-          if (!authenticated) return reply(403, 'AUTHENTICATED_HOST_REQUIRED');
-          if (b.hostId !== undefined && b.hostId !== authenticated.hostId) return reply(403, 'HOST_ID_MISMATCH');
-          const protocol: RelayProtocol = b.hostId === undefined ? 'legacy' : 'fenced-v1';
-          if (protocol === 'legacy' && !authenticated.legacy) return reply(400, 'EXPLICIT_HOST_ID_REQUIRED');
-          s.hosts ??= {};
-          s.hosts[authenticated.hostId] = { at: now, credential: authenticated.fingerprint, protocol };
-          // Preserve the old scalar for safe rollback only for the old AI Studio host.
-          if (authenticated.hostId === AISTUDIO_HOST) s.lastPoll = now;
-          const routing = await this.routingSnapshot(s, now);
-          const j = routing.selectedHost === authenticated.hostId && !s.jobs.some(x => x.state === 'claimed')
-            ? s.jobs.find(x => x.state === 'queued') : undefined;
+          s.lastPoll = now;
+          const j = s.jobs.some((x) => x.state === 'claimed') ? undefined : s.jobs.find((x) => x.state === 'queued');
           if (!j) {
             await this.saveRelay(s);
-            return Response.json({ ok: true, hostId: authenticated.hostId, selectedHost: routing.selectedHost, job: null });
+            return Response.json({ ok: true, job: null });
           }
-          const marker = await relayExecutionKey(j.id);
-          if (await this.state.storage.get(marker)) {
-            // A previous attempt persisted its marker but failed to save the
-            // claim. Its outcome is ambiguous; consume it without dispatch.
-            j.state = 'expired'; j.finished = now; j.claimMarked = true;
-            delete j.question; delete j.context;
-            await this.saveRelay(s);
-            return Response.json({ ok: true, hostId: authenticated.hostId, selectedHost: routing.selectedHost, job: null });
-          }
-          await this.state.storage.put(marker, true);
-          j.claimMarked = true;
           j.state = 'claimed';
           j.claim = crypto.randomUUID();
           j.claimed = now;
-          j.claimHost = authenticated.hostId;
-          j.claimCredential = authenticated.fingerprint;
-          j.claimProtocol = protocol;
-          j.fence = protocol === 'legacy' ? j.claim : crypto.randomUUID();
-          const job = { requestId: j.id, claim: j.claim, hostId: j.claimHost,
-            ...(protocol === 'fenced-v1' ? { fence: j.fence } : {}),
-            question: j.question, context: j.context, ...(j.kind ? { kind: j.kind } : {}) };
+          const job = { requestId: j.id, claim: j.claim, question: j.question, context: j.context, ...(j.kind ? { kind: j.kind } : {}) };
           delete j.question;
           delete j.context;
           await this.saveRelay(s);
-          return Response.json({ ok: true, hostId: authenticated.hostId, selectedHost: routing.selectedHost, job });
+          return Response.json({ ok: true, job });
         }
 
         if (sub === 'agent/complete') {
-          const authenticated = await this.authenticatedHost(request);
-          if (!authenticated) return reply(403, 'AUTHENTICATED_HOST_REQUIRED');
-          if (b.hostId !== undefined && b.hostId !== authenticated.hostId) return reply(403, 'HOST_ID_MISMATCH');
           if (!validId(b.requestId) || !bounded(b.claim, 100) || typeof b.success !== 'boolean') {
             return reply(400, 'INVALID_COMPLETION');
           }
           const j = s.jobs.find((x) => x.id === b.requestId);
-          if (!j || claimHost(j) !== authenticated.hostId || j.claim !== b.claim ||
-              (j.claimCredential !== undefined && j.claimCredential !== authenticated.fingerprint) ||
-              (j.state !== 'claimed' && j.state !== 'done' && j.state !== 'failed')) {
+          if (!j || j.claim !== b.claim || (j.state !== 'claimed' && j.state !== 'done' && j.state !== 'failed')) {
             return reply(409, 'STALE_CLAIM');
-          }
-          if ((j.claimProtocol ?? 'legacy') === 'fenced-v1') {
-            if (b.hostId !== authenticated.hostId || !bounded(b.fence, 100) || b.fence !== j.fence) return reply(409, 'STALE_FENCE');
-          } else if (!authenticated.legacy || b.hostId !== undefined || b.fence !== undefined) {
-            return reply(409, 'LEGACY_CLAIM_REQUIRED');
           }
           if (j.state === 'done' || j.state === 'failed') return Response.json({ ok: true, state: j.state });
           if (b.success && (!isRecord(b.result) || !bounded(b.result.reply, 12000) || !bounded(b.result.model, 200) || !bounded(b.result.provider, 100))) {
@@ -686,7 +582,6 @@ export class System2810CoordinatorDO {
               reply: b.result.reply,
               model: b.result.model,
               provider: b.result.provider,
-              hostId: authenticated.hostId,
               source: j.kind === 'image_test' ? 'system-2810 Bastilla outbound-preview local diagnostic (no inference)' : 'system-2810 outbound-preview relay',
               ...(image ? { imageSha256: image.sha256 } : {}),
             };

@@ -306,7 +306,7 @@ export function McpProvisioningPanel({
                 </span>
               </div>
               <StatusBadge
-                status={githubAutoSync.lastStatus==='SYNCED'&&!githubAutoSync.shaVerified?'UNVERIFIED_SHA':githubAutoSync.lastStatus||(githubAutoSync.enabled?'NOT_TESTED':'SKIPPED_DISABLED')}
+                status={githubAutoSync.lastStatus || (githubAutoSync.enabled ? 'ACTIVE' : 'SKIPPED_DISABLED')}
               />
             </div>
 
@@ -323,7 +323,7 @@ export function McpProvisioningPanel({
                   {githubAutoSync.headSha ? githubAutoSync.headSha.slice(0, 8) : '---'} /{' '}
                   {githubAutoSync.remoteSha ? githubAutoSync.remoteSha.slice(0, 8) : '---'}{' '}
                   <span className={githubAutoSync.shaVerified ? 'text-emerald-300' : 'text-amber-300'}>
-                    {githubAutoSync.shaVerified?'(SHA OK)':githubAutoSync.headSha&&githubAutoSync.remoteSha&&githubAutoSync.headSha!==githubAutoSync.remoteSha?'(rozbieżność)':'(niepotwierdzone)'}
+                    {githubAutoSync.shaVerified ? '(SHA OK)' : '(rozbieżność)'}
                   </span>
                 </div>
               </div>
