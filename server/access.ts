@@ -322,10 +322,19 @@ export function secureOperator(
 
   // Security headers + rate limiting + auth boundary
   app.use((req, res, next) => {
-    res.set('X-Content-Type-Options', 'nosniff').set('Referrer-Policy', 'no-referrer');
+    res
+      .set('X-Content-Type-Options', 'nosniff')
+      .set('Referrer-Policy', 'no-referrer')
+      .set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
+      .set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
     if (limited(req, 'all', 2400)) return res.sendStatus(429);
     if (req.path.startsWith('/api/') || req.path === '/login' || req.path === '/logout') {
-      res.set('Cache-Control', 'no-store');
+      res
+        .set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate')
+        .set('Pragma', 'no-cache')
+        .set('Expires', '0')
+        .set('Cross-Origin-Resource-Policy', 'same-origin');
     }
 
     // 1. GitHub Webhook (dedicated HMAC-SHA256 verification before JSON parsing)
