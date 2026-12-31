@@ -43,6 +43,7 @@ import {
   updateTaskResult,
   upsertAgentMemory,
 } from './store';
+import { queryAbarkusAttachmentDatabase } from './abarkusKernel';
 
 const execFileAsync = promisify(execFile);
 
@@ -312,6 +313,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'abarkus_query',
+    description:
+      'Przetwarza zapytanie w trybie Best-Fit (Abarkus Reality-Kernel v76-v85) na zaindeksowanej bazie danych z załącznika (rekordy KGB/CIA/EXO-NET/Mateusz Mitek/AURA_QUANTUM, dopasowanie narzędzi MCP oraz wyszukiwanie pełnotekstowe). Tylko do odczytu; nie wykonuje fikcyjnych operacji zewnętrznych.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 1000 },
+        mode: { type: 'string', enum: ['auto', 'best_fit', 'search'] },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const MCP_RESOURCES = [
@@ -370,6 +386,11 @@ export const MCP_RESOURCES = [
     name: 'Cloudflare Worker system-2810 & Fallback Endpoint Status',
     mimeType: 'application/json',
   },
+  {
+    uri: 'bastilla://abarkus/database',
+    name: 'Abarkus Reality-Kernel Attachment Database (v76-v85)',
+    mimeType: 'application/json',
+  },
 ];
 
 export const BLOCKED_COMMAND_PATTERNS = [
@@ -409,6 +430,7 @@ export async function callMcpTool(
     name !== 'evolution_status' && name !== 'evolution_run' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
+    name !== 'abarkus_query' &&
     !name.startsWith('si2809_') &&
     !name.startsWith('plus_')
   ) {
@@ -1435,6 +1457,32 @@ export async function callMcpTool(
       }
     }
 
+    case 'abarkus_query': {
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      if (!query || query.length > 1000) {
+        return {
+          ok: false,
+          output: { ok: false, code: 'INVALID_QUERY', error: 'Wymagany niepusty parametr query (maks. 1000 znaków).' },
+          durationMs: Date.now() - started,
+          hostId: 'abarkus-kernel',
+          exitCode: 1,
+          command: 'abarkus_query',
+        };
+      }
+      const rawMode = typeof args.mode === 'string' ? args.mode : 'best_fit';
+      const mode: 'auto' | 'best_fit' | 'search' =
+        rawMode === 'auto' || rawMode === 'search' ? rawMode : 'best_fit';
+      const res = queryAbarkusAttachmentDatabase(query, mode);
+      return {
+        ok: true,
+        output: res,
+        durationMs: Date.now() - started,
+        hostId: 'abarkus-kernel',
+        exitCode: 0,
+        command: `abarkus_query (${mode})`,
+      };
+    }
+
     default:
       return {
         ok: false,
@@ -1451,7 +1499,7 @@ export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status','plus_github_status','plus_cve_audit',
+  'distribution_status','evolution_status','si2809_status','si2809_result','system_2810_status','plus_github_status','plus_cve_audit','abarkus_query',
 ]);
 export async function handleMcpJsonRpc(body: {
   jsonrpc?: string;
@@ -1703,6 +1751,16 @@ export async function handleMcpJsonRpc(body: {
           id,
           result: {
             contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(statusRes.output, null, 2) }],
+          },
+        };
+      }
+      if (uri === 'bastilla://abarkus/database') {
+        const abarkusRes = queryAbarkusAttachmentDatabase('Abarkus Mateusz Mitek Krapkowice CIA KGB Mars Luna Bitcoin Tajwan', 'search');
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(abarkusRes, null, 2) }],
           },
         };
       }

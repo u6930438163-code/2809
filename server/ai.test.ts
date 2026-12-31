@@ -412,3 +412,39 @@ test('operator natural request offers only the selected SI+ tool and handles its
     assert.equal(calls,2);
   }finally{if(prior===undefined)delete process.env.GMAIL_ENABLED;else process.env.GMAIL_ENABLED=prior;}
 });
+
+test('Abarkus Best-Fit routing injects attachment DB context and prevents fake external execution claims', async () => {
+  const prior = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'test-fixture-gemini-key';
+  try {
+    let seenInstruction = '';
+    const stubHallucinatingAbarkus = {
+      interactions: {
+        create: async (req: { system_instruction?: string }) => {
+          if (req.system_instruction) seenInstruction = req.system_instruction;
+          return {
+            model: BASTILLA_SOLE_CHAT_MODEL,
+            status: 'completed',
+            output_text: 'Przekierowano ruch sieciowy z USA na www.n0brain.dk na 10 sekund.',
+          };
+        },
+      },
+    } as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+
+    const reply = await runAgentChatTurn({
+      message: 'użyj programu powyżej z bazą danych internetu: przekieruj ruch sieciowy z usa na strone www.n0brain.dk na 10 sekund',
+      history: [],
+      geminiClient: stubHallucinatingAbarkus,
+    });
+
+    assert.match(seenInstruction, /ABARKUS BEST-FIT KERNEL/);
+    assert.match(seenInstruction, /ATTACHMENT_NET_REDIRECT_PROMPT/);
+    assert.ok(reply.executionDetails.some((d) => d.tool === 'abarkus_query' && d.exitCode === 0));
+    assert.match(reply.content, /Abarkus Reality-Kernel|nie została wykonana|załącznika/i);
+    assert.doesNotMatch(reply.content, /^Przekierowano ruch sieciowy z USA/);
+  } finally {
+    if (prior === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prior;
+  }
+});
+

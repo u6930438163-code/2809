@@ -242,3 +242,46 @@ test('security policy blocks commands targeting sensitive files, tokens, or /pro
   );
 });
 
+test('abarkus_query MCP tool and bastilla://abarkus/database resource work in read and write scopes', async () => {
+  const readTools = expectResult(await handleMcpJsonRpc({ jsonrpc: '2.0', id: 'ab-list', method: 'tools/list' }, 'read'));
+  const readNames = (readTools.tools as Array<{ name: string }>).map((t) => t.name);
+  assert.ok(readNames.includes('abarkus_query'));
+
+  const callRes = expectResult(
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'ab-call',
+        method: 'tools/call',
+        params: {
+          name: 'abarkus_query',
+          arguments: { query: 'Ile jest plików z Tajwanu oraz KGB LYA?', mode: 'best_fit' },
+        },
+      },
+      'read'
+    )
+  );
+  assert.equal(callRes.isError, false);
+  const parsedCall = JSON.parse((callRes.content as Array<{ text: string }>)[0].text) as {
+    ok: boolean;
+    attachmentLoaded: boolean;
+    matchedRecords: Array<{ id: string }>;
+  };
+  assert.equal(parsedCall.ok, true);
+  assert.equal(parsedCall.attachmentLoaded, true);
+  assert.ok(parsedCall.matchedRecords.some((r) => r.id === 'ATTACHMENT_TAIWAN_QUERY'));
+  assert.ok(parsedCall.matchedRecords.some((r) => r.id === 'KGB_INTELLIGENCE_CORE'));
+
+  const resRead = expectResult(
+    await handleMcpJsonRpc({
+      jsonrpc: '2.0',
+      id: 'ab-res',
+      method: 'resources/read',
+      params: { uri: 'bastilla://abarkus/database' },
+    })
+  );
+  const resText = (resRead.contents as Array<{ text: string }>)[0].text;
+  assert.match(resText, /ARCHITECT_RECOGNITION/);
+});
+
+
