@@ -72,3 +72,25 @@ Błędy: `GMAIL_NOT_CONFIGURED` (lista nazw, nie wartości),
 `GMAIL_ACCOUNT_MISMATCH`. W trybie testowym zewnętrznego klienta Google
 refresh token dla Gmail zwykle wygasa po 7 dniach. Brak autoryzacji nie oznacza
 awarii Gemini/MCP. Nie włączamy wysyłania, modyfikacji ani płatnych zasobów.
+
+### Automatyczne pobranie zmian i aktywna wersja runtime
+
+Po utracie lokalnego `.git` mechanizm wykorzystuje **ostatnio zweryfikowaną bazę**
+z chronionego katalogu `data/`, jeśli jest przodkiem aktualnego GitHub HEAD i
+dotyczy tego samego repo/gałęzi. Wtedy działa zwykłe 3-way merge. Gdy baza
+jest nieznana, stary snapshot nie jest interpretowany jako nowe edycje:
+różniące się bezpieczne pliki mają prywatną kopię w `data/sync-bootstrap-*/`,
+a wersja GitHub zostaje przywrócona. Nieznane lokalne dodatki są zachowane w
+tej kopii, nie są samoczynnie publikowane. Konflikt lub chroniona ścieżka blokuje
+push; zwykła synchronizacja z potwierdzoną wspólną bazą nadal działa dwukierunkowo.
+
+Polecenia `npm run dev` i `npm start` uruchamiają własny supervisor Node.
+Po zweryfikowanym HEAD, zmianach kodu i pomyślnych lokalnych lint/build
+supervisor restartuje wyłącznie swój proces backendu. Jeśli kandydat nie
+przechodzi weryfikacji, bieżący proces nie jest restartowany. Zmiana
+platformowego polecenia startu wymaga pierwszego uruchomienia z nowym skryptem;
+nie oznacza to automatycznego sterowania zamkniętym edytorem AI Studio.
+
+W prywatnym MCP polecenie `status synchronizacji` zwraca deterministyczne
+`headSha`, `remoteSha`, `shaVerified`, `runtimeSha` i `runtimeRestartPending`.
+Zgodność HEAD nie jest dowodem działania nowego backendu.

@@ -127,6 +127,10 @@ async function bootstrap() {
     const recentHistory = listChatMessages()
       .slice(-8, -1)
       .map((m) => ({ role: m.role, content: m.content }));
+    if (/^(?:status synchronizacji|status github sync|runtime status)[.!?]?$/i.test(question.trim())) {
+      const status=bastillaGitHubAutoSync.getStatus();
+      return {reply:JSON.stringify({status:status.lastStatus,repository:status.repository,branch:status.branch,headSha:status.headSha,remoteSha:status.remoteSha,shaVerified:status.shaVerified,runtimeSha:status.runtimeSha,runtimeRestartPending:status.runtimeRestartPending,lastSyncedAt:status.lastSyncedAt}),model:'none (sync status)',provider:'Local Git runtime diagnostic',toolsInvoked:[{name:'github_sync_status',ok:status.shaVerified}]};
+    }
     const reply = await runAgentChatTurn({
       message: prompt,
       history: recentHistory,
@@ -1271,14 +1275,15 @@ async function bootstrap() {
     arsdnsMesh.close();
   });
 
+  let shutdownStarted=false;
   const stopRelayOnSignal = () => {
-    plus.stop();
-    background.stop();
-    stopEvolution();
-    relayAutoProvision.stop();
-    previewRelay.stop();
+    if(shutdownStarted)return;
+    shutdownStarted=true;
+    // Stop taking new work, then let the existing close handler release resources once.
     bastillaGitHubAutoSync.stop();
-    arsdnsMesh.close();
+    previewRelay.stop();
+    server.close(()=>process.exit(0));
+    server.closeIdleConnections?.();
   };
   process.once('SIGINT', stopRelayOnSignal);
   process.once('SIGTERM', stopRelayOnSignal);
