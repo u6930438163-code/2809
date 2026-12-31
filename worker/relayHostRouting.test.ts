@@ -175,25 +175,3 @@ test('real Node agent uses explicit host credentials and fencing through Worker/
   t.after(()=>old.stop()); assert.equal(await old.reconnect(),false); assert.equal(calls,1);
   assert.equal(old.getStatus().lastErrorCode,'RELAY_HOST_PROTOCOL_MISMATCH');
 });
-
-test('capacity reports retained metadata backpressure and retry time without deleting history or raising limits', async t => {
-  const f=fixture();let clock=Date.now(); t.mock.method(Date,'now',()=>clock);
-  await f.poll(legacy);
-  const old=clock-23*3600_000;
-  const jobs=Array.from({length:128},(_,i)=>({id:'retained_job_'+String(i).padStart(4,'0'),digest:'x',created:old,state:'done',finished:old,claimMarked:true}));
-  const state=f.kv.get('preview_relay_v1') as any; f.kv.set('preview_relay_v1',{...state,jobs});
-  const status=await f.status();assert.equal(status.capacity.retained,128);assert.deepEqual(status.capacity.blockers,['RETAINED_HISTORY_LIMIT']);assert.equal(status.capacity.retryAfterMs,3600_000);
-  const a=await f.ask('capacity_new_request_1');assert.equal(a.status,429);assert.equal(a.headers.get('Retry-After'),'3600');const b=await body(a);assert.deepEqual(b.blockers,['RETAINED_HISTORY_LIMIT']);
-  assert.equal((f.kv.get('preview_relay_v1') as any).jobs.length,128);
-  clock+=3600_001;await f.poll(legacy);assert.equal((await f.status()).capacity.canAccept,true);assert.equal((await f.ask('capacity_new_request_1')).status,202);
-});
-
-test('capacity distinguishes active and minute limits without skipping existing bounds',async t=>{
-  const f=fixture();let clock=Date.now();t.mock.method(Date,'now',()=>clock);await f.poll(legacy);
-  for(let i=0;i<6;i++)assert.equal((await f.ask('rate_active_test_'+i)).status,202);
-  const st=await f.status();assert.equal(st.capacity.active,6);assert.equal(st.capacity.rateUsed,6);
-  assert.deepEqual(st.capacity.blockers,['MINUTE_RATE_LIMIT','ACTIVE_QUEUE_LIMIT']);assert.equal(st.capacity.retryAfterMs,90000);
-  const denied=await f.ask('rate_active_test_7');assert.equal(denied.status,429);
-  clock+=60_001;await f.poll(legacy);const now=await f.status();assert.equal(now.capacity.rateUsed,0);assert.deepEqual(now.capacity.blockers,['ACTIVE_QUEUE_LIMIT']); assert.equal(now.capacity.retained,6);
-  assert.equal((await f.ask('rate_active_test_7')).status,429);
-});

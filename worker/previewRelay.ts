@@ -159,7 +159,6 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...(doResp.headers.get('Retry-After') ? { 'Retry-After': doResp.headers.get('Retry-After')! } : {}),
       ...buildWorkerCorsHeaders(request, env),
     },
   });

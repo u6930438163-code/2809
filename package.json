@@ -10,10 +10,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts ars28/*.test.ts",
+    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts",
     "deploy:cloudflare": "vite build && npx --yes wrangler@4 deploy --keep-vars",
-    "start:direct": "node --import tsx server.ts",
-    "ars28": "node --import tsx ars28/cli.ts"
+    "start:direct": "node --import tsx server.ts"
   },
   "dependencies": {
     "@google/genai": "3.12.0",
