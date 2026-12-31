@@ -16,6 +16,8 @@ Dodatki dla istniejącego interfejsu Bastilla Mitek. Przycisk **Narzędzia SI+**
 
 ## MCP
 
+Node MCP rozdziela token odczytu `MCP_AUTH_TOKEN` i token zapisu `MCP_WRITE_TOKEN`. Token odczytu widzi tylko bezpieczne narzędzia diagnostyczne/czytające. Prywatny relay prowadzi wyłącznie rozmowę tekstową (bez wykonywania narzędzi hosta).
+
 Node MCP udostępnia dodatkowo: `plus_document_generate`, `plus_github_status`, `plus_cve_audit`. Dokumenty tworzone przez SI można pobrać z panelu Dokumenty przez 30 minut (maks. 16 artefaktów w pamięci, bez zapisu prywatnych danych w repo). Nie udostępniamy danych Gmail ani zdalnego wykonywania Codexa przez MCP lub model. Notatkę operator może świadomie wstawić do czatu.
 
 Aby przywrócić nowy prywatny most tekstowy:

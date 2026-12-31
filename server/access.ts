@@ -339,6 +339,8 @@ export function secureOperator(
       (matchesSecret(bearer, mcpToken) || matchesSecret(bearer, mcpAuthToken))
     ) {
       if (limited(req, 'mcp', 120)) return res.sendStatus(429);
+      // A token shared with the read scope must never elevate to write.
+      res.locals.mcpScope = matchesSecret(bearer, mcpAuthToken) ? 'read' : 'write';
       return next();
     }
 

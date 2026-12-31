@@ -32,7 +32,7 @@ export function installPlusRoutes(app: Express, deps: {store?:PlusMemoryStore; a
       memory:store.status(OWNER_SCOPE), automation:scheduler.status(),
       gmail:plusGmailConfiguration(),
       codex:{ mode:'authorized-local-only', enabled:process.env.PLUS_CODEX_LOCAL_ENABLED==='true', remoteExecution:false },
-      chatgptPlan:{ apiBillingEnabled:false, notProvided:['ChatGPT native memory/history','ChatGPT hosted image generation','native Voice','native Deep Research','native Computer Use','Work Cloud and Dot runtime'], signInWithChatGPT:'requires eligible client approval; not connected' },
+      chatgptPlan:{ usesOpenAIPlatformBilling:false, notProvided:['ChatGPT native memory/history','ChatGPT hosted image generation','native Voice','native Deep Research','native Computer Use','Work Cloud and Dot runtime'], signInWithChatGPT:'requires eligible client approval; not connected' },
     });
   }));
   app.post('/api/plus/vision', guarded(async (req,res)=>{

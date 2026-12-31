@@ -193,3 +193,15 @@ test('si2809_result reports an unsuccessful job even when relay HTTP is 200', as
   assert.equal(result.exitCode, 1);
   assert.equal((result.output as { code: string }).code, 'MODEL_UNAVAILABLE');
 });
+
+test('read-only Node MCP cannot execute tools which modify state or invoke shell',async()=>{
+  const listing=expectResult(await handleMcpJsonRpc({jsonrpc:'2.0',id:1,method:'tools/list'},'read'));
+  const names=(listing.tools as Array<{name:string}>).map(t=>t.name);
+  assert.ok(names.includes('plus_github_status'));
+  assert.ok(!names.includes('exec_diagnostic_command'));
+  assert.ok(!names.includes('plus_document_generate'));
+  for(const name of ['plus_document_generate','exec_diagnostic_command','subagent_memory_save','github_sync','si_ask']){
+    const result=await handleMcpJsonRpc({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:{}}},'read');
+    assert.equal(expectError(result).code,-32003);
+  }
+});

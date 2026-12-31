@@ -332,3 +332,18 @@ test('operator challenge rejects wrong code, replay, mismatch and expiry', t => 
   assert.equal(c.consume(expired),false);
   assert.match(challenges().issue()!.image,/^data:image\/svg\+xml;base64,/);
 });
+
+test('Node MCP bearer scope is carried into both transports', async t=>{
+  const app=express(), read='r'.repeat(43), write='w'.repeat(43);
+  secureOperator(app,{MCP_AUTH_TOKEN:read,MCP_WRITE_TOKEN:write},{ephemeralStore:true,renderChallenge});
+  app.all(['/mcp','/api/mcp'],(_req,res)=>res.json({scope:res.locals.mcpScope}));
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>server.close());await once(server,'listening');
+  const address=server.address();assert.ok(address&&typeof address!=='string');
+  for(const path of ['/mcp','/api/mcp']){
+    for(const [token,expected] of [[read,'read'],[write,'write']]){
+      const r:Response=await fetch('http://127.0.0.1:'+address.port+path,{method:'POST',headers:{Authorization:'Bearer '+token}});
+      assert.equal(r.status,200);assert.equal((await r.json()).scope,expected);
+    }
+  }
+});

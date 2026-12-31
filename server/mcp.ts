@@ -1430,12 +1430,16 @@ export async function callMcpTool(
 
 export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
+const READ_ONLY_MCP_TOOLS = new Set([
+  'host_inspect','project_list_files','project_read_file','process_list','service_status',
+  'si2809_status','si2809_result','system_2810_status','plus_github_status','plus_cve_audit',
+]);
 export async function handleMcpJsonRpc(body: {
   jsonrpc?: string;
   id?: string | number | null;
   method?: string;
   params?: Record<string, unknown>;
-}) {
+}, scope: 'read'|'write' = 'write') {
   const hasId = Boolean(body && typeof body === 'object' && Object.hasOwn(body, 'id'));
   const rawId = hasId ? body.id : null;
   const validId =
@@ -1524,7 +1528,7 @@ export async function handleMcpJsonRpc(body: {
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: MCP_TOOLS },
+        result: { tools: scope==='read' ? MCP_TOOLS.filter(t=>READ_ONLY_MCP_TOOLS.has(t.name)) : MCP_TOOLS },
       };
 
     case 'tools/call': {
@@ -1543,6 +1547,7 @@ export async function handleMcpJsonRpc(body: {
         };
       }
       const toolName = params.name.trim();
+      if(scope==='read'&&!READ_ONLY_MCP_TOOLS.has(toolName)) return {jsonrpc:'2.0',id,error:{code:-32003,message:'INSUFFICIENT_MCP_SCOPE: requires write/operator authorization'}};
       const toolArgs = (params.arguments as Record<string, unknown>) || {};
       const timeoutMs = 30_000;
       let timer: ReturnType<typeof setTimeout> | undefined;

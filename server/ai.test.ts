@@ -379,3 +379,17 @@ test('anti-hallucination MCP guard overrides ungrounded UDANE reply when gemini-
   assert.match(reply.content, /BLOCKED_NO_KVM_HYPERVISOR/);
   assert.doesNotMatch(reply.content, /Stworzenie statku bastilla_1: UDANE/);
 });
+
+test('text-only relay never offers tools, including technical chat instructions',async()=>{
+  const prior=process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY='test-fixture-gemini-key';
+  try{
+    const stub={interactions:{create:async (params:Record<string,unknown>)=>{
+      assert.equal(params.tools,undefined);
+      return {id:'text-only',model:'gemini-3.5-flash-lite',status:'completed',steps:[{type:'model_output',content:[{type:'text',text:'Porada tekstowa.'}]}]};
+    }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+    const r=await runAgentChatTurn({message:'Wylistuj pliki projektu przez MCP',history:[],allowTools:false,geminiClient:stub});
+    assert.equal(r.content,'Porada tekstowa.');
+    assert.equal(r.executionDetails.length,0);
+  }finally{if(prior===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=prior;}
+});
