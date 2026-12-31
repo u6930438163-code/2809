@@ -290,6 +290,12 @@ test('public static/Vite ES module GET requests succeed with iframe Origin while
     403
   );
 
+  // Direct OPERATOR_TOKEN bearer authentication succeeds
+  const directBearerResp = await fetch(baseUrl + '/api/protected', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(directBearerResp.status, 200);
+
   // Cookie-authenticated GET /api/* with Bastilla-UI header works even if proxy rewrites Host
   const login = await fetch(baseUrl + '/api/auth/login', {
     method: 'POST',
