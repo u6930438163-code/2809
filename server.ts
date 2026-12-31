@@ -130,6 +130,7 @@ async function bootstrap() {
       message: prompt,
       history: recentHistory,
       allowTools: false,
+      readOnlyNetworkQuestion: question,
     });
     saveChatMessage({
       id: `relay-a-${Date.now()}`,
@@ -483,6 +484,7 @@ async function bootstrap() {
       const reply = await runAgentChatTurn({
         message: trimmed,
         history: priorHistory,
+        readOnlyNetworkQuestion: trimmed,
       });
       saveChatMessage({
         id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
