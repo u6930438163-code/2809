@@ -1,3 +1,5 @@
+import { splitSvlUi } from '../lib/svlUi';
+import { SvlCommandUi } from './SvlCommandUi';
 import { PlusToolsPanel } from './PlusToolsPanel';
 import { PdfStudio } from './PdfStudio';
 import { Bot, ChevronDown, ChevronRight, Copy, Database, Send, Terminal, Trash2 } from 'lucide-react';
@@ -402,7 +404,7 @@ export function AgentChatPanel({
                   </span>
                 </div>
 
-                <FormattedMessage content={msg.content} />
+                {msg.role==='assistant' ? splitSvlUi(msg.content).map((part,i)=>part.kind==='text'?<FormattedMessage key={i} content={part.text}/>:part.kind==='ui'?<SvlCommandUi key={i} title={part.title} components={part.components} onDraft={composeSuggestion}/>:<p key={i} role="status" className="text-amber-300 text-xs">Blok odrzucony: brak bezpiecznego schematu lub niezależnie potwierdzonych danych. Rzeczywiste raporty są w Operacjach serwera.</p>) : <FormattedMessage content={msg.content} />}
                 {msg.role==='assistant'&& msg.fallbackUsed && <p className="mt-2 text-xs text-amber-300">Użyto dostawcy zapasowego{msg.fallbackReason ? `: ${msg.fallbackReason}` : '.'}</p>}
                 {msg.role==='assistant'&& msg.content&&<div className="flex flex-wrap gap-2 items-center mt-3">
                   <SdkButton type="button" color="secondary" variant="outline" pill={false} size="md" className="bastilla-sdk-action" onClick={()=>void copyReply(msg.id,msg.content)}><Copy className="w-3.5 h-3.5" aria-hidden="true"/> Kopiuj</SdkButton>
@@ -457,7 +459,7 @@ export function AgentChatPanel({
                                 <span className="inline-flex items-center gap-1.5 text-sky-300">
                                   <Terminal className="w-3 h-3" />
                                   {d.tool}: {d.command}
-                                  <SdkBadge color={({ok:'success',blocked:'warning',error:'danger',unknown:'secondary'} as const)[receiptState(d.exitCode)]} variant="outline">{({ok:'OK',blocked:'Zablokowano',error:'Błąd',unknown:'Brak wyniku'})[receiptState(d.exitCode)]}</SdkBadge>
+                                  <SdkBadge color={({ok:'success',blocked:'warning',error:'danger',unknown:'secondary'} as const)[receiptState(d.exitCode)]} variant="outline">{d.tool==='plus_tool_proposal'&&d.exitCode===0?'PLAN (bez wykonania)':({ok:'OK',blocked:'Zablokowano',error:'Błąd',unknown:'Brak wyniku'})[receiptState(d.exitCode)]}</SdkBadge>
                                 </span>
                                 <span className="text-slate-400 tabular-nums">
                                   host={d.hostId} · exit={d.exitCode} · {d.durationMs} ms

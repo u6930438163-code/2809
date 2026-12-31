@@ -11,6 +11,7 @@ type Definition={type:'function';name:string;description:string;parameters:Schem
 const definition=(name:string,description:string,properties:Record<string,unknown>={},required:string[]=[]):Definition=>({type:'function',name,description,parameters:{type:'object',properties,required,additionalProperties:false}});
 const adminProperties=(actions:string[])=>({action:{type:'string',enum:actions},package:{type:'string',maxLength:100},unit:{type:'string',maxLength:128}});
 export const PLUS_CHAT_TOOLS = [
+  definition('plus_tool_proposal','When no suitable authorized tool exists, propose a new scoped tool or alternative plan. Returns a plan ONLY; never execute code or claim success.',{goal:{type:'string',maxLength:200},candidate:{type:'string',maxLength:120},steps:{type:'array',items:{type:'string',maxLength:300},maxItems:8},requirements:{type:'string',maxLength:600},verification:{type:'string',maxLength:600}},['goal','candidate','steps','requirements','verification']),
   definition('plus_admin_read','Read real metadata from the opt-in local Debian 13 root broker, not a shell. No mutations.',adminProperties(ADMIN_READ_ACTIONS),['action']),
   definition('plus_admin_plan','Plan one typed Debian package/service operation. No mutation; the actual owner must grant the request ID in a trusted root terminal.',adminProperties(ADMIN_MUTATION_ACTIONS),['action']),
   definition('plus_admin_execute','Execute only the exact already owner-granted action and explicit requestId from the latest operator message. No root shell and no permission changes.',{...adminProperties(ADMIN_MUTATION_ACTIONS),requestId:{type:'string',pattern:'^[a-f0-9]{32}$'}},['action','requestId']),
@@ -69,6 +70,11 @@ export function createPlusChatExecutor(names:Set<string>,requestId:string,deps:D
         usedWrites.add(name);
       }
       switch(name){
+        case 'plus_tool_proposal': {
+          const bounded=(v:unknown,n:number)=>typeof v==='string'&&v.trim().length>0&&v.length<=n;
+          if(Object.keys(args).length!==5||!bounded(args.goal,200)||!bounded(args.candidate,120)||!bounded(args.requirements,600)||!bounded(args.verification,600)||!Array.isArray(args.steps)||args.steps.length<1||args.steps.length>8||!args.steps.every(x=>bounded(x,300)))return done({ok:false,code:'INVALID_TOOL_PROPOSAL'},false);
+          return done({ok:true,state:'PLAN_ONLY',executed:false,proposal:{goal:args.goal,candidate:args.candidate,steps:args.steps,requirements:args.requirements,verification:args.verification},nextStep:'Review and implement in isolated test workspace.'},true);
+        }
         case 'plus_admin_read':
         case 'plus_admin_plan':
         case 'plus_admin_execute': {

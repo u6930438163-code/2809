@@ -388,7 +388,7 @@ async function bootstrap() {
       };
       saveChatMessage(aiMsg);
       linkChatTurn(aiMsg.id, userId);
-      upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
+      if (reply.modelId !== 'none') upsertAgentMemory('last_active_model', `${reply.provider} / ${reply.modelId}`);
       bastillaGitHubAutoSync.notifyWorkspaceChange('ai-chat');
 
       res.json({

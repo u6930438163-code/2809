@@ -1,3 +1,4 @@
+import { isFixedSvlDiagnostic } from './diagnosticCatalog';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
 import { generatePlusDocument } from './plusDocuments';
@@ -397,6 +398,10 @@ export async function callMcpTool(
 }> {
   const started = Date.now();
   const cfg = loadServerConfig();
+  // Guard before any remote forwarding. Untrusted model text must not become arbitrary shell.
+  if ((name==='exec_diagnostic_command'||name==='subagent_enqueue_task')&&!isFixedSvlDiagnostic(args.command)) {
+    return {ok:false,output:{error:'Polecenie poza katalogiem bezpiecznej diagnostyki. Użyj autoryzowanego terminala lub lokalnego Admin Gate.',code:'DIAGNOSTIC_NOT_ALLOWLISTED'},durationMs:Date.now()-started,hostId:'bastilla-policy',exitCode:126,command:name};
+  }
 
   // Forward to remote ebon_hawk_28 via Direct MCP or Hybrid SSH→MCP tunnel (skipping local-only / edge tools)
   if (

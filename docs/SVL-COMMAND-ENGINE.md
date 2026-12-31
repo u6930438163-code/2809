@@ -1,0 +1,13 @@
+# SVL System / Bastilla Universal Command Engine
+Reference: public user repository mmitek515-netizen/SVL_System at 47e5614480e15f44ec46c639d26604b2abe42da6, specifically its command and SvlChatUi patterns. This implementation preserves the user's existing Bastilla UI, model and provider, with original bounded code and no unsafe execution from model text.
+
+## Two paths
+- Ordinary language: every authenticated operator turn receives a safe read-only capability catalog even without a keyword. The model chooses a relevant real tool, or can return a typed proposal for a missing tool (PLAN_ONLY, executed=false). Explicit, narrowly scoped sensitive SI+ requests remain isolated. If a slash command is not directly supported, the model can interpret the goal and propose a safe alternative; offline it reports the actual limitation. Never call arbitrary shell or automatically retry ambiguous mutations.
+- Explicit commands: /status, /tools, /exec uptime, !uptime, /exec uname -r, /exec free -h, /propose package.install jq, /approve ID package.install jq. These produce local tool receipts without pretending model inference. Admin approval MUST already exist in the root-owned local broker; chat itself does not grant privileges.
+- SVL declarative model UI: controls (buttons, local forms, checkbox, slider, text input, select, tabs, accordion etc.) are untrusted proposals, never telemetry. Interactions only prepare draft text; no auto-send, HTML, JavaScript, direct links or arbitrary command execution. Status, metrics, tables, terminal and progress must come from actual trusted tool receipts rather than model-rendered values. Unsupported/data-bearing blocks are visibly rejected in favor of real Holo-Log.
+- Existing text-only private MAIN relay remains text only. Full 2810 backend supports this feature after the actual new build is deployed. No conformance claim for a missing host.
+
+## Evidence
+The execution receipt contains actual tool, host, command, status, duration and bounded redacted result. No model is marked used for explicit command engine. Actual local smoke: /exec uptime ran with exit 0 on the test sandbox; no independent Debian host claim. Code tests include malformed slash input, command injection, root approval binding, unavailable tool, natural language even without keyword, UI block validation and offline help. No paid resource required.
+
+Bastilla proposed intent → capability → plan → tool → evidence → repair; a proposal is intentionally labeled unexecuted. In future, connect verified task checkpoint/evidence to existing SQLite WAL daemon on a real host, without pretending a proposal is an executed operation.
