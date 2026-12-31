@@ -1,3 +1,4 @@
+import { harmonizeContext, phaseScore } from './ai_core_ars360';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { project0D, sphere0D } from './project0D';
@@ -99,6 +100,9 @@ test('0D: spherical vs linear scores on all 9330 histories of 1–5 turns', () =
       const linear = a/2 - Math.max(0,b/2) >= 0.25 ? 'dysk'
         : b/2 - Math.max(0,a/2) >= 0.25 ? 'pamięć RAM' : null;
       const result = project0D(next, 'A teraz?');
+      const live = harmonizeContext(next, 'A teraz?');
+      assert.equal(live.topic, result.topic);
+      assert.ok(live.vector.every((v, i) => Math.abs(v-result.vector[i]) < 1e-10));
       total++;
       if (Math.abs(result.vector[0]-a/2)>1e-10 || Math.abs(result.vector[1]-b/2)>1e-10) scores++;
       if (result.topic !== linear) decisions++;
@@ -107,4 +111,42 @@ test('0D: spherical vs linear scores on all 9330 histories of 1–5 turns', () =
   }
   walk([],0,0);
   assert.deepEqual({total,scores,decisions}, {total:9330,scores:8500,decisions:620});
+});
+
+test('0D: bounded signed scores and a stable zero', () => {
+  for (let p = 0; p <= 16; p++) for (let n = 0; n <= 16; n++) {
+    const value = phaseScore(p,n);
+    assert.ok(Math.abs(value) <= p+n);
+    assert.ok(Math.abs(value+phaseScore(n,p)) < 1e-10);
+    if (p === n) assert.equal(value,0);
+  }
+  assert.equal(phaseScore(Infinity,1),0);
+  assert.equal(phaseScore(-1,0),0);
+});
+
+test('0D: only the fixed label reaches the current model input', () => {
+  function last(content: string, question = 'A teraz?') {
+    const input = buildGeminiStepListInput([{role:'user', content}], question);
+    return typeof input === 'string' ? input : input[input.length-1].content[0].text;
+  }
+  const memory = last('nie dysk, tylko RAM');
+  const disk = last('nie RAM, tylko dysk');
+  assert.match(memory, /temat pytania: pamięć RAM\./);
+  assert.match(disk, /temat pytania: dysk\./);
+  assert.equal(last('dysk i RAM'), 'A teraz?');
+  assert.equal(last('RAM','Która godzina?'), 'Która godzina?');
+  assert.equal(last('dyskusja o herbacie'), 'A teraz?');
+  assert.equal(last('modelka'), 'A teraz?');
+  assert.equal(last('bez pamięci RAM'), 'A teraz?');
+  assert.equal(last('RAM SECRET_MARKER'), memory);
+});
+
+test('0D: no cross-session focus, unresolved conflicts and expiry', () => {
+  const turn = (content:string) => ({role:'user', content});
+  assert.equal(harmonizeContext([turn('dysk i RAM')], 'A teraz?').status, 'AMBIGUOUS');
+  assert.equal(harmonizeContext([turn('dysk')], 'A teraz?').status, 'FOCUSED');
+  assert.equal(harmonizeContext([turn('RAM')], 'Pogoda').status, 'DIRECT');
+  assert.equal(harmonizeContext([], 'A teraz?').topic, null);
+  const old = [turn('dysk'), ...Array(10).fill({role:'assistant',content:'RAM'})];
+  assert.equal(harmonizeContext(old, 'A teraz?').topic, null);
 });
