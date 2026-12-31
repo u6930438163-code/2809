@@ -256,5 +256,35 @@ export function getProvisioningArtifacts(): ProvisioningArtifact[] {
         '# Brak deploy/cloudflare/cloudflared-config.yml'
       ),
     },
+    {
+      id: 'oracle-migrate-script',
+      filename: 'oracle/migrate-oracle-instance.sh',
+      title: 'Instalator Oracle Cloud Always Free (ARM64 Ampere A1 / AMD64 Micro)',
+      description:
+        'Idempotentny skrypt dla Debian/Ubuntu/Oracle Linux: tworzy swap na małych VM, instaluje Node 22 + Nginx + systemd, otwiera firewall OCI i uruchamia SYSTEM 2810.',
+      content: readDeployFile(
+        'oracle/migrate-oracle-instance.sh',
+        '# Brak deploy/oracle/migrate-oracle-instance.sh'
+      ),
+    },
+    {
+      id: 'oracle-cloud-init',
+      filename: 'oracle/cloud-init-oracle-debian13.yaml',
+      title: 'Cloud-Init User-Data — Oracle Cloud (OCI Always Free)',
+      description:
+        'Szablon Cloud-Init do wklejenia przy tworzeniu instancji w konsoli OCI (konto bastilla-agent, Node 22, Nginx, firewall OCI, repozytorium 2809/main).',
+      content: readDeployFile(
+        'oracle/cloud-init-oracle-debian13.yaml',
+        '# Brak deploy/oracle/cloud-init-oracle-debian13.yaml'
+      ),
+    },
+    {
+      id: 'oracle-readme',
+      filename: 'oracle/README_ORACLE.md',
+      title: 'Instrukcja migracji do Oracle Cloud Always Free (Krok po kroku)',
+      description:
+        'Przewodnik utworzenia darmowej instancji OCI Always Free, konfiguracji reguł VCN/iptables oraz uruchomienia migracji 1-kliknięciem lub ręcznie.',
+      content: readDeployFile('oracle/README_ORACLE.md', '# Brak deploy/oracle/README_ORACLE.md'),
+    },
   ];
 }
