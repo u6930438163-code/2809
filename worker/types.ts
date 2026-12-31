@@ -49,15 +49,47 @@ export interface CfExecutionContext {
   passThroughOnException(): void;
 }
 
+export interface CfKvNamespace {
+  get(key: string, type?: 'text' | 'json'): Promise<unknown>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list(options?: { prefix?: string; limit?: number }): Promise<{ keys: Array<{ name: string; expiration?: number }> }>;
+}
+
+export interface CfD1Result<T = Record<string, unknown>> {
+  results?: T[];
+  success: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export interface CfD1PreparedStatement {
+  bind(...values: unknown[]): CfD1PreparedStatement;
+  all<T = Record<string, unknown>>(): Promise<CfD1Result<T>>;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  run(): Promise<CfD1Result>;
+}
+
+export interface CfD1Database {
+  prepare(query: string): CfD1PreparedStatement;
+}
+
+export interface CfWorkersAi {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface System2810Env {
   ASSETS?: CfFetcher;
   SYSTEM_2810_DO?: CfDurableObjectNamespace;
+  SYSTEM_2810_KV?: CfKvNamespace;
+  SYSTEM_2810_DB?: CfD1Database;
+  AI?: CfWorkersAi;
 
   CLOUDFLARE_WORKER_NAME?: string;
   GITHUB_REPOSITORY?: string;
   GITHUB_BRANCH?: string;
   LEGACY_WORKER_URL?: string;
   CLOUDFLARE_ALLOWED_ORIGINS?: string;
+  WORKERS_AI_MODEL?: string;
 
   // Worker Secrets (never committed to repo)
   OPERATOR_TOKEN?: string;
