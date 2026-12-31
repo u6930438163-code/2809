@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { installPlusRoutes } from './server/plusRoutes';
 import { continueText } from './server/ai';
 import { appendReply, linkChatTurn, readChatTurn } from './server/store';
 import { statfsSync } from 'node:fs';
@@ -102,6 +103,7 @@ async function bootstrap() {
   });
 
   app.use(express.json({ limit: '4mb' }));
+  const plus = installPlusRoutes(app);
 
   const previewRelay = createPreviewRelayAgent(async (question, context) => {
     const prompt = context
@@ -1183,6 +1185,7 @@ async function bootstrap() {
   });
 
   server.on('close', () => {
+    plus.stop();
     background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
@@ -1190,6 +1193,7 @@ async function bootstrap() {
   });
 
   const stopRelayOnSignal = () => {
+    plus.stop();
     background.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();

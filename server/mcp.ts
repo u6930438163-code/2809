@@ -1,3 +1,6 @@
+import { generatePlusDocument } from './plusDocuments';
+import { cachePlusArtifact } from './plusArtifacts';
+import { getPlusDevopsStatus, auditPlusDependencies } from './plusDevops';
 import { makePdf, templates, type Project } from '../src/lib/pdfProject';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -57,6 +60,10 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
+  { name:'plus_document_generate', description:'Generate a real downloadable document (PDF/DOCX/XLSX/HTML/CSV) only when the user requests it. Returns artifact ID; operator downloads from Narzędzia SI+ > Dokumenty. Never include secret values.', inputSchema:{type:'object',properties:{format:{type:'string',enum:['pdf','docx','xlsx','html','csv']},title:{type:'string',maxLength:140},body:{type:'string',maxLength:30000}},required:['format','title','body'],additionalProperties:false},requiresRole:'bastilla-agent' },
+  { name:'plus_github_status', description:'Read actual GitHub 2809/main repository metadata and CI workflow status; no writes or deployment.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent' },
+  { name:'plus_cve_audit', description:'Check locked npm dependency versions against OSV advisories; no source code or OS audit; no changes.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent' },
+
   { name: 'pdf_generate', description: 'Generate a PDF from Markdown and return bounded base64 data with SHA-256.', inputSchema: { type: 'object', properties: { title: {type:'string', maxLength:200}, author:{type:'string',maxLength:200}, body:{type:'string',maxLength:30000}, theme:{type:'string',enum:Object.keys(templates)} }, required:['title','body'], additionalProperties:false }, requiresRole:'bastilla-agent' },
   {
     name: 'host_inspect',
@@ -368,7 +375,7 @@ const BLOCKED_COMMAND_PATTERNS = [
   /\breboot\b/i,
   /\bprintenv\b/i,
   /env\s*$/i,
-  /GEMINI_API_KEY|GPT_OSS_API_KEY|EBON_HAWK_28_SSH_PRIVATE_KEY|EBON_HAWK_28_MCP_TOKEN|ALEX_1_SSH_PRIVATE_KEY|ALEX_1_MCP_TOKEN|RELAY_AGENT_TOKEN|MCP_AUTH_TOKEN|CF_EDGE_MCP_TOKEN|BACKEND_AUTH_TOKEN|MCP_WRITE_TOKEN|RELAY_CHATGPT_TOKEN/i,
+  /GEMINI_API_KEY|GPT_OSS_API_KEY|EBON_HAWK_28_SSH_PRIVATE_KEY|EBON_HAWK_28_MCP_TOKEN|ALEX_1_SSH_PRIVATE_KEY|ALEX_1_MCP_TOKEN|RELAY_AGENT_TOKEN|MCP_AUTH_TOKEN|CF_EDGE_MCP_TOKEN|BACKEND_AUTH_TOKEN|MCP_WRITE_TOKEN|RELAY_CHATGPT_TOKEN|GMAIL_CLIENT_SECRET|GMAIL_REFRESH_TOKEN/i,
 ];
 
 export async function callMcpTool(
@@ -393,7 +400,8 @@ export async function callMcpTool(
     name !== 'system_2810_status' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
-    !name.startsWith('si2809_')
+    !name.startsWith('si2809_') &&
+    !name.startsWith('plus_')
   ) {
     const remoteRes = await callRemoteVesselMcpTool(name, args, timeoutMs, cfg);
     if (remoteRes) {
@@ -409,6 +417,18 @@ export async function callMcpTool(
   }
 
   switch (name) {
+    case 'plus_document_generate':
+    case 'plus_github_status':
+    case 'plus_cve_audit': {
+      try {
+        const output = name === 'plus_document_generate'
+          ? { ok:true, artifact:cachePlusArtifact(await generatePlusDocument({format:args.format,title:args.title,body:args.body})) }
+          : name === 'plus_github_status' ? await getPlusDevopsStatus() : await auditPlusDependencies();
+        return {ok:output.ok, output, durationMs:Date.now()-started,hostId:'workspace',exitCode:output.ok?0:1,command:name};
+      } catch {
+        return {ok:false,output:{ok:false,code:'PLUS_TOOL_FAILED'},durationMs:Date.now()-started,hostId:'workspace',exitCode:1,command:name};
+      }
+    }
     case 'pdf_generate': {
       const title = args.title;
       const body = args.body;

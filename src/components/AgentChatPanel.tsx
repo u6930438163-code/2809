@@ -1,3 +1,4 @@
+import { PlusToolsPanel } from './PlusToolsPanel';
 import { PdfStudio } from './PdfStudio';
 import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
@@ -308,6 +309,7 @@ export function AgentChatPanel({
       <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0F17]/60">
         <span className="text-xs text-slate-400 mr-1">Szybki start:</span>
         <PdfStudio />
+        <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
