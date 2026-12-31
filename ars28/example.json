@@ -1,0 +1,22 @@
+{
+  "space": {
+    "nodes": [
+      {"id":"A","position":[0,0,0],"state":"PASS"},
+      {"id":"B","position":[1,0,0],"state":"PASS"},
+      {"id":"C","position":[2,0,0],"state":"PASS"},
+      {"id":"X","position":[0,1,0],"state":"UNKNOWN"}
+    ],
+    "edges": [
+      {"from":"A","to":"B","cost":5},
+      {"from":"B","to":"C","cost":7},
+      {"from":"A","to":"X","cost":1},
+      {"from":"X","to":"C","cost":1}
+    ]
+  },
+  "goal":{"kind":"route","from":"A","to":"C"},
+  "candidates":[
+    [{"op":"link","from":"A","to":"C","cost":9}],
+    [{"op":"link","from":"A","to":"C","cost":3}],
+    [{"op":"rotate","axis":"z","quarterTurns":1}]
+  ]
+}

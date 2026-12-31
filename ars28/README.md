@@ -1,0 +1,64 @@
+# ARS28 — cyfrowa przestrzeń relacji
+ARS28 is a deterministic engine that changes an explicit computational relation
+graph, searches authorized candidate transformations and compares the resulting
+objective. It does not manipulate physical spacetime, alter neural weights,
+confer consciousness, execute arbitrary shell commands or change a host.
+It is an open, bounded tool: the language model may translate a user's goal to
+the typed plan contract, but unknown operations are rejected and no proposal
+automatically changes the production application.
+
+## Architecture
+- **Point 0D**: canonical graph SHA-256, independent of input order.
+- **Sphere**: PASS nodes. **Antisphere**: FAIL, UNKNOWN, CONFLICT (preserved
+  separately). Topology/geometry may not upgrade an evidence state.
+- Exact integer 3D coordinates, quarter-turn rotation, translation, scale.
+- Link/unlink weighted directed relations; shortest path only through PASS
+  nodes; deterministic tie-break. Compactness uses exact bounded squared
+  distances. Refuse out-of-range or unsafe numbers rather than round them.
+- Evaluate up to 64 explicitly listed candidate plans (max 32 operations
+  each), approve only exact objective improvement. Every proposal contains
+  before/after hashes and replay-verified rollback. `applied=false` means the
+  computation returned a proposal rather than mutating live state.
+- All inputs are caller-supplied abstract graph data, not verified remote
+  telemetry. The operator is responsible for ensuring candidates represent
+  admissible relationships.
+
+## Use from the chat
+In the authenticated Bastilla operator chat, start a natural-language request
+with **ARS28**, e.g. “ARS28, znajdź najtańszą ścieżkę A→C przez te węzły…”.
+Supply graph, goal and candidate constraints; if missing, the model should
+request them rather than claim a change. The only model-callable tool for this
+turn is `ars28_plan`, and the forced host-operation preflight is disabled.
+`ARS28 status` is a deterministic diagnostic (no provider call).
+`ARS28 { ... }` directly accepts the same JSON schema as `optimize` below,
+bypassing the model. The authenticated text relay can use these explicit
+bounded data commands from the **current question**, not from attached context.
+The main backend must be restarted on the new commit before live use.
+
+## Offline / CLI
+```sh
+npm run ars28 -- inspect graph.json
+npm run ars28 -- optimize example.json
+npm run ars28 -- command command.json
+npm run ars28 -- apply operations.json
+npm run ars28 -- rollback rollback.json
+```
+JSON is output to stdout; the CLI does not write or overwrite any graph file.
+The user chooses where to store the transaction. A command input has
+`{"space":{...},"command":"przesuń o 5 -2 0"}`. Other supported direct text
+commands: `obróć wokół z o 90 stopni`, `połącz A -> C koszt 3`,
+`rozłącz A -> C`. The grammar returns PLAN_REQUIRED for unknown text.
+The arbitrary natural-language pathway is a proposed typed plan, not arbitrary
+program execution. JSON commands allow the full reviewed operator set.
+
+**Example**: see example.json. The baseline cost is 12, best candidate cost 3;
+the UNKNOWN shortcut is excluded. This is a local abstract-data benchmark,
+not a network, scientific or neural-intelligence result.
+
+## Tests
+9 core tests including 4096 directed 4-node graphs compared with independent
+path enumeration, 3000 quarter-turn identities, rollback, invalid inputs,
+ordering, and sphere/antisphere invariants. 4 integration tests verify exact
+operator chat, private relay context isolation, exclusive tool selection and
+local MCP invocation. Existing AI chat regressions remain intact. Provider
+round-trip integration tests use a stub, not a live Gemini completion.
