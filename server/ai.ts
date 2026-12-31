@@ -851,10 +851,42 @@ export async function runAgentChatTurn(params: {
   readOnlyNetworkQuestion?: string;
   readOnlyGmailStatusQuestion?: string;
   readOnlySyncStatusQuestion?: string;
+  readOnlyArs28Question?: string;
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
-  const syncQuestion = (params.readOnlySyncStatusQuestion ?? (params.operatorChat === true ? params.message : '')).trim();
+  const ars28Question = params.readOnlyArs28Question ?? (params.operatorChat === true ? params.message : '');
+  const ars28Intent = params.operatorChat === true && params.allowTools !== false && ars28DigitalIntent(params.message);
+  const ars28Started = Date.now();
+  const parameterRequest = ars28ParameterQuestion(ars28Question);
+  const ars28Result = parameterRequest
+    ? { ok: true, ...(await inspectArs28Parameters({ configured: Boolean(cfg.geminiApiKey), verification: cachedVerification })) }
+    : explicitArs28Question(ars28Question);
+  if (ars28Result !== null) {
+    const content = JSON.stringify(ars28Result);
+    return {
+      content,
+      provider: 'Local ARS28 digital relation engine',
+      modelId: 'none (deterministic computation)',
+      requestedAgent: 'Bastilla Mitek · ARS28',
+      fallbackUsed: false,
+      fallbackReason: null,
+      needsContinuation: false,
+      exclusiveEngine: false,
+      latencyMs: Date.now() - ars28Started,
+      executionDetails: [
+        {
+          tool: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
+          command: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
+          hostId: 'application-host',
+          exitCode: ars28Result.ok ? 0 : 1,
+          durationMs: Date.now() - ars28Started,
+          output: content,
+        },
+      ],
+    };
+  }
+  const syncQuestion = ars28Intent ? '' : (params.readOnlySyncStatusQuestion ?? (params.operatorChat === true ? params.message : '')).trim();
   if (/^(?:status synchronizacji|status github sync|runtime status)[.!?]?$/i.test(syncQuestion)) {
     const started = Date.now();
     const status = bastillaGitHubAutoSync.getStatus();
@@ -891,21 +923,38 @@ export async function runAgentChatTurn(params: {
       ],
     };
   }
-  const gmailMode=parseGmailDiagnostic(params.readOnlyGmailStatusQuestion ?? (params.operatorChat===true?params.message:''), params.operatorChat===true);
-  if(gmailMode) {
-    const started=Date.now();
-    const result=await diagnosePlusGmail({},gmailMode);
-    const explanation=result.ok?'Autoryzacja Gmail potwierdzona przez Google API.': 'Gmail: '+result.code+(result.missing.length?' — wymagane Secrets: '+result.missing.join(', '):'');
-    const count='unreadFoundUpToFive' in result?'\nNieprzeczytane w skrzynce (maks. 5 wykrytych): '+result.unreadFoundUpToFive:'';
-    const name=gmailMode==='count'?'plus_gmail_unread_summary':'plus_gmail_connection';
-    return {content:explanation+count+'\nZakres: metadane tylko do odczytu. Wysyłanie wyłączone.',
-      provider:'Gmail OAuth diagnostic',modelId:'none (real API status)',requestedAgent:'Bastilla Mitek · Gmail',
-      fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:false,latencyMs:Date.now()-started,
-      executionDetails:[{tool:name,command:name,durationMs:Date.now()-started,hostId:'operator-local',exitCode:result.ok?0:1,output:JSON.stringify(result)}]};
+  const gmailMode = ars28Intent ? null : parseGmailDiagnostic(params.readOnlyGmailStatusQuestion ?? (params.operatorChat === true ? params.message : ''), params.operatorChat === true);
+  if (gmailMode) {
+    const started = Date.now();
+    const result = await diagnosePlusGmail({}, gmailMode);
+    const explanation = result.ok ? 'Autoryzacja Gmail potwierdzona przez Google API.' : 'Gmail: ' + result.code + (result.missing.length ? ' — wymagane Secrets: ' + result.missing.join(', ') : '');
+    const count = 'unreadFoundUpToFive' in result ? '\nNieprzeczytane w skrzynce (maks. 5 wykrytych): ' + result.unreadFoundUpToFive : '';
+    const name = gmailMode === 'count' ? 'plus_gmail_unread_summary' : 'plus_gmail_connection';
+    return {
+      content: explanation + count + '\nZakres: metadane tylko do odczytu. Wysyłanie wyłączone.',
+      provider: 'Gmail OAuth diagnostic',
+      modelId: 'none (real API status)',
+      requestedAgent: 'Bastilla Mitek · Gmail',
+      fallbackUsed: false,
+      fallbackReason: null,
+      needsContinuation: false,
+      exclusiveEngine: false,
+      latencyMs: Date.now() - started,
+      executionDetails: [
+        {
+          tool: name,
+          command: name,
+          durationMs: Date.now() - started,
+          hostId: 'operator-local',
+          exitCode: result.ok ? 0 : 1,
+          output: JSON.stringify(result),
+        },
+      ],
+    };
   }
   // The text relay stays without system tools. Only an explicit, bounded,
   // read-only diagnostic or public-page read from the current question is routed.
-  const networkQuestion = params.readOnlyNetworkQuestion ?? (params.operatorChat === true ? params.message : '');
+  const networkQuestion = ars28Intent ? '' : (params.readOnlyNetworkQuestion ?? (params.operatorChat === true ? params.message : ''));
   const ping = parsePingRequest(networkQuestion);
   if (ping) {
     const result = await executePublicPing(ping.target);
