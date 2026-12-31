@@ -17,6 +17,9 @@ import { probeEbonHawk28Bridge } from './vesselBridge';
 
 import type { VllmExclusiveMode } from './config';
 
+export const BASTILLA_SOLE_CHAT_MODEL = 'gemini-3.5-flash-lite';
+export const BASTILLA_SOLE_CHAT_PROVIDER = 'Google Gemini API (Bastilla Mitek)';
+
 let cachedVerification: Priorytet0Verification | null = null;
 
 export interface VllmResolvedEndpoints {
@@ -696,55 +699,45 @@ async function probeGeminiFallback(cfg: ReturnType<typeof loadServerConfig>) {
     return {
       ok: false,
       latencyMs: null as number | null,
-      modelId: 'none',
+      modelId: BASTILLA_SOLE_CHAT_MODEL,
       error: 'Brak klucza GEMINI_API_KEY w zmiennych środowiskowych serwera.',
     };
   }
 
   const ai = createGeminiClient(cfg.geminiApiKey);
-  const candidates: Array<{ model: string; thinking: 'minimal' | 'low' }> = [
-    { model: 'gemini-3.5-flash-lite', thinking: 'minimal' },
-    { model: 'gemini-helium', thinking: 'minimal' },
-    { model: 'gemini-4-hydrogen', thinking: 'low' },
-  ];
-
-  for (const item of candidates) {
-    const started = Date.now();
-    try {
-      const interaction = await ai.interactions.create({
-        model: item.model,
-        input: 'Odpowiedz jednym słowem: GOTOWY',
-        generation_config: { thinking_level: item.thinking },
-        store: false,
-      });
-      const latencyMs = Date.now() - started;
-      if (interaction.output_text) {
-        return {
-          ok: true,
-          latencyMs,
-          modelId: item.model,
-          error: null as string | null,
-        };
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (item.model === candidates[candidates.length - 1].model) {
-        return {
-          ok: false,
-          latencyMs: Date.now() - started,
-          modelId: item.model,
-          error: sanitizeOutput(msg, cfg),
-        };
-      }
+  const started = Date.now();
+  try {
+    const interaction = await ai.interactions.create({
+      model: BASTILLA_SOLE_CHAT_MODEL,
+      input: 'Odpowiedz jednym słowem: GOTOWY',
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+    });
+    const latencyMs = Date.now() - started;
+    const replyText = extractInteractionText(interaction);
+    if (replyText) {
+      return {
+        ok: true,
+        latencyMs,
+        modelId: BASTILLA_SOLE_CHAT_MODEL,
+        error: null as string | null,
+      };
     }
+    return {
+      ok: false,
+      latencyMs,
+      modelId: BASTILLA_SOLE_CHAT_MODEL,
+      error: 'Nie uzyskano odpowiedzi tekstowej z modelu gemini-3.5-flash-lite.',
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      modelId: BASTILLA_SOLE_CHAT_MODEL,
+      error: sanitizeOutput(msg, cfg),
+    };
   }
-
-  return {
-    ok: false,
-    latencyMs: null,
-    modelId: 'gemini-3.5-flash-lite',
-    error: 'Nie uzyskano odpowiedzi z Gemini Interactions API.',
-  };
 }
 
 export async function runPriorytet0Verification(
@@ -794,94 +787,38 @@ export async function runPriorytet0Verification(
     vesselStatus = 'UNREACHABLE';
   }
 
-  // Probe Primary GPT-OSS 20B first; fall back to Gemini only if unavailable
-  const gptProbe = await probeGptOssEndpoint(cfg);
-  let result: Priorytet0Verification;
-
-  if (gptProbe.ok) {
-    result = {
-      API_CONNECTION_STATUS: 'CONNECTED',
-      AUTHENTICATION_STATUS: 'AUTHENTICATED',
-      ACTUAL_PROVIDER: gptProbe.provider,
-      ACTUAL_MODEL_ID: gptProbe.modelId,
-      AGENT_CONNECTION_STATUS: 'GPT_OSS_ACTIVE',
-      MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
-      EBON_HAWK_28_CONNECTION_STATUS: vesselStatus,
-      EXECUTION_ENVIRONMENT: `${infra.environmentClass} (${infra.virtualization} · ${infra.osName})`,
-      REAL_RESPONSE_LATENCY: `${gptProbe.latencyMs} ms`,
-      latencyMs: gptProbe.latencyMs,
-      primaryAgentConfigured: true,
-      primaryAgentError: null,
-      fallbackActive: false,
-      environmentClass: infra.environmentClass,
-      sshConnected,
-      mcpConnected,
-      graphicsDesktopUrl: cfg.vesselNovncUrl || null,
-      secrets,
-      checkedAt: new Date().toISOString(),
-    };
-  } else if (
-    cfg.vllmExclusiveMode === 'strict' ||
-    (cfg.vllmExclusiveMode === 'auto' &&
-      Boolean(verifiedVllmLock && verifiedVllmLock.endpoint === cfg.gptOssBaseUrl))
-  ) {
-    result = {
-      API_CONNECTION_STATUS: isVllmEndpointConfigured(cfg) ? 'ERROR' : 'UNCONFIGURED',
-      AUTHENTICATION_STATUS: isVllmEndpointConfigured(cfg) ? 'AUTH_FAILED' : 'MISSING_KEY',
-      ACTUAL_PROVIDER: 'vLLM (Exclusive Lock — Fallback Disabled)',
-      ACTUAL_MODEL_ID: cfg.gptOssModel,
-      AGENT_CONNECTION_STATUS: 'OFFLINE',
-      MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
-      EBON_HAWK_28_CONNECTION_STATUS: vesselStatus,
-      EXECUTION_ENVIRONMENT: `${infra.environmentClass} (${infra.virtualization} · ${infra.osName})`,
-      REAL_RESPONSE_LATENCY:
-        gptProbe.latencyMs !== null ? `${gptProbe.latencyMs} ms` : 'unavailable',
-      latencyMs: gptProbe.latencyMs,
-      primaryAgentConfigured: isVllmEndpointConfigured(cfg),
-      primaryAgentError: gptProbe.error,
-      fallbackActive: false,
-      environmentClass: infra.environmentClass,
-      sshConnected,
-      mcpConnected,
-      graphicsDesktopUrl: cfg.vesselNovncUrl || null,
-      secrets,
-      checkedAt: new Date().toISOString(),
-    };
-  } else {
-    const gemProbe = await probeGeminiFallback(cfg);
-    result = {
-      API_CONNECTION_STATUS: gemProbe.ok
-        ? 'FALLBACK_CONNECTED'
-        : cfg.geminiApiKey
-        ? 'ERROR'
-        : 'UNCONFIGURED',
-      AUTHENTICATION_STATUS: gemProbe.ok
-        ? 'AUTHENTICATED'
-        : cfg.geminiApiKey
-        ? 'AUTH_FAILED'
-        : 'MISSING_KEY',
-      ACTUAL_PROVIDER: gemProbe.ok ? 'Google Gemini API (Fallback)' : 'Unavailable',
-      ACTUAL_MODEL_ID: gemProbe.ok ? gemProbe.modelId : 'none',
-      AGENT_CONNECTION_STATUS: gemProbe.ok ? 'GEMINI_FALLBACK_ACTIVE' : 'OFFLINE',
-      MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
-      EBON_HAWK_28_CONNECTION_STATUS: vesselStatus,
-      EXECUTION_ENVIRONMENT: `${infra.environmentClass} (${infra.virtualization} · ${infra.osName})`,
-      REAL_RESPONSE_LATENCY:
-        gemProbe.latencyMs !== null ? `${gemProbe.latencyMs} ms` : 'unavailable',
-      latencyMs: gemProbe.latencyMs,
-      primaryAgentConfigured: Boolean(
-        isVllmEndpointConfigured(cfg) || (cfg.cloudflareAccountId && cfg.cloudflareApiToken)
-      ),
-      primaryAgentError: gptProbe.error,
-      fallbackActive: gemProbe.ok,
-      environmentClass: infra.environmentClass,
-      sshConnected,
-      mcpConnected,
-      graphicsDesktopUrl: cfg.vesselNovncUrl || null,
-      secrets,
-      checkedAt: new Date().toISOString(),
-    };
-  }
+  // Sole active Bastilla Mitek chat engine: Google Gemini 3.5 Flash-Lite
+  const gemProbe = await probeGeminiFallback(cfg);
+  const result: Priorytet0Verification = {
+    API_CONNECTION_STATUS: gemProbe.ok
+      ? 'CONNECTED'
+      : cfg.geminiApiKey
+      ? 'ERROR'
+      : 'UNCONFIGURED',
+    AUTHENTICATION_STATUS: gemProbe.ok
+      ? 'AUTHENTICATED'
+      : cfg.geminiApiKey
+      ? 'AUTH_FAILED'
+      : 'MISSING_KEY',
+    ACTUAL_PROVIDER: gemProbe.ok ? BASTILLA_SOLE_CHAT_PROVIDER : 'Unavailable',
+    ACTUAL_MODEL_ID: gemProbe.ok ? BASTILLA_SOLE_CHAT_MODEL : 'none',
+    AGENT_CONNECTION_STATUS: gemProbe.ok ? 'GEMINI_ACTIVE' : 'OFFLINE',
+    MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
+    EBON_HAWK_28_CONNECTION_STATUS: vesselStatus,
+    EXECUTION_ENVIRONMENT: `${infra.environmentClass} (${infra.virtualization} · ${infra.osName})`,
+    REAL_RESPONSE_LATENCY:
+      gemProbe.latencyMs !== null ? `${gemProbe.latencyMs} ms` : 'unavailable',
+    latencyMs: gemProbe.latencyMs,
+    primaryAgentConfigured: Boolean(cfg.geminiApiKey),
+    primaryAgentError: gemProbe.ok ? null : gemProbe.error,
+    fallbackActive: false,
+    environmentClass: infra.environmentClass,
+    sshConnected,
+    mcpConnected,
+    graphicsDesktopUrl: cfg.vesselNovncUrl || null,
+    secrets,
+    checkedAt: new Date().toISOString(),
+  };
 
   cachedVerification = result;
   return result;
@@ -891,27 +828,39 @@ export async function runAgentChatTurn(params: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   preferPrimary?: boolean;
+  geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
-  const verification = await runPriorytet0Verification(false);
+  const verification: Priorytet0Verification = cachedVerification ?? {
+    API_CONNECTION_STATUS: cfg.geminiApiKey ? 'CONNECTED' : 'UNCONFIGURED',
+    AUTHENTICATION_STATUS: cfg.geminiApiKey ? 'AUTHENTICATED' : 'MISSING_KEY',
+    ACTUAL_PROVIDER: BASTILLA_SOLE_CHAT_PROVIDER,
+    ACTUAL_MODEL_ID: BASTILLA_SOLE_CHAT_MODEL,
+    AGENT_CONNECTION_STATUS: cfg.geminiApiKey ? 'GEMINI_ACTIVE' : 'OFFLINE',
+    MCP_TOOLS_AVAILABLE: MCP_TOOLS.map((t) => t.name),
+    EBON_HAWK_28_CONNECTION_STATUS: 'BLOCKED_MISSING_CREDENTIALS',
+    EXECUTION_ENVIRONMENT: 'CONTAINER_SANDBOX',
+    REAL_RESPONSE_LATENCY: 'ready',
+    latencyMs: null,
+    primaryAgentConfigured: Boolean(cfg.geminiApiKey),
+    primaryAgentError: null,
+    fallbackActive: false,
+    environmentClass: 'CONTAINER_SANDBOX',
+    secrets: [],
+    checkedAt: new Date().toISOString(),
+  };
   const executionDetails: ExecutionDetail[] = [];
 
   const useTools = shouldAttachSystemTools(params.message);
-  const vllmEndpoints = resolveVllmEndpoints(cfg.gptOssBaseUrl);
-  const vllmConfigured = isVllmEndpointConfigured(cfg);
-  const vllmLockMatches = Boolean(
-    verifiedVllmLock && vllmEndpoints && verifiedVllmLock.endpoint === vllmEndpoints.normalizedBaseUrl
-  );
-  const enforceExclusiveVllm =
-    cfg.vllmExclusiveMode === 'strict' || (cfg.vllmExclusiveMode === 'auto' && vllmLockMatches);
 
   const pdfHint = /\bpdf\b/i.test(params.message)
     ? '\nDla projektu PDF przygotuj pełny tekst do Studio PDF. Zacznij od # Tytuł, użyj ## dla sekcji, tabel Markdown i list z myślnikami. Wykresy procentowe zapisuj w osobnych wierszach jako @bar Nazwa 75% tylko na podstawie danych. Dostępne osobne wiersze: @trend Tytuł | 10, 12, 9 (2–24 liczby z kropką dziesiętną), @kpi Nazwa | Wartość (do trzech par), @source Tytuł | https://example.org/ oraz @qr https://example.org/. Używaj tylko rzeczywistych danych i sprawdzonych adresów. Oddziel założenia od wyników. Użytkownik generuje plik przyciskiem Utwórz PDF pod odpowiedzią. Nie deklaruj zapisania pliku.'
     : '';
-  const systemInstruction = buildBastillaMitekSystemInstruction(verification, {
-    conversationalMode: !useTools,
-    vllmExclusiveActive: enforceExclusiveVllm || (vllmConfigured && cfg.vllmExclusiveMode !== 'off'),
-  }) + pdfHint;
+  const systemInstruction =
+    buildBastillaMitekSystemInstruction(verification, {
+      conversationalMode: !useTools,
+      vllmExclusiveActive: false,
+    }) + pdfHint;
 
   const cleanHistory = (Array.isArray(params.history) ? params.history : [])
     .filter(
@@ -924,340 +873,27 @@ export async function runAgentChatTurn(params: {
     )
     .slice(-10);
 
-  // Route 0: Dispatch directly to ebon_hawk_28 Sovereign Subagent (Direct Agent URL or Hybrid SSH+MCP si_ask)
-  if (params.preferPrimary !== false) {
-    const shipDispatch = await dispatchCommandToEbonHawk28Subagent({
-      message: params.message + pdfHint,
-      history: cleanHistory,
-      cfg,
-    });
-    if (shipDispatch.handled) {
-      if (shipDispatch.error && !shipDispatch.reply) {
-        throw new Error(shipDispatch.error);
-      }
-      if (shipDispatch.reply) {
-        const provider = shipDispatch.provider || 'ebon_hawk_28 Subagent';
-        const modelId = shipDispatch.modelId || 'ebon_hawk_28-subagent';
-        const details = shipDispatch.executionDetails || [];
-        recordSubagentTurnTelemetry({ provider, modelId, toolsUsed: details });
-        return {
-          content: sanitizeOutput(shipDispatch.reply, cfg),
-          provider,
-          modelId,
-          requestedAgent: 'Bastilla Mitek (SOVEREIGN · ebon_hawk_28)',
-          fallbackUsed: false,
-          fallbackReason: null,
-          exclusiveEngine: true,
-          latencyMs: shipDispatch.latencyMs ?? 0,
-          executionDetails: details,
-        };
-      }
-    }
-  }
-
-  if (cfg.vllmExclusiveMode === 'strict' && !vllmConfigured) {
-    throw new Error(
-      'Tryb wyłączny VLLM_EXCLUSIVE_MODE=strict jest aktywny, ale brakuje VLLM_BASE_URL (oraz VLLM_API_KEY dla zdalnego hosta). Fallback do Gemini/Cloudflare jest zablokowany.'
-    );
-  }
-
-  const localSummary = (executionDetails: ExecutionDetail[], started: number) => ({
-    content: sanitizeOutput(buildFallbackToolSummary(executionDetails), cfg),
-    provider: 'Bastilla Mitek (lokalne podsumowanie)', modelId: 'bez modelu',
-    requestedAgent: 'Bastilla Mitek', fallbackUsed: false, fallbackReason: null,
-    needsContinuation: false, exclusiveEngine: enforceExclusiveVllm,
-    latencyMs: Date.now() - started, executionDetails,
+  const localSummary = (details: ExecutionDetail[], startedAt: number) => ({
+    content: sanitizeOutput(buildFallbackToolSummary(details), cfg),
+    provider: BASTILLA_SOLE_CHAT_PROVIDER,
+    modelId: BASTILLA_SOLE_CHAT_MODEL,
+    requestedAgent: `Bastilla Mitek · ${BASTILLA_SOLE_CHAT_MODEL}`,
+    fallbackUsed: false,
+    fallbackReason: null,
+    needsContinuation: false,
+    exclusiveEngine: true,
+    latencyMs: Date.now() - startedAt,
+    executionDetails: details,
   });
-  let fallbackCause = '';
-  // Primary & Exclusive Engine: vLLM OpenAI-compatible server on ebon_hawk_28
-  if (vllmConfigured && vllmEndpoints && (params.preferPrimary !== false || enforceExclusiveVllm)) {
-    const started = Date.now();
-    const headers = buildVllmAuthHeaders(cfg.gptOssApiKey);
-    const activeModelName =
-      vllmLockMatches && verifiedVllmLock?.modelId ? verifiedVllmLock.modelId : cfg.gptOssModel;
 
-    const openAiTools = BASTILLA_MITEK_TOOLS.map((t) => ({
-      type: 'function',
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      },
-    }));
-
-    const maxAttempts = enforceExclusiveVllm ? 2 : 1;
-    let lastVllmError = 'Serwer vLLM nie zwrócił odpowiedzi.';
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (attempt > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-      const conversation: Array<Record<string, unknown>> = [
-        { role: 'system', content: systemInstruction },
-        ...cleanHistory,
-        { role: 'user', content: params.message },
-      ];
-
-      try {
-        let openAiText = '';
-        let needsContinuation = false;
-        let modelUsed = activeModelName;
-        let roundFailed = false;
-
-        for (let round = 0; round < (useTools ? 5 : 1); round++) {
-          const bodyPayload: Record<string, unknown> = {
-            model: activeModelName,
-            messages: conversation,
-          };
-          if (useTools) {
-            bodyPayload.tools = openAiTools;
-            bodyPayload.tool_choice = 'auto';
-          }
-
-          const resp = await fetch(vllmEndpoints.chatCompletionsUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(120000),
-          });
-
-          if (!resp.ok) {
-            const errText = sanitizeOutput(await resp.text(), cfg).slice(0, 240);
-            lastVllmError = `HTTP ${resp.status}: ${errText}`;
-            roundFailed = true;
-            break;
-          }
-
-          const data = (await resp.json()) as {
-            model?: string;
-            choices?: Array<{
-              message?: {
-                content?: string | null;
-                tool_calls?: Array<{
-                  id?: string;
-                  function?: { name?: string; arguments?: string };
-                }>;
-              };
-            }>;
-          };
-
-          if (data.model) modelUsed = data.model;
-          const msg = data.choices?.[0]?.message;
-          if (!msg) {
-            lastVllmError = 'Serwer vLLM zwrócił odpowiedź bez pola choices[0].message.';
-            roundFailed = true;
-            break;
-          }
-
-          if (useTools && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-            conversation.push({
-              role: 'assistant',
-              content: msg.content || null,
-              tool_calls: msg.tool_calls,
-            });
-            for (const tc of msg.tool_calls) {
-              const toolName = tc.function?.name || '';
-              let parsedArgs: Record<string, unknown> = {};
-              try {
-                parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-              } catch {
-                parsedArgs = {};
-              }
-              const { output, detail } = await executeSubagentToolCall(toolName, parsedArgs);
-              executionDetails.push({
-                ...detail,
-                output: sanitizeOutput(detail.output, cfg),
-              });
-              conversation.push({
-                role: 'tool',
-                tool_call_id: tc.id || `call_${Date.now()}`,
-                name: toolName,
-                content: JSON.stringify(output),
-              });
-            }
-            continue;
-          }
-
-          if (msg.content && msg.content.trim()) {
-            openAiText = msg.content.trim();
-            needsContinuation = hitOutputLimit(data.choices?.[0]);
-          }
-          break;
-        }
-
-        const forcedCalls =
-          useTools && !roundFailed && executionDetails.length === 0
-            ? detectRequiredMcpPreflightCalls(params.message)
-            : [];
-
-        if (forcedCalls.length > 0) {
-          const forced = await executeRequiredMcpPreflightCalls(forcedCalls, cfg);
-          executionDetails.push(...forced.executionDetails);
-          openAiText = forced.toolOutputs.some((t) => t.name === 'vessel_vm_provision')
-            ? buildGroundedVesselMcpReport(executionDetails)
-            : buildFallbackToolSummary(executionDetails);
-          needsContinuation = false;
-        }
-
-        if (!roundFailed && !openAiText && executionDetails.length > 0) {
-          const synthResp = await fetch(vllmEndpoints.chatCompletionsUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              model: activeModelName,
-              messages: [
-                ...conversation,
-                {
-                  role: 'user',
-                  content:
-                    'Podsumuj czytelnie po polsku wyniki powyższych narzędzi MCP bez wywoływania kolejnych narzędzi.',
-                },
-              ],
-            }),
-            signal: AbortSignal.timeout(120000),
-          });
-          if (synthResp.ok) {
-            const synthData = (await synthResp.json()) as {
-              choices?: Array<{ message?: { content?: string | null } }>;
-            };
-            needsContinuation = hitOutputLimit(synthData.choices?.[0]);
-            openAiText = synthData.choices?.[0]?.message?.content?.trim() || '';
-          }
-          if (!openAiText) {
-            return localSummary(executionDetails, started);
-          }
-        }
-
-        if (openAiText) {
-          const latencyMs = Date.now() - started;
-          const isExclusive = cfg.vllmExclusiveMode !== 'off';
-          verifiedVllmLock = {
-            endpoint: vllmEndpoints.normalizedBaseUrl,
-            modelId: modelUsed,
-            availableModels:
-              verifiedVllmLock?.endpoint === vllmEndpoints.normalizedBaseUrl
-                ? verifiedVllmLock.availableModels
-                : [modelUsed],
-            verifiedAt: new Date().toISOString(),
-            latencyMs,
-            hostLabel: vllmEndpoints.hostLabel,
-          };
-          lastVllmProbeError = null;
-          if (cachedVerification?.fallbackActive) {
-            cachedVerification = null;
-          }
-
-          const providerLabel = isExclusive
-            ? `vLLM (${vllmEndpoints.hostLabel} · Exclusive)`
-            : `vLLM (${vllmEndpoints.hostLabel})`;
-          recordSubagentTurnTelemetry({
-            provider: providerLabel,
-            modelId: modelUsed,
-            toolsUsed: executionDetails,
-          });
-          return {
-            content: sanitizeOutput(openAiText, cfg),
-            needsContinuation,
-            provider: providerLabel,
-            modelId: modelUsed,
-            requestedAgent: isExclusive
-              ? 'Bastilla Mitek (SOLE ENGINE · vLLM ebon_hawk_28)'
-              : 'Bastilla Mitek (PROJECT_LEAD · vLLM)',
-            fallbackUsed: false,
-            fallbackReason: null,
-            exclusiveEngine: isExclusive,
-            latencyMs,
-            executionDetails,
-          };
-        }
-      } catch (err: unknown) {
-        lastVllmError = sanitizeOutput(
-          err instanceof Error ? err.message : 'Połączenie z serwerem vLLM nie powiodło się',
-          cfg
-        );
-      }
-    }
-
-    fallbackCause = 'vLLM nie ukończył tej odpowiedzi.';
-    lastVllmProbeError = lastVllmError;
-    if (enforceExclusiveVllm) {
-      throw new Error(
-        `Silnik vLLM (${vllmEndpoints.hostLabel}) jest zablokowany jako jedyny silnik Bastilla Mitek (VLLM_EXCLUSIVE_MODE=${cfg.vllmExclusiveMode}); fallback do Gemini/Cloudflare jest wyłączony. Szczegóły: ${lastVllmError}`
-      );
-    }
+  // Sole chat engine for Bastilla Mitek: Google Gemini 3.5 Flash-Lite via Interactions API
+  if (!params.geminiClient && !cfg.geminiApiKey) {
+    throw new Error('Brak klucza GEMINI_API_KEY po stronie serwera dla silnika gemini-3.5-flash-lite.');
   }
 
-  // Attempt Cloudflare Workers AI @cf/openai/gpt-oss-20b if configured, requested, and NOT in exclusive vLLM lock
-  if (
-    !vllmConfigured &&
-    !enforceExclusiveVllm &&
-    cfg.cloudflareAccountId &&
-    cfg.cloudflareApiToken &&
-    params.preferPrimary !== false
-  ) {
-    const started = Date.now();
-    try {
-      const resp = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfg.cloudflareAccountId)}/ai/run/@cf/openai/gpt-oss-20b`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.cloudflareApiToken}`,
-          },
-          body: JSON.stringify({
-            messages: [
-              { role: 'system', content: systemInstruction },
-              ...cleanHistory,
-              { role: 'user', content: params.message },
-            ],
-          }),
-          signal: AbortSignal.timeout(120000),
-        }
-      );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          result?: { response?: string };
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const content = cloudText(data);
-        if (content && content.trim()) {
-          recordSubagentTurnTelemetry({
-            provider: 'Cloudflare Workers AI',
-            modelId: '@cf/openai/gpt-oss-20b',
-            toolsUsed: executionDetails,
-          });
-          return {
-            content: sanitizeOutput(content.trim(), cfg),
-            needsContinuation: hitOutputLimit(data),
-            provider: 'Cloudflare Workers AI',
-            modelId: '@cf/openai/gpt-oss-20b',
-            requestedAgent: 'Bastilla Mitek (PROJECT_LEAD · GPT-OSS 20B)',
-            fallbackUsed: false,
-            fallbackReason: null,
-            exclusiveEngine: false,
-            latencyMs: Date.now() - started,
-            executionDetails,
-          };
-        }
-      }
-    } catch {
-      // Fall through cleanly to Gemini fallback
-    }
-    fallbackCause = 'Cloudflare nie ukończył tej odpowiedzi.';
-  }
-
-  // Gemini fallback via @google/genai Interactions API (multi-turn step_list + adaptive tools)
-  if (!cfg.geminiApiKey) {
-    throw new Error('Brak klucza GEMINI_API_KEY po stronie serwera.');
-  }
-
-  const ai = createGeminiClient(cfg.geminiApiKey, 120000);
+  const ai = params.geminiClient ?? createGeminiClient(cfg.geminiApiKey, 120000);
   const started = Date.now();
-  const modelId =
-    verification.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none' && verification.fallbackActive
-      ? verification.ACTUAL_MODEL_ID
-      : 'gemini-3.5-flash-lite';
+  const modelId = BASTILLA_SOLE_CHAT_MODEL;
 
   const geminiInput = buildGeminiStepListInput(cleanHistory, params.message);
   const seedSteps =
@@ -1401,7 +1037,7 @@ export async function runAgentChatTurn(params: {
   }
 
   recordSubagentTurnTelemetry({
-    provider: 'Google Gemini API (Fallback)',
+    provider: BASTILLA_SOLE_CHAT_PROVIDER,
     modelId: responseModel,
     toolsUsed: executionDetails,
   });
@@ -1409,13 +1045,12 @@ export async function runAgentChatTurn(params: {
   return {
     content: sanitizeOutput(finalText, cfg),
     needsContinuation,
-    provider: 'Google Gemini API (Fallback)',
+    provider: BASTILLA_SOLE_CHAT_PROVIDER,
     modelId: responseModel,
-    requestedAgent: 'Bastilla Mitek (PROJECT_LEAD · Gemini Fallback)',
-    fallbackUsed: true,
-    fallbackReason: fallbackCause || (params.preferPrimary===false ? 'Wybrano silnik zapasowy.' :
-      verification.primaryAgentError || 'Podstawowy silnik nie był dostępny dla tej wiadomości.'),
-    exclusiveEngine: false,
+    requestedAgent: `Bastilla Mitek · ${BASTILLA_SOLE_CHAT_MODEL}`,
+    fallbackUsed: false,
+    fallbackReason: null,
+    exclusiveEngine: true,
     latencyMs: Date.now() - started,
     executionDetails,
   };
@@ -1434,11 +1069,6 @@ export function hitOutputLimit(raw:unknown):boolean {
   const reason = item?.finish_reason ?? item?.finishReason ?? item?.incomplete_details?.reason ?? item?.status;
   return typeof reason==='string' && ['length','max_tokens','max_output_tokens','requires_continuation'].includes(reason.toLowerCase());
 }
-function cloudText(raw:unknown) {
-  type Choice = {message?:{content?:string}};
-  const x=raw as {result?:{response?:string;choices?:Choice[]};choices?:Choice[]};
-  return x.result?.response || x.result?.choices?.[0]?.message?.content || x.choices?.[0]?.message?.content;
-}
 
 export function novelPart(previous:string, text:string) {
   if (!text.trim() || previous.includes(text.trim())) return '';
@@ -1449,37 +1079,31 @@ export function novelPart(previous:string, text:string) {
   return text;
 }
 
-// Continue text on the original engine only. No tool dispatch or replay of side effects.
-export async function continueText(turn:{provider:string;model:string;question:string;answer:string},signal:AbortSignal) {
+// Continue text exclusively on Bastilla Mitek's Gemini 3.5 Flash-Lite engine. No tool dispatch or replay of side effects.
+export async function continueText(
+  turn:{provider:string;model:string;question:string;answer:string},
+  signal:AbortSignal,
+  geminiClient?: ReturnType<typeof createGeminiClient>
+) {
   const cfg=loadServerConfig();
+  if (!geminiClient && !cfg.geminiApiKey) {
+    throw Error('Brak klucza GEMINI_API_KEY po stronie serwera dla kontynuacji odpowiedzi.');
+  }
   const instruction='Dokończ poprzednią odpowiedź w jej języku i stylu, dokładnie od miejsca przerwania. Zwróć tylko dalszy tekst. Nie powtarzaj treści ani operacji. Zachowaj formatowanie i numerację.';
   const history:ChatHistoryTurn[]=[
     {role:'user',content:turn.question.slice(0,6000)},
     {role:'assistant',content:turn.answer.slice(-14000)}
   ];
-  const endpoint=resolveVllmEndpoints(cfg.gptOssBaseUrl);
-  const local=turn.provider.startsWith('vLLM (');
-  const exclusive=cfg.vllmExclusiveMode==='strict'||(cfg.vllmExclusiveMode==='auto'&&verifiedVllmLock?.endpoint===endpoint?.normalizedBaseUrl&&!!endpoint);
-  if (!local && exclusive) throw Error('Aktywna wyłączność vLLM');
-  let raw:unknown, text:string;
-  if (turn.provider==='Google Gemini API (Fallback)' && cfg.geminiApiKey) {
-    const response=await createGeminiClient(cfg.geminiApiKey,120000).interactions.create({
-      model:turn.model,input:buildGeminiStepListInput(history,instruction),store:false
-    },{signal});
-    raw=response;
-    text=extractInteractionText(response);
-  } else {
-    const cloud=turn.provider==='Cloudflare Workers AI' && cfg.cloudflareAccountId && cfg.cloudflareApiToken;
-    const sameHost=endpoint && [`vLLM (${endpoint.hostLabel})`,`vLLM (${endpoint.hostLabel} · Exclusive)`].includes(turn.provider);
-    if (!cloud && !(local && sameHost && isVllmEndpointConfigured(cfg))) throw Error('Silnik niedostępny');
-    const url=cloud?'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(cfg.cloudflareAccountId)+'/ai/run/@cf/openai/gpt-oss-20b':endpoint!.chatCompletionsUrl;
-    const resp=await fetch(url,{method:'POST',headers:buildVllmAuthHeaders(cloud?cfg.cloudflareApiToken:cfg.gptOssApiKey),
-      body:JSON.stringify({model:cloud?undefined:turn.model,messages:[...history,{role:'user',content:instruction}]}),
-      signal:AbortSignal.any([signal,AbortSignal.timeout(120000)]),redirect:'error'});
-    if (!resp.ok) throw Error('Silnik nie zwrócił kontynuacji');
-    raw=await resp.json();
-    text=cloudText(raw)||'';
-  }
-  const delta=novelPart(turn.answer,sanitizeOutput(text,cfg));
-  return {delta,needsContinuation:!!delta.trim() && hitOutputLimit(raw)};
+  const ai = geminiClient ?? createGeminiClient(cfg.geminiApiKey, 120000);
+  const response = await ai.interactions.create(
+    {
+      model: BASTILLA_SOLE_CHAT_MODEL,
+      input: buildGeminiStepListInput(history, instruction),
+      store: false,
+    },
+    { signal }
+  );
+  const text = extractInteractionText(response);
+  const delta = novelPart(turn.answer, sanitizeOutput(text, cfg));
+  return { delta, needsContinuation: !!delta.trim() && hitOutputLimit(response) };
 }

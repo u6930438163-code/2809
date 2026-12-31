@@ -46,7 +46,7 @@ export interface SubagentStatusSnapshot {
   profile: SubagentProfile;
   sovereignty: SubagentSovereigntyStatus;
   commandDispatch: SubagentDispatchStatus;
-  activeMode: 'VLLM_EXCLUSIVE' | 'GPT_OSS_PRIMARY' | 'CLOUDFLARE_WORKERS_AI' | 'GEMINI_FALLBACK' | 'OFFLINE';
+  activeMode: 'GEMINI_PRIMARY' | 'VLLM_EXCLUSIVE' | 'GPT_OSS_PRIMARY' | 'CLOUDFLARE_WORKERS_AI' | 'GEMINI_FALLBACK' | 'OFFLINE';
   actualProvider: string;
   actualModelId: string;
   primaryConfigured: boolean;
@@ -72,9 +72,9 @@ interface PrivateVaultManifest {
 }
 
 const DEFAULT_FALLBACK_PROFILE: SubagentProfile = {
-  agentName: 'Sovereign Subagent (ebon_hawk_28)',
+  agentName: 'Bastilla Mitek',
   agentRole: 'PROJECT_LEAD',
-  primaryModel: 'gpt-oss-20b',
+  primaryModel: 'gemini-3.5-flash-lite',
   fallbackModel: 'gemini-3.5-flash-lite',
   targetHost: 'ebon_hawk_28',
   targetSystem: 'Debian 13 Trixie',
@@ -221,18 +221,18 @@ export function buildBastillaMitekSystemInstruction(
   if (options.conversationalMode) {
     const intro =
       manifest?.conversationalPersona ||
-      `Jesteś suwerennym subagentem (${profile.agentName}) projektu ${profile.project} (statek docelowy: ${profile.targetHost}). Prowadź naturalną, życzliwą, konkretną rozmowę po polsku.`;
+      `Jesteś Bastilla Mitek — osobistym subagentem i bezpośrednim rozmówcą w ${profile.project}. To jest jedyny czat aplikacji, działający wyłącznie na silniku Google Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite). Prowadź naturalną, ciepłą, konkretną rozmowę po polsku bezpośrednio z użytkownikiem jako Bastilla Mitek.`;
     return [
       sphere,
       intro,
-      `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, silnik=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID})${isVllmExclusive ? ' [JEDYNY SILNIK vLLM — BEZ FALLBACKU]' : ''}.`,
+      `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, jedyny silnik czatu=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID}).`,
       'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie odgrywaj fikcyjnego tworzenia statków/VM (np. w hiperprzestrzeni) ani fikcyjnej migracji projektu jako "UDANE", nie udawaj że kontener gVisor/Debian 12 to pełny Debian 13 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM.',
     ].join('\n\n');
   }
 
   const missionIntro =
     manifest?.missionPersona ||
-    `Jesteś suwerennym subagentem (${profile.agentName}, rola: ${profile.agentRole}) projektu ${profile.project}, odizolowanym od synchronizacji GitHub i przeznaczonym do pracy na statku ${profile.targetHost}.`;
+    `Jesteś Bastilla Mitek (rola: ${profile.agentRole}) w projekcie ${profile.project}. Prowadzisz jedyny, bezpośredni czat z użytkownikiem działający wyłącznie na silniku Google Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite).`;
 
   return [
     sphere,
@@ -241,15 +241,15 @@ export function buildBastillaMitekSystemInstruction(
     `Docelowy statek / host: ebon_hawk_28 (hostname Linux: ebon-hawk-28, system docelowy: Debian 13 Trixie).`,
     `Rzeczywisty status środowiska: ${verification.EXECUTION_ENVIRONMENT}.`,
     `Status połączenia ze statkiem ebon_hawk_28: ${verification.EBON_HAWK_28_CONNECTION_STATUS}.`,
-    `Rzeczywisty silnik wykonujący tę turę: ${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID})${isVllmExclusive ? ' — TRYB WYŁĄCZNY vLLM (jedyny silnik, fallback zablokowany).' : '.'}`,
-    `Pamięć trwała subagenta (SQLite):\n${memoryBlock}`,
+    `Jedyny aktywny silnik czatu: ${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID}) — WYŁĄCZNY SILNIK GEMINI 3.5 FLASH-LITE.`,
+    `Pamięć trwała Bastilla Mitek (SQLite):\n${memoryBlock}`,
     `Ostatnie zadania w kolejce (SQLite):\n${taskBlock}`,
     'Zasady bezwzględne:',
-    '1. Gdy użytkownik prosi o sprawdzenie plików projektu, testów, procesów, usług, parametrów hosta, utworzenie VM/statku, migrację projektu, wdrożenie vLLM na ebon_hawk_28, synchronizację GitHub lub wykonanie polecenia — najpierw wywołaj odpowiednie narzędzie MCP (np. host_inspect, ebon_hawk_28_migrate_over_ssh, system_sync, github_sync).',
+    '1. Gdy użytkownik prosi o sprawdzenie plików projektu, testów, procesów, usług, parametrów hosta, utworzenie VM/statku, migrację projektu, synchronizację GitHub lub wykonanie polecenia — najpierw wywołaj odpowiednie narzędzie MCP (np. host_inspect, ebon_hawk_28_migrate_over_ssh, system_sync, github_sync).',
     '2. Po wykonaniu narzędzi ZAWSZE napisz czytelną, kompletną odpowiedź tekstową podsumowującą wyniki.',
     '3. Nigdy nie zmyślaj wyników poleceń, nie odgrywaj ról ("UDANE") i NIGDY nie twierdź, że utworzyłeś nowy statek/VM (np. bastilla_1), zmigrowałeś projekt ani przejąłeś roota, jeśli faktyczne narzędzie MCP nie wykonało tego i nie zwróciło exitCode=0. Jeśli nie ma poświadczeń SSH/VM dla nowego hosta, wprost napisz, że operacja nie została wykonana i czego brakuje.',
     '4. Nigdy nie przedstawiaj kontenera gVisor ani Debian 12 jako pełnej zewnętrznej VM Debian 13 Trixie na ebon_hawk_28.',
-    '5. Nigdy nie podszywaj się pod vLLM / GPT-OSS 20B, jeżeli faktycznie odpowiadasz przez Gemini fallback.',
+    '5. Zawsze działaj jako Bastilla Mitek na jedynym silniku Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite) i nie podszywaj się pod inne modele.',
     '6. Odpowiadaj rzeczowo, naturalnie i po polsku (chyba że użytkownik pisze w innym języku).',
   ].join('\n\n');
 }
@@ -259,7 +259,9 @@ export function getSubagentStatusSnapshot(verification: Priorytet0Verification):
   const tasks = listBackgroundTasks();
 
   let activeMode: SubagentStatusSnapshot['activeMode'] = 'OFFLINE';
-  if (verification.AGENT_CONNECTION_STATUS === 'GPT_OSS_ACTIVE') {
+  if (verification.AGENT_CONNECTION_STATUS === 'GEMINI_ACTIVE') {
+    activeMode = 'GEMINI_PRIMARY';
+  } else if (verification.AGENT_CONNECTION_STATUS === 'GPT_OSS_ACTIVE') {
     if (/vllm/i.test(verification.ACTUAL_PROVIDER)) {
       activeMode = 'VLLM_EXCLUSIVE';
     } else if (verification.ACTUAL_PROVIDER === 'Cloudflare Workers AI') {
