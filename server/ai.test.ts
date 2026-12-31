@@ -361,15 +361,21 @@ test('detectRequiredMcpPreflightCalls identifies bastilla_1 VM/migration command
     status: string;
     vesselName: string;
     artifacts: { present: boolean; bashSyntaxOk: boolean };
-    hypervisor: { kvmDevicePresent: boolean };
+    hypervisor: { kvmDevicePresent: boolean; qemuImgPresent: boolean; virtInstallPresent: boolean; qemuSystemPresent: boolean; cloudInitIsoToolPresent: boolean; remoteSshConfigured: boolean };
   };
   assert.equal(out.vesselName, 'bastilla_1');
   assert.equal(out.artifacts.present, true);
   assert.equal(out.artifacts.bashSyntaxOk, true);
-  assert.equal(out.hypervisor.kvmDevicePresent, false);
-  assert.equal(out.status, 'BLOCKED_NO_KVM_HYPERVISOR');
-  assert.equal(res.ok, false);
-  assert.equal(res.exitCode, 126);
+  // Hosted CI runners may expose /dev/kvm; don't assume all environments lack it.
+  assert.equal(out.hypervisor.kvmDevicePresent, fs.existsSync('/dev/kvm'));
+  const ready = out.hypervisor.kvmDevicePresent && out.hypervisor.qemuImgPresent &&
+    (out.hypervisor.virtInstallPresent || out.hypervisor.qemuSystemPresent) &&
+    out.hypervisor.cloudInitIsoToolPresent;
+  assert.equal(out.status, ready ? 'READY_FOR_KVM_EXECUTION'
+    : out.hypervisor.remoteSshConfigured ? 'READY_FOR_REMOTE_SSH_PROVISIONING'
+    : 'BLOCKED_NO_KVM_HYPERVISOR');
+  assert.equal(res.ok, ready);
+  assert.equal(res.exitCode, ready ? 0 : 126);
 });
 
 test('anti-hallucination MCP guard overrides ungrounded UDANE reply when model skips tools on bastilla_1 command', async () => {

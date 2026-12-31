@@ -1,7 +1,7 @@
 import { sanitizeOutput } from './config';
 
-export const PREVIEW_EDGE = 'https://ship-2809-edge.bastilla-u6930438163.workers.dev';
-export const SYSTEM_2810_EDGE = 'https://system-2810.bastilla-u6930438163.workers.dev';
+import { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
+export { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
 
 const PRIVATE_OR_LOOPBACK_HOST =
   /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|169\.254\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?fe80:.*\]?)$/i;
@@ -22,13 +22,6 @@ export function resolveSystem2810WorkerUrl(env: NodeJS.ProcessEnv = process.env)
     .trim()
     .replace(/\/+$/, '');
   return sanitizeEdgeCandidate(raw, SYSTEM_2810_EDGE);
-}
-
-export function resolvePreviewEdgeUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = (env.PREVIEW_RELAY_EDGE_URL || env.CLOUDFLARE_WORKER_URL || PREVIEW_EDGE)
-    .trim()
-    .replace(/\/+$/, '');
-  return sanitizeEdgeCandidate(raw, PREVIEW_EDGE);
 }
 
 export interface PreviewRelayCredentials {
@@ -141,7 +134,7 @@ export function createPreviewRelayAgent(
 ) {
   const edgeUrl = resolvePreviewEdgeUrl(env);
   let enabled = (env.RELAY_ENABLED || '').trim() !== 'false';
-  let creds = previewRelayCredentials(env);
+  let creds = edgeUrl ? previewRelayCredentials(env) : null;
 
   let stopped = false;
   let running = false;
@@ -165,6 +158,7 @@ export function createPreviewRelayAgent(
 
   function configurationError() {
     if (!enabled) return 'RELAY_DISABLED';
+    if (!edgeUrl) return 'RELAY_EDGE_URL_INVALID';
     const token = env.RELAY_AGENT_TOKEN?.trim();
     if (!token) return 'RELAY_AGENT_TOKEN_MISSING';
     if (token.length < 32) return 'RELAY_AGENT_TOKEN_TOO_SHORT';
@@ -179,7 +173,7 @@ export function createPreviewRelayAgent(
     const next = previewRelayCredentials(env);
     enabled = env.RELAY_ENABLED?.trim() !== 'false';
     if (!enabled || next?.agent !== creds?.agent) lastSuccessAt = null;
-    creds = next;
+    creds = edgeUrl ? next : null;
   }
 
   function recordSuccess() {
@@ -480,7 +474,7 @@ export function getActivePreviewRelayStatus(env: NodeJS.ProcessEnv = process.env
   }
   const edgeUrl = resolvePreviewEdgeUrl(env);
   const enabled = (env.RELAY_ENABLED || '').trim() !== 'false';
-  const configured = Boolean(previewRelayCredentials(env));
+  const configured = Boolean(edgeUrl && previewRelayCredentials(env));
   return {
     mode: 'outbound-preview',
     edgeUrl,
@@ -494,7 +488,7 @@ export function getActivePreviewRelayStatus(env: NodeJS.ProcessEnv = process.env
     lastHeartbeatAt: null,
     lastWatchdogAt: null,
     lastErrorAt: null,
-    lastErrorCode: configured ? null : 'RELAY_UNCONFIGURED',
+    lastErrorCode: !edgeUrl ? 'RELAY_EDGE_URL_INVALID' : configured ? null : 'RELAY_UNCONFIGURED',
     consecutiveFailures: 0,
     reconnectAttempts: 0,
     pollIntervalMs: HEALTHY_POLL_MS,
@@ -518,6 +512,7 @@ export async function probePreviewRelayEdgeStatus(
   errorCode: string | null;
 }> {
   const edgeUrl = resolvePreviewEdgeUrl(env);
+  if (!edgeUrl) return { checked: false, reachable: false, httpStatus: null, agentOnline: null, lastContactAt: null, errorCode: 'RELAY_EDGE_URL_INVALID' };
   const creds = previewRelayCredentials(env);
   const clientBearer =
     creds?.client ||
@@ -529,15 +524,16 @@ export async function probePreviewRelayEdgeStatus(
     try {
       const resp = await transport(`${edgeUrl}/api/relay/status`, {
         method: 'GET',
+        redirect: 'error',
         signal: AbortSignal.timeout(5000),
       });
       return {
         checked: true,
-        reachable: resp.status === 401 || resp.ok,
+        reachable: resp.status === 401,
         httpStatus: resp.status,
         agentOnline: null,
         lastContactAt: null,
-        errorCode: resp.status === 401 ? 'CLIENT_TOKEN_NOT_SET_LOCALLY' : `HTTP_${resp.status}`,
+        errorCode: 'CLIENT_TOKEN_NOT_SET_LOCALLY',
       };
     } catch (err: unknown) {
       return {
@@ -558,21 +554,22 @@ export async function probePreviewRelayEdgeStatus(
         Authorization: `Bearer ${clientBearer}`,
         Accept: 'application/json',
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
-    const body = (await resp.json().catch(() => ({}))) as {
-      ok?: boolean;
-      agentOnline?: boolean;
-      lastContactAt?: string | null;
-      code?: string;
-    };
+    const body: unknown = await resp.json().catch(() => null);
+    const valid = resp.ok && rec(body) && body.ok === true &&
+      typeof body.agentOnline === 'boolean' &&
+      (body.lastContactAt === null || (typeof body.lastContactAt === 'string' && Number.isFinite(Date.parse(body.lastContactAt))));
+    const lastContactAt = valid && typeof body.lastContactAt === 'string' ? body.lastContactAt : null;
+    const age = lastContactAt ? Date.now() - Date.parse(lastContactAt) : Infinity;
     return {
       checked: true,
-      reachable: resp.ok,
+      reachable: Boolean(valid),
       httpStatus: resp.status,
-      agentOnline: typeof body.agentOnline === 'boolean' ? body.agentOnline : null,
-      lastContactAt: body.lastContactAt ?? null,
-      errorCode: resp.ok ? null : body.code || `HTTP_${resp.status}`,
+      agentOnline: valid ? body.agentOnline === true && age >= 0 && age < ONLINE_TTL_MS : null,
+      lastContactAt,
+      errorCode: valid ? null : resp.ok ? 'RELAY_INVALID_RESPONSE' : rec(body) && typeof body.code === 'string' ? scrubEnvSecrets(body.code, env).slice(0, 64) : `HTTP_${resp.status}`,
     };
   } catch (err: unknown) {
     return {

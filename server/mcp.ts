@@ -1088,7 +1088,7 @@ export async function callMcpTool(
           edgeUrl: localRelay.edgeUrl,
           localRelay,
           edgeProbe,
-          agentOnline: edgeProbe.agentOnline ?? localRelay.agentOnline,
+          agentOnline: edgeProbe.agentOnline,
         },
         durationMs: Date.now() - started,
         hostId: 'ship-2809-edge',
@@ -1155,6 +1155,7 @@ export async function callMcpTool(
       }
       try {
         const edgeUrl = resolvePreviewEdgeUrl();
+        if (!edgeUrl) throw new Error('RELAY_EDGE_URL_INVALID');
         const resp = await fetch(`${edgeUrl}/api/relay/ask`, {
           method: 'POST',
           headers: {
@@ -1163,15 +1164,17 @@ export async function callMcpTool(
             Accept: 'application/json',
           },
           body: JSON.stringify({ requestId, question, context }),
+          redirect: 'error',
           signal: AbortSignal.timeout(Math.min(15_000, timeoutMs)),
         });
         const data = (await resp.json().catch(() => ({ ok: false, code: `HTTP_${resp.status}` }))) as Record<string, unknown>;
+        const accepted = resp.ok && data?.ok === true;
         return {
-          ok: resp.ok,
+          ok: accepted,
           output: { httpStatus: resp.status, ...data },
           durationMs: Date.now() - started,
           hostId: 'ship-2809-edge',
-          exitCode: resp.ok ? 0 : 1,
+          exitCode: accepted ? 0 : 1,
           command: 'si2809_ask',
         };
       } catch (err: unknown) {
@@ -1215,6 +1218,7 @@ export async function callMcpTool(
       }
       try {
         const edgeUrl = resolvePreviewEdgeUrl();
+        if (!edgeUrl) throw new Error('RELAY_EDGE_URL_INVALID');
         const resp = await fetch(`${edgeUrl}/api/relay/result`, {
           method: 'POST',
           headers: {
@@ -1223,15 +1227,17 @@ export async function callMcpTool(
             Accept: 'application/json',
           },
           body: JSON.stringify({ requestId }),
+          redirect: 'error',
           signal: AbortSignal.timeout(Math.min(15_000, timeoutMs)),
         });
         const data = (await resp.json().catch(() => ({ ok: false, code: `HTTP_${resp.status}` }))) as Record<string, unknown>;
+        const accepted = resp.ok && data?.ok === true;
         return {
-          ok: resp.ok,
+          ok: accepted,
           output: { httpStatus: resp.status, ...data },
           durationMs: Date.now() - started,
           hostId: 'ship-2809-edge',
-          exitCode: resp.ok ? 0 : 1,
+          exitCode: accepted ? 0 : 1,
           command: 'si2809_result',
         };
       } catch (err: unknown) {
@@ -1262,10 +1268,10 @@ export async function callMcpTool(
         workerHealth.error = sanitizeOutput(err instanceof Error ? err.message : 'UNREACHABLE', cfg);
       }
 
-      const legacyProbe = await probePreviewRelayEdgeStatus(fetch, {
+      const legacyProbe = resolvePreviewEdgeUrl() === PREVIEW_EDGE ? await probePreviewRelayEdgeStatus(fetch, {
         ...process.env,
         PREVIEW_RELAY_EDGE_URL: PREVIEW_EDGE,
-      });
+      }) : null;
 
       const mesh = openArsdnsMesh();
       let integrity;
@@ -1287,7 +1293,7 @@ export async function callMcpTool(
           workerUrl,
           mcpEndpoint,
           nodeFallbackMcpEndpoint: '/mcp',
-          cloudflareIndependence: 'PASS',
+          cloudflareIndependence: 'UNVERIFIED',
           cloudflareCredentialsReady: missingCloudflareSecrets.length === 0,
           missingCloudflareSecrets,
           workerHealth,

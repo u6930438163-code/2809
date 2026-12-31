@@ -171,3 +171,25 @@ test('Node fallback MCP supports arsdns_sync_verify, wal_checkpoint, system_2810
   };
   assert.equal(parsed.integrity.valid, true);
 });
+
+
+test('si2809_result reports an unsuccessful job even when relay HTTP is 200', async (t) => {
+  const prior = process.env.RELAY_CHATGPT_TOKEN;
+  const priorEdge = process.env.PREVIEW_RELAY_EDGE_URL;
+  process.env.RELAY_CHATGPT_TOKEN = 'test-only-' + 'a'.repeat(32);
+  delete process.env.PREVIEW_RELAY_EDGE_URL;
+  t.after(() => {
+    if (prior === undefined) delete process.env.RELAY_CHATGPT_TOKEN;
+    else process.env.RELAY_CHATGPT_TOKEN = prior;
+    if (priorEdge === undefined) delete process.env.PREVIEW_RELAY_EDGE_URL;
+    else process.env.PREVIEW_RELAY_EDGE_URL = priorEdge;
+  });
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    assert.equal(init?.redirect, 'error');
+    return Response.json({ ok: false, state: 'failed', code: 'MODEL_UNAVAILABLE' });
+  });
+  const result = await callMcpTool('si2809_result', { requestId: 'regression-test-2809' });
+  assert.equal(result.ok, false);
+  assert.equal(result.exitCode, 1);
+  assert.equal((result.output as { code: string }).code, 'MODEL_UNAVAILABLE');
+});
