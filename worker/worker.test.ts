@@ -260,7 +260,7 @@ test('Cloudflare Worker /mcp handles Streamable HTTP JSON-RPC 2.0 (initialize, n
   assert.equal(statusOut.workerName, 'system-2810');
   assert.equal(statusOut.newMcpEndpoint, 'https://system-2810.bastilla-u6930438163.workers.dev/mcp');
   assert.equal(statusOut.legacyWorkerUrl, 'https://ship-2809-edge.bastilla-u6930438163.workers.dev');
-  assert.equal(statusOut.independentFallbackSupported, true);
+  assert.equal(statusOut.independentFallbackSupported, false);
   assert.equal(statusOut.paidServicesEnabled, false);
 
   // 5. resources/list & resources/read
@@ -489,7 +489,7 @@ test('Cloudflare Worker enforces credential scope isolation, WebCrypto operator 
   assert.equal(spaResp.headers.get('X-Content-Type-Options'), 'nosniff');
 });
 
-test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20b) with MCP scope isolation', async (t) => {
+test('Cloudflare transport integrates KV, D1 and authenticated relay, ignoring even a legacy AI binding', async (t) => {
   const kvStore = new Map<string, string>();
   const d1Sqlite = new DatabaseSync(':memory:');
   d1Sqlite.exec(`
@@ -500,7 +500,6 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   `);
 
   const { env, tokens, close } = makeEnv({
-    WORKERS_AI_MODEL: '@cf/openai/gpt-oss-20b',
     SYSTEM_2810_KV: {
       async get(key: string) {
         return kvStore.has(key) ? kvStore.get(key) ?? null : null;
@@ -544,14 +543,9 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
         return bound;
       },
     },
-    AI: {
-      async run(model: string, input: Record<string, unknown>) {
-        assert.equal(model, '@cf/openai/gpt-oss-20b');
-        assert.ok(typeof input.input === 'string' && input.input.length > 0);
-        return { output_text: 'SYSTEM 2810 GPT-OSS-20B Edge operacyjny.' };
-      },
-    },
   });
+  let workersAiCalls = 0;
+  Object.assign(env, { AI: { async run() { workersAiCalls++; throw Error('Workers AI must never be invoked'); } } });
   t.after(() => {
     d1Sqlite.close();
     close();
@@ -596,7 +590,7 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   ).json()) as { result: { isError: boolean } };
   assert.equal(kvPut.result.isError, false);
 
-  // si_ask falls back cleanly to Cloudflare Workers AI (@cf/openai/gpt-oss-20b) when external vLLM is unset
+  // No configured backend or heartbeat: no inference or false success.
   const aiResp = (await (
     await handleWorkerFetch(
       new Request(`${base}/mcp`, {
@@ -612,11 +606,9 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
       env
     )
   ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
-  assert.equal(aiResp.result.isError, false);
-  const aiOut = JSON.parse(aiResp.result.content[0].text) as { provider: string; model: string; reply: string };
-  assert.equal(aiOut.provider, 'cloudflare-workers-ai');
-  assert.equal(aiOut.model, '@cf/openai/gpt-oss-20b');
-  assert.match(aiOut.reply, /operacyjny/i);
+  assert.equal(aiResp.result.isError, true);
+  assert.match(aiResp.result.content[0].text, /PREVIEW_OFFLINE/);
+  assert.equal(workersAiCalls, 0);
 
   // arsdns_verify persists to DO + D1 + KV and audit log captures tool calls
   const verifyResp = (await (
@@ -659,7 +651,8 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   assert.ok(servicesJson.services.workersKv.keyCount >= 2);
   assert.equal(servicesJson.services.d1Database.active, true);
   assert.ok(servicesJson.services.d1Database.tables.includes('mcp_audit_log'));
-  assert.equal(servicesJson.services.workersAi.active, true);
+  assert.equal(servicesJson.services.workersAi.active, false);
+  assert.equal(servicesJson.services.workersAi.model, null);
 
   const auditResp = await handleWorkerFetch(
     new Request(`${base}/api/d1/audit`, {
@@ -672,7 +665,7 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   const auditJson = (await auditResp.json()) as { rows: Array<{ tool_name: string }> };
   assert.ok(auditJson.rows.length >= 4);
 
-  // Preview-independent si2809_status / si2809_ask / si2809_result via MCP_AUTH_TOKEN + GPT-OSS 20B
+  // No fake inference readiness while relay has no authenticated heartbeat.
   const stResp = (await (
     await handleWorkerFetch(
       new Request(`${base}/mcp`, {
@@ -696,11 +689,16 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
     model: string;
     mcpAuthTokenConfigured: boolean;
   };
-  assert.equal(stOut.agentOnline, true);
-  assert.equal(stOut.previewIndependent, true);
+  assert.equal(stOut.agentOnline, false);
+  assert.equal(stOut.previewIndependent, false);
   assert.equal(stOut.agentName, 'Bastilla Mitek');
-  assert.equal(stOut.model, '@cf/openai/gpt-oss-20b');
+  assert.equal(stOut.model, null);
   assert.equal(stOut.mcpAuthTokenConfigured, true);
+  const poll = () => handleWorkerFetch(new Request(`${base}/api/relay/agent/poll`, {
+    method: 'POST', headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  }), env);
+  assert.equal((await poll()).status, 200);
 
   const askResp = (await (
     await handleWorkerFetch(
@@ -727,10 +725,16 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   };
   assert.equal(askOut.ok, true);
   assert.equal(askOut.requestId, 'req_edge_gpt_2810');
-  assert.equal(askOut.state, 'done');
-  assert.equal(askOut.previewIndependent, true);
-  assert.equal(askOut.result.model, '@cf/openai/gpt-oss-20b');
-  assert.match(askOut.result.reply, /operacyjny/i);
+  assert.equal(askOut.state, 'queued');
+  assert.equal(askOut.result, undefined);
+  const claimed = await (await poll()).json() as { job: { requestId: string; claim: string } };
+  assert.equal(claimed.job.requestId, 'req_edge_gpt_2810');
+  const complete = await handleWorkerFetch(new Request(`${base}/api/relay/agent/complete`, {
+    method: 'POST', headers: { Authorization: `Bearer ${tokens.relayAgent}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId: claimed.job.requestId, claim: claimed.job.claim, success: true,
+      result: { reply: 'Bastilla relay test', model: 'gemini-3.5-flash-lite', provider: 'gemini' } }),
+  }), env);
+  assert.equal(complete.status, 200);
 
   const resResp = (await (
     await handleWorkerFetch(
@@ -755,6 +759,47 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   };
   assert.equal(resOut.ok, true);
   assert.equal(resOut.state, 'done');
-  assert.equal(resOut.result.model, '@cf/openai/gpt-oss-20b');
-  assert.match(resOut.result.reply, /operacyjny/i);
+  assert.equal(resOut.result.model, 'gemini-3.5-flash-lite');
+  assert.match(resOut.result.reply, /Bastilla relay test/i);
+  assert.equal(workersAiCalls, 0);
+});
+
+test('Worker direct mode uses only explicit external vLLM and validates model-list and actual returned model', async (t) => {
+  const { env, tokens, close } = makeEnv({
+    VLLM_BASE_URL: 'https://trusted-vllm.example/v1',
+    VLLM_MODEL: 'openai/gpt-oss-20b',
+    VLLM_API_KEY: 'external-test-only',
+  });
+  t.after(close);
+  let calls = 0;
+  Object.assign(env, { AI: { async run() { throw Error('Must never call Workers AI'); } } });
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    calls++;
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer external-test-only');
+    assert.equal(init?.redirect, 'error');
+    if (input === 'https://trusted-vllm.example/v1/models') return Response.json({ data: [{ id: 'openai/gpt-oss-20b' }] });
+    assert.equal(input, 'https://trusted-vllm.example/v1/chat/completions');
+    return Response.json({ model: 'openai/gpt-oss-20b', choices: [{ message: { content: '42' } }] });
+  });
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const response = await handleWorkerFetch(new Request('https://system-2810.bastilla-u6930438163.workers.dev/mcp', {
+      method: 'POST', headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: args } }),
+    }), env);
+    const rpc = await response.json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    return { error: rpc.result.isError, out: JSON.parse(rpc.result.content[0].text) };
+  };
+  const status = await call('si2809_status');
+  assert.equal(status.error, false);
+  assert.equal(status.out.directModelReachable, true);
+  assert.equal(status.out.inferenceVerified, false);
+  const answer = await call('si2809_ask', { requestId: 'external_inference1', question: '17+25' });
+  assert.equal(answer.error, false);
+  assert.equal(answer.out.state, 'done');
+  assert.equal(answer.out.result.provider, 'vllm-edge-direct');
+  assert.equal(answer.out.result.model, 'openai/gpt-oss-20b');
+  assert.equal(answer.out.result.reply, '42');
+  const repeated = await call('si2809_ask', { requestId: 'external_inference1', question: '17+25' });
+  assert.equal(repeated.error, true);
+  assert.equal(calls, 2);
 });

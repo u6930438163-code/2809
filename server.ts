@@ -1,4 +1,7 @@
+import { relayBootEnv } from './server/relayBootEnv';
 import 'dotenv/config';
+import { analyzePlusVision } from './server/plusVision';
+import { createRelayAutoProvisioner } from './server/relayProvision2810';
 import { installPlusRoutes } from './server/plusRoutes';
 import { continueText } from './server/ai';
 import { appendReply, linkChatTurn, readChatTurn } from './server/store';
@@ -148,6 +151,8 @@ async function bootstrap() {
     };
   });
 
+  const relayAutoProvision = createRelayAutoProvisioner({env:relayBootEnv,reconnect:()=>previewRelay.reconnect()});
+
   const background = createBastillaBackground({
     journal: recordSphereEvent,
     observe: () => {
@@ -226,6 +231,7 @@ async function bootstrap() {
     res.json({
       ...local,
       edgeProbe,
+      autoProvision:relayAutoProvision.status(),
     });
   });
 
@@ -307,13 +313,14 @@ async function bootstrap() {
   // ETAP 4 — AI Chat (GPT-OSS 20B primary + Gemini fallback + Execution Details + SQLite persistence)
   app.post('/api/chat', async (req, res) => {
     try {
-      const { message, history, preferPrimary, clientMessageId } = (req.body || {}) as {
+      const { message, history, preferPrimary, clientMessageId, vision } = (req.body || {}) as {
         message?: string;
         history?: Array<{ role: 'user' | 'assistant'; content: string }>;
         preferPrimary?: boolean;
         clientMessageId?: string;
+        vision?: unknown;
       };
-      if (!message || !message.trim()) {
+      if (typeof message!=='string' || !message.trim()) {
         res.status(400).json({ error: 'Wiadomość nie może być pusta.' });
         return;
       }
@@ -327,7 +334,7 @@ async function bootstrap() {
       const userMsg = {
         id: userId,
         role: 'user' as const,
-        content: trimmed,
+        content: vision!==undefined?'[Obraz Vision] '+trimmed:trimmed,
         timestamp: new Date().toISOString(),
       };
       saveChatMessage(userMsg);
@@ -344,11 +351,22 @@ async function bootstrap() {
           )
         : [];
 
-      const reply = await runAgentChatTurn({
-        message: trimmed,
-        history: safeHistory,
-        preferPrimary,
-      });
+      const reply = vision!==undefined
+        ? await (async()=>{
+            const payload=vision&&typeof vision==='object'&&!Array.isArray(vision)?vision as Record<string,unknown>:{};
+            const result=await analyzePlusVision({mimeType:payload.mimeType,imageBase64:payload.imageBase64,prompt:trimmed});
+            if(!result.ok)throw Error(result.message);
+            return {content:result.text,provider:'Google Gemini Vision',modelId:result.model,requestedAgent:'Bastilla Mitek · Vision',
+              fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:true,latencyMs:result.latencyMs,
+              executionDetails:[{tool:'plus_vision_analyze',command:'gemini-vision',hostId:'google-gemini',exitCode:0,durationMs:result.latencyMs,output:JSON.stringify({verifiedLive:result.verifiedLive,width:result.width,height:result.height,bytes:result.bytes})}]};
+          })()
+        : await runAgentChatTurn({
+            message: trimmed,
+            history: safeHistory,
+            preferPrimary,
+            operatorChat:true,
+            operatorRequestId:userId,
+          });
 
       const aiMsg = {
         id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1188,6 +1206,7 @@ async function bootstrap() {
   server.on('close', () => {
     plus.stop();
     background.stop();
+    relayAutoProvision.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
@@ -1196,6 +1215,7 @@ async function bootstrap() {
   const stopRelayOnSignal = () => {
     plus.stop();
     background.stop();
+    relayAutoProvision.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
     arsdnsMesh.close();
@@ -1216,6 +1236,9 @@ async function bootstrap() {
             : 'MISSING_CLOUDFLARE_ACCOUNT_ID';
     upsertAgentMemory('cloudflare_system2810_readiness', `${cfDetail} (${new Date().toISOString()})`);
     previewRelay.start();
+    // The operator authorized immediate repair at boot, only when explicit 2810
+    // settings and durable distinct platform Secrets were injected before dotenv.
+    void relayAutoProvision.start();
     bastillaGitHubAutoSync.start();
     background.start();
     const ghStatus = bastillaGitHubAutoSync.getStatus();

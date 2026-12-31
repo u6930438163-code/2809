@@ -6,7 +6,7 @@ import { SYSTEM_2810_EDGE } from './relayEndpoint';
 const ACCOUNT = '8b4fc8cc0b4ff64c37b130683d86face';
 const CF = 'https://api.cloudflare.com/client/v4/accounts/' + ACCOUNT + '/workers/scripts/system-2810/secrets';
 type Opts = { env?:NodeJS.ProcessEnv; transport?:typeof fetch; apply?:boolean };
-const forbidden = ['OPERATOR_TOKEN','MCP_AUTH_TOKEN','MCP_WRITE_TOKEN','CF_EDGE_MCP_TOKEN','BACKEND_AUTH_TOKEN','GEMINI_API_KEY','GITHUB_TOKEN','CLOUDFLARE_API_TOKEN'];
+const forbidden = ['OPERATOR_TOKEN','MCP_AUTH_TOKEN','MCP_WRITE_TOKEN','CF_EDGE_MCP_TOKEN','BACKEND_AUTH_TOKEN','CF_EDGE_BACKEND_TOKEN','GEMINI_API_KEY','GITHUB_TOKEN','CLOUDFLARE_API_TOKEN','GPT_OSS_API_KEY','VLLM_API_KEY','VLLM_FALLBACK_API_KEY','ORIGIN_2809_TOKEN','OPERATOR_SETUP_KEY','EBON_HAWK_28_MCP_TOKEN','ALEX_1_MCP_TOKEN','GMAIL_REFRESH_TOKEN','GMAIL_CLIENT_SECRET'];
 export async function provisionRelay2810(options: Opts = {}) {
   const env = options.env ?? process.env, transport = options.transport ?? fetch;
   const agent = env.RELAY_AGENT_TOKEN?.trim() || '', client = env.RELAY_CHATGPT_TOKEN?.trim() || '';
@@ -30,8 +30,8 @@ export async function provisionRelay2810(options: Opts = {}) {
       agentVerified:a.status===400&&a.body.code==='INVALID_REQUEST',agentStatus:a.status,
       clientVerified:c.status===200&&c.body.ok===true&&typeof c.body.agentOnline==='boolean',clientStatus:c.status,
       agentOnline:c.status===200&&c.body.ok===true&&c.body.agentOnline===true,
-      repairableAgent:[401,503].includes(a.status),
-      repairableClient:[401,503].includes(c.status)
+      repairableAgent:(a.status===401&&a.body.code==='INVALID_RELAY_AGENT_TOKEN')||(a.status===503&&a.body.code==='RELAY_AGENT_TOKEN_UNCONFIGURED'),
+      repairableClient:(c.status===401&&c.body.code==='INVALID_RELAY_CLIENT_TOKEN')||(c.status===503&&c.body.code==='RELAY_CLIENT_TOKENS_UNCONFIGURED')
     };
   }
   const changed:string[]=[];
@@ -52,6 +52,57 @@ export async function provisionRelay2810(options: Opts = {}) {
     return {ok:verified.agentVerified&&verified.clientVerified,changed,verified,mode:options.apply?'apply':'check'};
   } catch { return {ok:false,errors:['RELAY_OR_CLOUDFLARE_UNAVAILABLE'],changed}; }
 }
+
+type StartupOptions = {
+  env:NodeJS.ProcessEnv;
+  transport?:typeof fetch;
+  reconnect:()=>Promise<boolean>;
+};
+type StartupState = {
+  state:'idle'|'skipped'|'running'|'verified'|'blocked'|'failed';
+  reason:string|null;
+  changed:string[];
+  authenticationVerified:boolean;
+  agentOnline:boolean|null;
+  checkedAt:string|null;
+};
+/** One bounded repair per startup, no credential generation. Do not block HTTP startup. */
+export function createRelayAutoProvisioner(options:StartupOptions) {
+  let state:StartupState={state:'idle',reason:null,changed:[],authenticationVerified:false,agentOnline:null,checkedAt:null};
+  let active:Promise<StartupState>|null=null;
+  let stopped=false;
+  async function run():Promise<StartupState> {
+    const env=options.env;
+    if(env.RELAY_ENABLED?.trim()==='false'||env.RELAY_AUTO_PROVISION?.trim()==='false'){
+      state={...state,state:'skipped',reason:'AUTO_PROVISION_DISABLED',checkedAt:new Date().toISOString()};return state;
+    }
+    if(env.PREVIEW_RELAY_EDGE_URL?.trim().replace(/\/+$/,'')!==SYSTEM_2810_EDGE){
+      state={...state,state:'skipped',reason:'NOT_EXPLICIT_SYSTEM_2810',checkedAt:new Date().toISOString()};return state;
+    }
+    state={...state,state:'running',reason:null,checkedAt:new Date().toISOString()};
+    try {
+      const result=await provisionRelay2810({env,transport:options.transport,apply:true});
+      if(stopped)return state;
+      const verified=Boolean(result.ok);
+      state={...state,state:verified?'verified':result.errors?.length?'blocked':'failed',
+        reason:verified?null:result.errors?.[0]??'RELAY_AUTH_UNVERIFIED',
+        changed:result.changed,authenticationVerified:verified,
+        agentOnline:result.verified?.clientVerified?result.verified.agentOnline:null,checkedAt:new Date().toISOString()};
+      // New auth is confirmed, then request the existing single-flight poll.
+      if(verified&&!stopped){
+        try{state={...state,agentOnline:await options.reconnect(),checkedAt:new Date().toISOString()};}
+        catch{state={...state,agentOnline:false,reason:'RELAY_RECONNECT_FAILED',checkedAt:new Date().toISOString()};}
+      }
+      return state;
+    } catch { state={...state,state:'failed',reason:'AUTO_PROVISION_FAILED',checkedAt:new Date().toISOString()};return state; }
+  }
+  return {
+    start:()=>{if(!active&&!stopped)active=run();return active??Promise.resolve(state);},
+    status:()=>({...state,changed:[...state.changed]}),
+    stop:()=>{stopped=true;},
+  };
+}
+
 if(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // Do not load ephemeral .env: only secrets already injected in the runtime.
   const result=await provisionRelay2810({apply:process.argv.includes('--apply')});

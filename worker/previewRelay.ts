@@ -119,6 +119,8 @@ export async function handleWorkerPreviewRelay(request: Request, env: System2810
 
   const url = new URL(request.url);
   const subPath = url.pathname.slice('/api/relay/'.length);
+  // The DO's store-direct route is internal only; public clients cannot fabricate results.
+  if (!['status','ask','result','agent/poll','agent/complete'].includes(subPath)) return jsonWithCors(request,env,404,{ok:false,code:'UNKNOWN_RELAY_PATH'});
   const token = extractBearerToken(request);
   const isAgentRoute = subPath === 'agent/poll' || subPath === 'agent/complete';
 
