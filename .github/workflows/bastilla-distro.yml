@@ -108,10 +108,11 @@ jobs:
           timeout 43m docker run --rm --privileged --platform linux/amd64 \
             -v "$RUNNER_TEMP/bastilla-src:/source:ro" \
             -v "$RUNNER_TEMP/bastilla-out:/output" "$DEBIAN_IMAGE" bash -euc '
+              export DEBIAN_FRONTEND=noninteractive
               apt-get -o Acquire::Retries=2 update
               apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
                 live-build debootstrap xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin \
-                isolinux syslinux-common debian-archive-keyring ca-certificates
+                isolinux syslinux-common debian-archive-keyring ca-certificates python3 util-linux
               cp -a /source /work
               cd /work
               bash distro/bastilla-os/build.sh iso --profile core --output /output --confirm-disposable-host
