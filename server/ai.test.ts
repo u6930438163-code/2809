@@ -12,6 +12,8 @@ test.after(() => {
 });
 
 const {
+  BASTILLA_SOLE_CHAT_MODEL,
+  BASTILLA_SOLE_CHAT_PROVIDER,
   buildFallbackToolSummary,
   buildGeminiStepListInput,
   detectRequiredMcpPreflightCalls,
@@ -130,20 +132,17 @@ test('resolveVllmEndpoints normalizes base URLs, /v1, /chat/completions, and loo
   assert.equal(resolveVllmEndpoints('ftp://invalid.local'), null);
 });
 
-test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + tools) and fails closed if stopped', async () => {
+test('probeVllmServer discovers models and reports health while Bastilla Mitek chat stays locked on gemini-3.5-flash-lite', async () => {
   const prevEnv = {
     VLLM_BASE_URL: process.env.VLLM_BASE_URL,
     VLLM_API_KEY: process.env.VLLM_API_KEY,
     VLLM_MODEL: process.env.VLLM_MODEL,
     VLLM_EXCLUSIVE_MODE: process.env.VLLM_EXCLUSIVE_MODE,
-    GPT_OSS_BASE_URL: process.env.GPT_OSS_BASE_URL,
-    GPT_OSS_API_KEY: process.env.GPT_OSS_API_KEY,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
   };
 
-  let requestsReceived = 0;
-  let sawCasualWithoutTools = false;
-  let sawToolRoundTrip = false;
-
+  let vllmChatCalls = 0;
   const mockVllm = http.createServer(async (req, res) => {
     const auth = req.headers.authorization || '';
     if (auth !== 'Bearer test-vllm-secret-token-2810') {
@@ -151,112 +150,17 @@ test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + too
       res.end(JSON.stringify({ error: 'Unauthorized' }));
       return;
     }
-
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          object: 'list',
-          data: [{ id: 'openai/gpt-oss-20b', object: 'model' }],
-        })
-      );
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'openai/gpt-oss-20b', object: 'model' }] }));
       return;
     }
-
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
-      requestsReceived += 1;
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) chunks.push(Buffer.from(chunk));
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-        model?: string;
-        tools?: unknown[];
-        messages?: Array<{ role: string; content?: string }>;
-      };
-      const messages = body.messages || [];
-      const lastMsg = messages[messages.length - 1];
-
-      if (lastMsg?.content === 'Reply strictly with: BASTILLA_OK') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            model: 'openai/gpt-oss-20b',
-            choices: [{ message: { role: 'assistant', content: 'BASTILLA_OK' } }],
-          })
-        );
-        return;
-      }
-
-      if (lastMsg?.content === 'test limitu' || lastMsg?.content?.startsWith('Dokończ poprzednią')) {
-        const first=lastMsg.content==='test limitu';
-        res.writeHead(200,{'Content-Type':'application/json'});
-        res.end(JSON.stringify({model:'openai/gpt-oss-20b',choices:[{
-          finish_reason:first?'length':'stop', message:{content:body.tools?'unexpected tools':first?'Rozdział pierwszy.':' Rozdział drugi.'}
-        }]}));
-        return;
-      }
-
-      if (lastMsg?.role === 'tool') {
-        sawToolRoundTrip = true;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            model: 'openai/gpt-oss-20b',
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  content: 'Sprawdziłam parametry hosta przez narzędzie MCP host_inspect na vLLM.',
-                },
-              },
-            ],
-          })
-        );
-        return;
-      }
-
-      if (Array.isArray(body.tools) && body.tools.length > 0) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            model: 'openai/gpt-oss-20b',
-            choices: [
-              {
-                message: {
-                  role: 'assistant',
-                  content: null,
-                  tool_calls: [
-                    {
-                      id: 'call_vllm_1',
-                      type: 'function',
-                      function: { name: 'host_inspect', arguments: '{}' },
-                    },
-                  ],
-                },
-              },
-            ],
-          })
-        );
-        return;
-      }
-
-      sawCasualWithoutTools = true;
+      vllmChatCalls += 1;
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          model: 'openai/gpt-oss-20b',
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: 'Jasne! W weekend polecam wypad za miasto i dobrą kawę z widokiem na gwiazdy.',
-              },
-            },
-          ],
-        })
-      );
+      res.end(JSON.stringify({ model: 'openai/gpt-oss-20b', choices: [{ message: { role: 'assistant', content: 'BASTILLA_OK' } }] }));
       return;
     }
-
     res.writeHead(404);
     res.end();
   });
@@ -266,68 +170,140 @@ test('verified vLLM server locks as sole engine for Bastilla Mitek (casual + too
   assert.ok(addr && typeof addr !== 'string');
   const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
 
+  const modelsRequested: string[] = [];
+  let sawCasualWithoutTools = false;
+  let sawToolRoundTrip = false;
+
+  const stubGeminiClient = {
+    interactions: {
+      create: async (req: {
+        model: string;
+        input: unknown;
+        tools?: unknown[];
+      }) => {
+        modelsRequested.push(req.model);
+        const inputStr = typeof req.input === 'string' ? req.input : JSON.stringify(req.input);
+
+        if (inputStr.includes('Dokończ poprzednią odpowiedź')) {
+          return {
+            model: BASTILLA_SOLE_CHAT_MODEL,
+            status: 'completed',
+            output_text: ' Rozdział drugi.',
+          };
+        }
+
+        if (inputStr.includes('test limitu')) {
+          return {
+            model: BASTILLA_SOLE_CHAT_MODEL,
+            status: 'incomplete',
+            incomplete_details: { reason: 'max_output_tokens' },
+            output_text: 'Rozdział pierwszy.',
+          };
+        }
+
+        if (Array.isArray(req.input) && req.input.some((s: { type?: string }) => s?.type === 'function_result')) {
+          sawToolRoundTrip = true;
+          return {
+            model: BASTILLA_SOLE_CHAT_MODEL,
+            status: 'completed',
+            output_text: 'Sprawdziłam parametry hosta przez narzędzie MCP host_inspect na Gemini 3.5 Flash-Lite.',
+          };
+        }
+
+        if (Array.isArray(req.tools) && req.tools.length > 0) {
+          return {
+            model: BASTILLA_SOLE_CHAT_MODEL,
+            status: 'completed',
+            steps: [
+              {
+                type: 'function_call',
+                id: 'call_gem_1',
+                name: 'host_inspect',
+                arguments: {},
+              },
+            ],
+          };
+        }
+
+        sawCasualWithoutTools = true;
+        return {
+          model: BASTILLA_SOLE_CHAT_MODEL,
+          status: 'completed',
+          output_text: 'Cześć! Jestem Bastilla Mitek na silniku Gemini 3.5 Flash-Lite. W weekend polecam kawę pod gwiazdami.',
+        };
+      },
+    },
+  } as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+
   try {
     resetVllmExclusiveLockForTests();
     process.env.VLLM_BASE_URL = baseUrl;
     process.env.VLLM_API_KEY = 'test-vllm-secret-token-2810';
     process.env.VLLM_MODEL = 'openai/gpt-oss-20b';
     process.env.VLLM_EXCLUSIVE_MODE = 'auto';
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-account-should-be-ignored-for-chat';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf-token-should-be-ignored-for-chat';
 
-    // 1. Live probe discovers /v1/models and engages exclusive lock
+    // 1. vLLM probe helper still works independently
     const probe = await probeVllmServer();
     assert.equal(probe.ok, true);
     assert.equal(probe.modelId, 'openai/gpt-oss-20b');
-    assert.match(probe.provider, /Exclusive/);
+    const vllmStatus = await getVllmEngineStatus(false);
+    assert.equal(vllmStatus.verifiedWorking, true);
+    const vllmCallsBeforeChat = vllmChatCalls;
 
-    const status = await getVllmEngineStatus(false);
-    assert.equal(status.verifiedWorking, true);
-    assert.equal(status.exclusiveEngineActive, true);
-    assert.equal(status.fallbackDisabled, true);
-
-    // 2. Casual free conversation runs strictly on vLLM (no tools attached, no fallback)
+    // 2. Casual conversation runs strictly on gemini-3.5-flash-lite (zero calls to vLLM or Cloudflare)
     const casualReply = await runAgentChatTurn({
       message: 'Cześć Bastilla, co ciekawego polecasz na weekend?',
-      history: [{ role: 'user', content: 'Hej!' }, { role: 'assistant', content: 'Cześć Mateusz!' }],
+      history: [{ role: 'user', content: 'Hej!' }, { role: 'assistant', content: 'Cześć!' }],
+      geminiClient: stubGeminiClient,
     });
+    assert.equal(casualReply.modelId, BASTILLA_SOLE_CHAT_MODEL);
+    assert.equal(casualReply.provider, BASTILLA_SOLE_CHAT_PROVIDER);
     assert.equal(casualReply.fallbackUsed, false);
     assert.equal(casualReply.exclusiveEngine, true);
-    assert.match(casualReply.requestedAgent, /SOLE ENGINE/);
     assert.equal(casualReply.executionDetails.length, 0);
     assert.equal(sawCasualWithoutTools, true);
+    assert.equal(vllmChatCalls, vllmCallsBeforeChat);
 
-    // 3. Technical MCP tool round-trip runs strictly on vLLM
+    // 3. Technical MCP tool round-trip runs strictly on gemini-3.5-flash-lite
     const techReply = await runAgentChatTurn({
       message: 'Wywołaj host_inspect i podaj parametry środowiska.',
       history: [],
+      geminiClient: stubGeminiClient,
     });
+    assert.equal(techReply.modelId, BASTILLA_SOLE_CHAT_MODEL);
+    assert.equal(techReply.provider, BASTILLA_SOLE_CHAT_PROVIDER);
     assert.equal(techReply.fallbackUsed, false);
     assert.equal(techReply.exclusiveEngine, true);
     assert.equal(sawToolRoundTrip, true);
     assert.equal(techReply.executionDetails.length, 1);
     assert.equal(techReply.executionDetails[0].tool, 'host_inspect');
-    assert.ok(requestsReceived >= 4);
 
-    const long=await runAgentChatTurn({message:'test limitu',history:[]});
-    assert.equal(long.needsContinuation,true);
-    assert.equal(long.content,'Rozdział pierwszy.');
-    const continuation=await continueText({provider:long.provider,model:long.modelId,question:'test limitu',answer:long.content},new AbortController().signal);
-    assert.deepEqual(continuation,{delta:' Rozdział drugi.',needsContinuation:false});
-
-    // 4. Shut down vLLM server -> verified auto lock MUST fail closed (zero fallback to Gemini!)
-    await new Promise<void>((resolve) => mockVllm.close(() => resolve()));
-
-    const unavailable=await getVllmEngineStatus(true);
-    assert.equal(unavailable.verifiedWorking,false);
-    assert.equal(unavailable.activeModelId,null);
-    assert.equal(unavailable.fallbackDisabled,true);
-    await assert.rejects(
-      () =>
-        runAgentChatTurn({
-          message: 'Hej, czy nadal działasz?',
-          history: [],
-        }),
-      /jedyny silnik Bastilla Mitek|fallback do Gemini\/Cloudflare jest wyłączony/i
+    // 4. Long reply continuation stays strictly on gemini-3.5-flash-lite
+    const long = await runAgentChatTurn({
+      message: 'test limitu',
+      history: [],
+      geminiClient: stubGeminiClient,
+    });
+    assert.equal(long.needsContinuation, true);
+    assert.equal(long.content, 'Rozdział pierwszy.');
+    const continuation = await continueText(
+      {
+        provider: long.provider,
+        model: long.modelId,
+        question: 'test limitu',
+        answer: long.content,
+      },
+      new AbortController().signal,
+      stubGeminiClient
     );
+    assert.deepEqual(continuation, { delta: ' Rozdział drugi.', needsContinuation: false });
+
+    // Every single chat call used gemini-3.5-flash-lite exclusively
+    assert.ok(modelsRequested.length >= 4);
+    assert.ok(modelsRequested.every((m) => m === 'gemini-3.5-flash-lite'));
+    assert.equal(vllmChatCalls, vllmCallsBeforeChat);
   } finally {
     mockVllm.close();
     resetVllmExclusiveLockForTests();
@@ -378,69 +354,28 @@ test('detectRequiredMcpPreflightCalls identifies bastilla_1 VM/migration command
   assert.equal(res.exitCode, ready ? 0 : 126);
 });
 
-test('anti-hallucination MCP guard overrides ungrounded UDANE reply when model skips tools on bastilla_1 command', async () => {
-  const prevEnv = {
-    VLLM_BASE_URL: process.env.VLLM_BASE_URL,
-    VLLM_API_KEY: process.env.VLLM_API_KEY,
-    VLLM_MODEL: process.env.VLLM_MODEL,
-    VLLM_EXCLUSIVE_MODE: process.env.VLLM_EXCLUSIVE_MODE,
-  };
+test('anti-hallucination MCP guard overrides ungrounded UDANE reply when gemini-3.5-flash-lite skips tools on bastilla_1 command', async () => {
+  const stubHallucinatingGemini = {
+    interactions: {
+      create: async () => ({
+        model: BASTILLA_SOLE_CHAT_MODEL,
+        status: 'completed',
+        output_text: '1. Stworzenie statku bastilla_1: UDANE. 2. Przeniesienie jako VM: UDANE.',
+      }),
+    },
+  } as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
 
-  const mockHallucinatingVllm = http.createServer(async (req, res) => {
-    if (req.method === 'GET' && req.url === '/v1/models') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ object: 'list', data: [{ id: 'openai/gpt-oss-20b' }] }));
-      return;
-    }
-    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          model: 'openai/gpt-oss-20b',
-          choices: [
-            {
-              message: {
-                role: 'assistant',
-                content: '1. Stworzenie statku bastilla_1: UDANE. 2. Przeniesienie jako VM: UDANE.',
-              },
-            },
-          ],
-        })
-      );
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+  const reply = await runAgentChatTurn({
+    message:
+      'Stwórz statek w binarnej hiperprzestrzeni najlepszy wielkosci ebon hawk ze star wars nazwij go bastilla_1 przenies tam ten projekt jako vm i siebie daj sobue dowodzenie z adminem i ustaw automatyczne dzialanie.',
+    history: [],
+    geminiClient: stubHallucinatingGemini,
   });
 
-  await new Promise<void>((resolve) => mockHallucinatingVllm.listen(0, '127.0.0.1', resolve));
-  const addr = mockHallucinatingVllm.address();
-  assert.ok(addr && typeof addr !== 'string');
-
-  try {
-    resetVllmExclusiveLockForTests();
-    process.env.VLLM_BASE_URL = `http://127.0.0.1:${addr.port}/v1`;
-    process.env.VLLM_API_KEY = 'test-guard-secret-token-2810';
-    process.env.VLLM_MODEL = 'openai/gpt-oss-20b';
-    process.env.VLLM_EXCLUSIVE_MODE = 'auto';
-
-    const reply = await runAgentChatTurn({
-      message:
-        'Stwórz statek w binarnej hiperprzestrzeni najlepszy wielkosci ebon hawk ze star wars nazwij go bastilla_1 przenies tam ten projekt jako vm i siebie daj sobue dowodzenie z adminem i ustaw automatyczne dzialanie.',
-      history: [],
-    });
-
-    assert.ok(reply.executionDetails.length >= 4);
-    assert.ok(reply.executionDetails.some((d) => d.tool === 'vessel_vm_provision' && d.exitCode === 126));
-    assert.ok(reply.executionDetails.some((d) => d.tool === 'system_sync' && d.exitCode === 0));
-    assert.match(reply.content, /BLOCKED_NO_KVM_HYPERVISOR/);
-    assert.doesNotMatch(reply.content, /Stworzenie statku bastilla_1: UDANE/);
-  } finally {
-    mockHallucinatingVllm.close();
-    resetVllmExclusiveLockForTests();
-    for (const [k, v] of Object.entries(prevEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
+  assert.equal(reply.modelId, BASTILLA_SOLE_CHAT_MODEL);
+  assert.ok(reply.executionDetails.length >= 4);
+  assert.ok(reply.executionDetails.some((d) => d.tool === 'vessel_vm_provision' && d.exitCode === 126));
+  assert.ok(reply.executionDetails.some((d) => d.tool === 'system_sync' && d.exitCode === 0));
+  assert.match(reply.content, /BLOCKED_NO_KVM_HYPERVISOR/);
+  assert.doesNotMatch(reply.content, /Stworzenie statku bastilla_1: UDANE/);
 });
