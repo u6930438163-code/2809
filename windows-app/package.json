@@ -1,0 +1,82 @@
+{
+  "name": "bastilla-desktop-2810",
+  "productName": "Bastilla Mitek Desktop",
+  "version": "1.0.0",
+  "description": "Bastilla Mitek Desktop (SYSTEM 2810) — inteligentny klient czatu AI z natywnym wykonywaniem poleceń na Windows",
+  "author": "SYSTEM 2810 / Bastilla Mitek",
+  "license": "MIT",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "dev:renderer": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run generate:icons && npm run build:renderer && npm run build:electron",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "npm run build && electron .",
+    "package:win": "npm run build && electron-builder --win nsis portable --x64",
+    "package:win:dir": "npm run build && electron-builder --win dir --x64"
+  },
+  "dependencies": {
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.8"
+  },
+  "build": {
+    "appId": "com.system2810.bastilla.desktop",
+    "productName": "Bastilla Mitek Desktop",
+    "copyright": "Copyright © SYSTEM 2810",
+    "directories": {
+      "buildResources": "resources",
+      "output": "release"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "dist-renderer/**/*",
+      "resources/icon.png",
+      "resources/icon.ico",
+      "resources/tray-icon.png",
+      "package.json"
+    ],
+    "extraMetadata": {
+      "main": "dist-electron/electron/main.js"
+    },
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Bastilla-Desktop-2810-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Bastilla Mitek Desktop"
+    },
+    "portable": {
+      "artifactName": "Bastilla-Desktop-2810-${version}-${arch}-Portable.${ext}"
+    }
+  }
+}
