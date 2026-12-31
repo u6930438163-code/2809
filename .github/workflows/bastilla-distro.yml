@@ -1,7 +1,7 @@
 name: Bastilla Debian distribution
 on:
   push:
-    branches: [main]
+    branches: [bastilla-os-2810]
     paths:
       - 'distro/bastilla-os/**'
       - 'deploy/daemon/**'
@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: Full current main commit SHA to build
+        description: Full current Bastilla OS 2810 branch commit SHA to build
         required: true
         type: string
       profile:
@@ -94,7 +94,7 @@ jobs:
           if [[ "$TRIGGER" == workflow_dispatch ]]; then
             [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
             test "$REQUESTED_SHA" = "$FIXED_SHA"
-            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF" = refs/heads/bastilla-os-2810
           fi
       - run: |
           bash distro/bastilla-os/build.sh check
@@ -106,7 +106,7 @@ jobs:
           bash -n migration/check_debian_host.sh
 
   build_iso:
-    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_iso)) && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_iso)) && github.ref == 'refs/heads/bastilla-os-2810' && github.event.repository.private == false }}
     needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 100

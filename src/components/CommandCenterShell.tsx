@@ -100,7 +100,7 @@ export function CommandCenterShell({section,onNavigate,onRefresh,onLogout,onClas
       <button className="bastilla-mobile-button bastilla-icon-button" type="button" aria-label={menuOpen?'Zamknij menu':'Otwórz menu'} aria-expanded={menuOpen} aria-controls="bastilla-navigation" onClick={()=>setMenuOpen(v=>!v)}>{menuOpen?<X size={21}/>:<Menu size={21}/>}</button>
       <button className="bastilla-brand" onClick={()=>choose('chat')} type="button" aria-label="Bastilla OS · powrót do mostka">
         <BastillaGlyph className="bastilla-brand-glyph"/>
-        <span><strong>BASTILLA <span>OS</span></strong><small>SYSTEM 2810 · COMMAND CENTER</small></span>
+        <span><strong>BASTILLA <span>OS</span></strong><small>SYSTEM 2810 · DEBIAN EDITION</small></span>
       </button>
       <div className="bastilla-top-spacer" />
       <span className="bastilla-session-label"><ShieldCheck size={14}/> Sesja operatora</span>

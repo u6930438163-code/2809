@@ -25,7 +25,7 @@
   "vars": {
     "CLOUDFLARE_WORKER_NAME": "system-2810",
     "GITHUB_REPOSITORY": "u6930438163-code/2809",
-    "GITHUB_BRANCH": "main",
+    "GITHUB_BRANCH": "bastilla-os-2810",
     "LEGACY_WORKER_URL": "https://ship-2809-edge.bastilla-u6930438163.workers.dev",
     "VLLM_MODEL": "openai/gpt-oss-20b"
   },
