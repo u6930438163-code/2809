@@ -1,3 +1,5 @@
+import { parsePrivateConversation } from './src/lib/privateConversation';
+import { runPrivateConversationTurn } from './server/ai';
 import { inspectEvolution, startEvolution, stopEvolution } from './server/evolutionTools';
 import { inspectDistribution } from './server/distributionStatus';
 import { relayBootEnv } from './server/relayBootEnv';
@@ -312,6 +314,21 @@ async function bootstrap() {
       res.json(report);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : '2809 audit failed' });
+    }
+  });
+
+  // Adult relationship conversation is isolated from persisted operator chat and tools.
+  app.post('/api/chat/private-conversation', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const input = parsePrivateConversation(req.body);
+    if (!input) {
+      res.status(400).json({ error: 'Wymagany poprawny tryb, potwierdzenie 18+ i wiadomość.' });
+      return;
+    }
+    try {
+      res.json(await runPrivateConversationTurn(input));
+    } catch {
+      res.status(502).json({ error: 'Rzeczywista odpowiedź Gemini jest niedostępna.' });
     }
   });
 
