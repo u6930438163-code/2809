@@ -131,3 +131,12 @@
   [data-bastilla-theme="command"] .bastilla-chat-composer textarea{flex:1 1 55%;}
 }
 @media (prefers-reduced-motion:reduce){.bastilla-command-shell *{scroll-behavior:auto!important;transition:none!important;}.bastilla-command-shell .animate-spin{animation:none!important;}}
+
+[data-bastilla-theme="command"] .bastilla-chat-actionbar{background:#121c22;flex-shrink:0;}
+[data-bastilla-theme="command"] .bastilla-chat-actionbar button,[data-bastilla-theme="command"] .bastilla-chat-message button{min-height:36px;max-width:100%;text-align:left;}
+@media (max-width:640px){
+  [data-bastilla-theme="command"] .bastilla-chat-actionbar{padding:8px 12px;}
+  [data-bastilla-theme="command"] .bastilla-chat-actionbar button,[data-bastilla-theme="command"] .bastilla-chat-message button{min-height:44px;}
+}
+[data-bastilla-theme="command"] .bastilla-sdk-action{border:1px solid #536245;background:#141f23;color:#c9d7b4;}
+[data-bastilla-theme="command"] .bastilla-sdk-action:not(:disabled):hover{background:#26362e;border-color:#95ab76;}

@@ -1,6 +1,6 @@
 import { PlusToolsPanel } from './PlusToolsPanel';
 import { PdfStudio } from './PdfStudio';
-import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Copy, Database, Send, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
 import { SpherePanel, type Snapshot } from './SpherePanel';
 import { useEffect, useRef, useState } from 'react';
@@ -8,6 +8,9 @@ import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 import { BastillaGlyph } from './CommandCenterShell';
+import { Button as SdkButton } from '@openai/apps-sdk-ui/components/Button';
+import { Badge as SdkBadge } from '@openai/apps-sdk-ui/components/Badge';
+import { QUICK_CHAT_PROMPTS, FOLLOW_UP_PROMPTS, QUICK_DIAGNOSTICS, appendSuggestion, summarizeReceipts, receiptState, describeDiagnostic, adminPlanDraft, type DiagnosticId, type DiagnosticResult } from '../lib/chatInteraction';
 
 interface AgentChatPanelProps {
   messages: ChatMessage[];
@@ -22,12 +25,6 @@ interface AgentChatPanelProps {
   onVerificationUpdated?: (v: Priorytet0Verification) => void;
   onClearHistory: () => void;
 }
-
-const QUICK_PROMPTS = [
-  {label:'Stan silnika', text:'Cześć Bastilla, jak się masz? Opowiedz krótko, na jakim silniku teraz działasz.'},
-  {label:'Repo i testy', text:'Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.'},
-  {label:'Diagnostyka ARS-360', text:'Uruchom diagnostykę ARS-360 Kobayashi Maru V4 i wskaż aktualny stan systemu.'},
-];
 
 function formatInlineMarkdown(text: string) {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -123,6 +120,40 @@ export function AgentChatPanel({
   const [draft, setDraft] = useState('');
   const [selectedImage,setSelectedImage]=useState<File|null>(null);
   const [imageError,setImageError]=useState('');
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [copyStatus, setCopyStatus] = useState<{id:string; text:string} | null>(null);
+  const [diagnostic, setDiagnostic] = useState<{id:DiagnosticId; state:'running' | DiagnosticResult['state']; text:string; time?:string} | null>(null);
+  const diagnosticBusy = useRef(false);
+  const diagnosticController = useRef<AbortController | null>(null);
+  useEffect(() => () => diagnosticController.current?.abort(), []);
+  function composeSuggestion(text:string) {
+    setDraft(current => appendSuggestion(current,text));
+    composerRef.current?.focus();
+  }
+  async function copyReply(id:string, text:string) {
+    try {
+      if (!navigator.clipboard?.writeText) throw Error();
+      await navigator.clipboard.writeText(text);
+      setCopyStatus({ id, text:'Skopiowano odpowiedź' });
+    } catch { setCopyStatus({ id, text:'Kopiowanie niedostępne — zaznacz i skopiuj tekst ręcznie.' }); }
+  }
+  async function runDiagnostic(id:DiagnosticId) {
+    if (diagnosticBusy.current) return;
+    const def = QUICK_DIAGNOSTICS.find(d => d.id === id);
+    if (!def) return;
+    diagnosticBusy.current = true;
+    const controller = new AbortController();
+    diagnosticController.current = controller;
+    setDiagnostic({id,state:'running',text:'Odczytuję status backendu…'});
+    const timer=setTimeout(()=>controller.abort(),10_000);
+    try {
+      const response=await apiFetch(def.path,{method:'GET',signal:controller.signal});
+      const result=response.ok ? describeDiagnostic(id,await response.json()) : {state:'warning' as const,text:`Odczyt backendu nie powiódł się (HTTP ${response.status}).`};
+      setDiagnostic({id,...result,time:new Date().toLocaleTimeString('pl-PL')});
+    } catch {
+      setDiagnostic({id,state:'unknown',text:'Nie udało się odczytać statusu w ciągu 10 s lub połączenie zostało przerwane.',time:new Date().toLocaleTimeString('pl-PL')});
+    } finally {clearTimeout(timer);diagnosticBusy.current=false;diagnosticController.current=null;}
+  }
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [showSphere, setShowSphere] = useState(false);
   const [background, setBackground] = useState<Snapshot | null>(null);
@@ -315,13 +346,13 @@ export function AgentChatPanel({
         <span className="text-xs text-slate-400 mr-1">Szybki start:</span>
         <PdfStudio />
         <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
-        {QUICK_PROMPTS.map((q) => (
+        {QUICK_CHAT_PROMPTS.map((q) => (
           <button
             key={q.label}
             title={q.text}
             type="button"
             disabled={sending}
-            onClick={() => onSendMessage(q.text)}
+            onClick={() => composeSuggestion(q.text)}
             className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-xs cursor-pointer"
           >
             {q.label}
@@ -329,8 +360,14 @@ export function AgentChatPanel({
         ))}
       </div>
 
+      <div className="bastilla-chat-actionbar flex flex-wrap items-center gap-2 px-5 py-2 border-b border-slate-800 text-xs">
+        <span className="text-slate-400">Odczyty na żywo:</span>
+        {QUICK_DIAGNOSTICS.map(d => <SdkButton key={d.id} type="button" color="secondary" variant="outline" pill={false} size="md" className="bastilla-sdk-action" onClick={()=>void runDiagnostic(d.id)} disabled={diagnostic?.state==='running'}>{d.label}</SdkButton>)}
+        <span className="text-slate-400">Polecenia administracyjne wymagają potwierdzonych uprawnień i dostępnego hosta.</span>
+        {diagnostic&&<div role="status" aria-live="polite" className={`basis-full font-mono ${diagnostic.state==='ok'?'text-emerald-300':diagnostic.state==='running'?'text-cyan-200':'text-amber-200'}`}>{QUICK_DIAGNOSTICS.find(d=>d.id===diagnostic.id)?.label} {diagnostic.time ? `· ${diagnostic.time} · ` : '· '}{diagnostic.text}</div>}
+      </div>
       {/* Messages Feed */}
-      <div className="bastilla-chat-messages flex-1 overflow-y-auto p-5 space-y-5">
+      <div className="bastilla-chat-messages flex-1 overflow-y-auto p-5 space-y-5" aria-label="Historia rozmowy">
         {messages.length === 0 && !sending ? (
           <div className="bastilla-chat-empty h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <BastillaGlyph className="bastilla-chat-mark w-16 h-16 text-cyan-300"/>
@@ -366,6 +403,12 @@ export function AgentChatPanel({
                 </div>
 
                 <FormattedMessage content={msg.content} />
+                {msg.role==='assistant'&& msg.fallbackUsed && <p className="mt-2 text-xs text-amber-300">Użyto dostawcy zapasowego{msg.fallbackReason ? `: ${msg.fallbackReason}` : '.'}</p>}
+                {msg.role==='assistant'&& msg.content&&<div className="flex flex-wrap gap-2 items-center mt-3">
+                  <SdkButton type="button" color="secondary" variant="outline" pill={false} size="md" className="bastilla-sdk-action" onClick={()=>void copyReply(msg.id,msg.content)}><Copy className="w-3.5 h-3.5" aria-hidden="true"/> Kopiuj</SdkButton>
+                  {copyStatus?.id===msg.id&& <span role="status" className="text-xs text-slate-400">{copyStatus.text}</span>}
+                </div>}
+                {lastReply?.id===msg.id&& !sending&&<div className="flex flex-wrap items-center gap-2 mt-3"><span className="text-xs text-slate-400">Dopytaj (uzupełnij pole):</span>{FOLLOW_UP_PROMPTS.map(q=><SdkButton type="button" key={q.label} color="secondary" variant="outline" pill={false} size="md" className="bastilla-sdk-action" onClick={()=>composeSuggestion(q.text)}>{q.label}</SdkButton>)}</div>}
                 {msg.role === 'assistant' && msg.content && <PdfStudio text={msg.content} />}
                 {lastReply?.id === msg.id &&
                   msg.id.startsWith('a-') &&
@@ -394,15 +437,15 @@ export function AgentChatPanel({
                       ) : (
                         <ChevronRight className="w-3.5 h-3.5" />
                       )}
-                      Execution Details ({msg.executionDetails?.length ?? 0} operacji)
+                      Operacje serwera ({msg.executionDetails?.length ?? 0}) · {summarizeReceipts(msg.executionDetails).ok} OK · {summarizeReceipts(msg.executionDetails).blocked} zablok. · {summarizeReceipts(msg.executionDetails).error} błędów · {summarizeReceipts(msg.executionDetails).unknown} nieznanych
                     </button>
 
                     {expandedDetails[msg.id] && (
                       <div className="mt-2.5 space-y-2 rounded bg-[#121824] border border-slate-800 p-3 text-xs font-mono">
                         <div className="text-slate-400">
-                          Agent: {msg.requestedAgent || 'Bastilla Mitek · gemini-3.5-flash-lite'} ·
-                          Silnik: {msg.modelId || 'gemini-3.5-flash-lite'} (
-                          {msg.provider || 'Google Gemini API (Bastilla Mitek)'})
+                          Agent: {msg.requestedAgent || 'niepodany'} ·
+                          Silnik: {msg.modelId || 'niepodany'} (
+                          {msg.provider || 'niepodany'})
                         </div>
                         {msg.executionDetails && msg.executionDetails.length > 0 ? (
                           msg.executionDetails.map((d, idx) => (
@@ -414,6 +457,7 @@ export function AgentChatPanel({
                                 <span className="inline-flex items-center gap-1.5 text-sky-300">
                                   <Terminal className="w-3 h-3" />
                                   {d.tool}: {d.command}
+                                  <SdkBadge color={({ok:'success',blocked:'warning',error:'danger',unknown:'secondary'} as const)[receiptState(d.exitCode)]} variant="outline">{({ok:'OK',blocked:'Zablokowano',error:'Błąd',unknown:'Brak wyniku'})[receiptState(d.exitCode)]}</SdkBadge>
                                 </span>
                                 <span className="text-slate-400 tabular-nums">
                                   host={d.hostId} · exit={d.exitCode} · {d.durationMs} ms
@@ -422,11 +466,18 @@ export function AgentChatPanel({
                               <pre className="text-[11px] text-slate-400 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
                                 {d.output}
                               </pre>
+                              {adminPlanDraft(d) && (
+                                <div className="space-y-2 border border-amber-900/70 rounded p-2 text-amber-200">
+                                  <p>Admin Gate: przygotowano plan, nie wykonano mutacji. Właściciel musi nadać jednorazową zgodę w zaufanym terminalu root.</p>
+                                  <button type="button" className="rounded border border-amber-700 px-3 py-2 disabled:opacity-50" disabled={sending || !!draft.trim()} onClick={()=>composeSuggestion(adminPlanDraft(d)!)}>Przygotuj polecenie po zatwierdzeniu</button>
+                                  <p>Przycisk tylko wpisuje żądanie do pustego pola; nie zatwierdza i nie wysyła.</p>
+                                </div>
+                              )}
                             </div>
                           ))
                         ) : (
                           <div className="text-slate-500">
-                            Bastilla Mitek odpowiedziała bezpośrednio na silniku gemini-3.5-flash-lite bez dodatkowych narzędzi powłoki.
+                            Brak zapisanych potwierdzeń użycia narzędzi w tej wiadomości.
                           </div>
                         )}
                       </div>
@@ -481,11 +532,12 @@ export function AgentChatPanel({
         </label>
         <textarea
           id="agent-chat-input"
+          ref={composerRef}
           rows={1}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submitDraft();
             }
