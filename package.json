@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts",
     "deploy:cloudflare": "vite build && npx --yes wrangler@4 deploy --keep-vars",
+    "deploy:firebase": "vite build && node scripts/firebase-prepare-hosting.mjs && npx -y firebase-tools@latest deploy --only hosting --project gen-lang-client-0695096289 --non-interactive",
     "start:direct": "node --import tsx server.ts"
   },
   "dependencies": {

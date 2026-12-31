@@ -86,8 +86,13 @@ function extractAllowedOrigins(req: IncomingMessage, env: NodeJS.ProcessEnv): Se
       // Ignore malformed origin env
     }
   };
+  addOrigin('https://gen-lang-client-0695096289.web.app');
+  addOrigin('https://gen-lang-client-0695096289.firebaseapp.com');
   addOrigin(env.OPERATOR_ORIGIN);
   addOrigin(env.APP_URL);
+  for (const extra of `${env.FIREBASE_HOSTING_ORIGIN || ''},${env.CORS_ALLOWED_ORIGINS || ''}`.split(',')) {
+    addOrigin(extra);
+  }
 
   const xfProto = String(req.headers['x-forwarded-proto'] || '')
     .split(',')[0]
@@ -328,13 +333,30 @@ export function secureOperator(
       .set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
       .set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
+    const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const allowedCrossOrigin = Boolean(requestOrigin && isSameOrigin(req));
+    const isApiOrMcp = req.path.startsWith('/api/') || req.path === '/mcp';
+
     if (limited(req, 'all', 2400)) return res.sendStatus(429);
-    if (req.path.startsWith('/api/') || req.path === '/login' || req.path === '/logout') {
+    if (isApiOrMcp || req.path === '/login' || req.path === '/logout') {
       res
         .set('Cache-Control', 'no-store')
         .set('Pragma', 'no-cache')
         .set('Expires', '0')
-        .set('Cross-Origin-Resource-Policy', 'same-origin');
+        .set('Cross-Origin-Resource-Policy', allowedCrossOrigin ? 'cross-origin' : 'same-origin');
+
+      if (isApiOrMcp && allowedCrossOrigin) {
+        res
+          .set('Access-Control-Allow-Origin', requestOrigin)
+          .set('Access-Control-Allow-Credentials', 'true')
+          .set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+          .set(
+            'Access-Control-Allow-Headers',
+            'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Cache-Control, X-Requested-With'
+          )
+          .set('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version, Retry-After')
+          .set('Vary', 'Origin');
+      }
     }
 
     // 1. GitHub Webhook (dedicated HMAC-SHA256 verification before JSON parsing)
@@ -343,22 +365,11 @@ export function secureOperator(
       return next();
     }
 
-    // 2. Machine-to-machine MCP endpoints (/api/mcp and Streamable HTTP /mcp) via MCP_WRITE_TOKEN or MCP_AUTH_TOKEN Bearer
-    if (req.method === 'OPTIONS' && (req.path === '/api/mcp' || req.path === '/mcp')) {
-      if (req.headers.origin && !isSameOrigin(req)) {
+    // 2. CORS preflight + Machine-to-machine MCP endpoints (/api/mcp and Streamable HTTP /mcp)
+    if (req.method === 'OPTIONS' && isApiOrMcp) {
+      if (requestOrigin && !allowedCrossOrigin) {
         return res.sendStatus(403);
       }
-      if (req.headers.origin) {
-        res.set('Access-Control-Allow-Origin', req.headers.origin);
-        res.set('Vary', 'Origin');
-      }
-      res
-        .set('Access-Control-Allow-Methods', 'POST, DELETE, OPTIONS')
-        .set(
-          'Access-Control-Allow-Headers',
-          'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, Cache-Control, X-Requested-With'
-        )
-        .set('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version, Retry-After');
       return res.status(204).end();
     }
     const bearer = extractBearerToken(req);
@@ -608,6 +619,7 @@ export function secureOperator(
   // WebSocket upgrade authorization (supports valid cookie with same-origin OR single-use ?ticket= from Bearer session)
   return (req: IncomingMessage) => {
     if (limited(req, 'ws', 20)) return null;
+    if (req.headers.origin && !isSameOrigin(req)) return null;
 
     // 1. Single-use cryptographic ticket issued by authenticated POST /api/auth/ws-ticket
     try {

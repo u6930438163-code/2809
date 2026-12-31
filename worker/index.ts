@@ -106,19 +106,12 @@ async function proxyToOriginIfConfigured(
       body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
       redirect: 'manual',
     });
-    const outHeaders = new Headers(resp.headers);
-    // Never inherit a broader CORS policy from the upstream Node server.
-    for (const header of [...outHeaders.keys()]) {
-      if (header.toLowerCase().startsWith('access-control-')) outHeaders.delete(header);
+    if (resp.status === 101 || Boolean((resp as { webSocket?: unknown }).webSocket)) {
+      return resp;
     }
-    const vary = outHeaders.get('Vary');
+    const outHeaders = new Headers(resp.headers);
     for (const [k, v] of Object.entries(buildWorkerCorsHeaders(request, env))) {
       outHeaders.set(k, v);
-    }
-    if (vary) {
-      const values = vary.split(',').map(s => s.trim()).filter(Boolean);
-      if (outHeaders.get('Vary') === 'Origin' && !values.some(v => v.toLowerCase() === 'origin' || v === '*')) values.push('Origin');
-      outHeaders.set('Vary', values.join(', '));
     }
     return new Response(resp.body, {
       status: resp.status,
@@ -364,6 +357,25 @@ export async function handleWorkerFetch(
         return jsonResponse(request, env, 403, { ok: false, code: 'ORIGIN_DENIED' });
       }
       return new Response(null, { status: 204, headers: buildWorkerCorsHeaders(request, env) });
+    }
+
+    const isWsUpgrade =
+      path === '/ws/terminal' && request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+    const wsTicket = isWsUpgrade ? (url.searchParams.get('ticket') || '').trim() : '';
+
+    if (isWsUpgrade && wsTicket.length >= 32) {
+      if (!isWorkerRequestOriginAllowed(request, env)) {
+        return jsonResponse(request, env, 403, { ok: false, code: 'ORIGIN_DENIED' });
+      }
+      const proxiedWs = await proxyToOriginIfConfigured(request, env);
+      if (proxiedWs) return proxiedWs;
+      return jsonResponse(request, env, 503, {
+        ok: false,
+        code: 'ORIGIN_2809_UNCONFIGURED',
+        worker: workerName,
+        error:
+          'Terminal WebSocket wymaga skonfigurowania tunelu ORIGIN_2809_URL lub bezpośredniego VITE_WS_BASE_URL.',
+      });
     }
 
     const auth = await verifyWorkerApiAuth(request, env, 'api');

@@ -1070,3 +1070,69 @@ test('Worker MCP supports 2025-06-18, prompts/list, prompts/get, research engine
   }
 });
 
+test('Cloudflare Worker enforces strict Firebase Hosting CORS/CORP headers and protects /ws/terminal upgrades', async (t) => {
+  const { env, tokens, close } = makeEnv();
+  t.after(close);
+
+  const base = 'https://system-2810.bastilla-u6930438163.workers.dev';
+  const fbOrigin = 'https://gen-lang-client-0695096289.web.app';
+
+  // Preflight for Firebase Hosting origin returns 204 with exact origin (no wildcard)
+  const okOptions = await handleWorkerFetch(
+    new Request(`${base}/api/auth/login`, {
+      method: 'OPTIONS',
+      headers: { Origin: fbOrigin },
+    }),
+    env
+  );
+  assert.equal(okOptions.status, 204);
+  assert.equal(okOptions.headers.get('Access-Control-Allow-Origin'), fbOrigin);
+  assert.equal(okOptions.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+
+  // Untrusted origin denied on preflight and authenticated API
+  const evilOptions = await handleWorkerFetch(
+    new Request(`${base}/api/auth/login`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' },
+    }),
+    env
+  );
+  assert.equal(evilOptions.status, 403);
+  assert.equal(evilOptions.headers.get('Access-Control-Allow-Origin'), null);
+
+  // Authenticated cross-origin API request from Firebase Hosting succeeds with CORS & CORP headers
+  const servicesResp = await handleWorkerFetch(
+    new Request(`${base}/api/cloudflare/services`, {
+      method: 'GET',
+      headers: {
+        Origin: fbOrigin,
+        Authorization: `Bearer ${tokens.operator}`,
+        'X-Requested-With': 'Bastilla-UI',
+      },
+    }),
+    env
+  );
+  assert.equal(servicesResp.status, 200);
+  assert.equal(servicesResp.headers.get('Access-Control-Allow-Origin'), fbOrigin);
+  assert.equal(servicesResp.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+
+  // WebSocket upgrade with ticket from allowlisted origin returns honest 503 when ORIGIN_2809_URL is unset, and 403 for evil origin
+  const evilWs = await handleWorkerFetch(
+    new Request(`${base}/ws/terminal?cols=100&rows=28&ticket=${'a'.repeat(48)}`, {
+      headers: { Origin: 'https://evil.example', Upgrade: 'websocket' },
+    }),
+    env
+  );
+  assert.equal(evilWs.status, 403);
+
+  const validOriginWs = await handleWorkerFetch(
+    new Request(`${base}/ws/terminal?cols=100&rows=28&ticket=${'a'.repeat(48)}`, {
+      headers: { Origin: fbOrigin, Upgrade: 'websocket' },
+    }),
+    env
+  );
+  assert.equal(validOriginWs.status, 503);
+  assert.equal(((await validOriginWs.json()) as { code: string }).code, 'ORIGIN_2809_UNCONFIGURED');
+});
+
+

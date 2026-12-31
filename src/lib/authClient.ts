@@ -1,3 +1,10 @@
+import {
+  buildTerminalWebSocketUrl,
+  isOperatorBackendUrl,
+  resolveApiRequestUrl,
+  type BackendOriginOptions,
+} from './backendOrigin';
+
 /**
  * Client-side Operator Session Manager (in-memory only — never localStorage/sessionStorage).
  * Uses an explicit apiFetch wrapper (never mutating global window.fetch, which is read-only /
@@ -7,10 +14,16 @@
  *   - credentials: 'same-origin'
  */
 
-import { resolveFirebaseApiTarget } from './firebaseHostingBackend';
-
 let inMemorySessionToken: string | null = null;
 const unauthorizedListeners = new Set<() => void>();
+
+function getRuntimeBackendOptions(): BackendOriginOptions {
+  return {
+    currentOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+    configuredApiBaseUrl: import.meta.env.VITE_API_BASE_URL || '',
+    configuredWsBaseUrl: import.meta.env.VITE_WS_BASE_URL || '',
+  };
+}
 
 export function setOperatorSessionToken(token: string | null): void {
   inMemorySessionToken = token && token.trim().length >= 32 ? token.trim() : null;
@@ -27,32 +40,16 @@ export function onOperatorUnauthorized(listener: () => void): () => void {
   };
 }
 
-function isSameOriginApiRequest(input: RequestInfo | URL): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const rawUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-        ? input.href
-        : input.url;
-    const resolved = new URL(rawUrl, window.location.origin);
-    return resolved.origin === window.location.origin && resolved.pathname.startsWith('/api/');
-  } catch {
-    return false;
-  }
+function extractRawInputUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
 }
 
-function isPublicAuthPath(input: RequestInfo | URL): boolean {
+function isPublicAuthPath(rawUrl: string): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    const rawUrl =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-        ? input.href
-        : input.url;
-    const resolved = new URL(rawUrl, window.location.origin);
+    const resolved = new URL(resolveApiRequestUrl(rawUrl, getRuntimeBackendOptions()), window.location.origin);
     return (
       resolved.pathname === '/api/auth/status' ||
       resolved.pathname === '/api/auth/login' ||
@@ -67,9 +64,20 @@ function isPublicAuthPath(input: RequestInfo | URL): boolean {
 
 export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const fetchImpl = globalThis.fetch.bind(globalThis);
-  if (!isSameOriginApiRequest(input)) {
+  const rawUrl = extractRawInputUrl(input);
+  const options = getRuntimeBackendOptions();
+
+  if (!isOperatorBackendUrl(rawUrl, options)) {
     return fetchImpl(input, init);
   }
+
+  const targetUrl = resolveApiRequestUrl(rawUrl, options);
+  const targetInput: RequestInfo | URL =
+    input instanceof Request
+      ? new Request(targetUrl, input)
+      : input instanceof URL
+      ? new URL(targetUrl)
+      : targetUrl;
 
   const headers = new Headers(
     init?.headers || (input instanceof Request ? input.headers : undefined)
@@ -81,22 +89,13 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
   }
 
-  const hostedTarget = resolveFirebaseApiTarget(
-    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-    window.location.origin,
-  );
-  if (hostedTarget && input instanceof Request) {
-    throw new Error('Firebase Hosting API calls must use a string or URL with explicit request options.');
-  }
-  // Cross-origin transport only to our fixed Worker. No cookies or redirect-following
-  // on that path; the existing short-lived in-memory access token is the credential.
-  const resp = await fetchImpl(hostedTarget || input, {
+  const resp = await fetchImpl(targetInput, {
     ...init,
     headers,
-    ...(hostedTarget ? { credentials: 'omit', redirect: 'error' } : { credentials: init?.credentials ?? 'same-origin' }),
+    credentials: init?.credentials ?? 'same-origin',
   });
 
-  if (resp.status === 401 && !isPublicAuthPath(input)) {
+  if (resp.status === 401 && !isPublicAuthPath(rawUrl)) {
     inMemorySessionToken = null;
     for (const listener of unauthorizedListeners) {
       listener();
@@ -115,4 +114,12 @@ export async function requestWsTicket(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+export function getTerminalWebSocketUrl(
+  cols: number,
+  rows: number,
+  ticket?: string | null
+): string {
+  return buildTerminalWebSocketUrl(cols, rows, ticket, getRuntimeBackendOptions());
 }

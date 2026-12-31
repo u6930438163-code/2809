@@ -84,6 +84,7 @@ export interface System2810Env {
   GITHUB_BRANCH?: string;
   LEGACY_WORKER_URL?: string;
   CLOUDFLARE_ALLOWED_ORIGINS?: string;
+  FIREBASE_HOSTING_ORIGIN?: string;
 
   // Worker Secrets (never committed to repo)
   OPERATOR_TOKEN?: string;
