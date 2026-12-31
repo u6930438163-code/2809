@@ -285,6 +285,8 @@ function buildWorkerMetadata(env: System2810Env, requestUrl?: string) {
     durableObjectBound: Boolean(env.SYSTEM_2810_DO),
     staticAssetsBound: Boolean(env.ASSETS),
     origin2809Configured: originCfg.configured,
+    mcpAuthTokenConfigured: (env.MCP_AUTH_TOKEN || '').trim().length >= 32,
+    previewIndependentMcp: Boolean(env.AI || vllmBase || originCfg.configured),
     independentFallbackSupported: true,
     paidServicesEnabled: false,
   };
@@ -453,6 +455,154 @@ async function probeVllmOnEdge(env: System2810Env): Promise<Record<string, unkno
       error: err instanceof Error ? err.message : 'VLLM_PROBE_FAILED',
     };
   }
+}
+
+async function runEdgeGptOss20bInference(
+  question: string,
+  context: string,
+  env: System2810Env
+): Promise<{ ok: boolean; output: unknown; hostId: string; exitCode: number }> {
+  const rawBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim().replace(/\/+$/, '');
+  const apiKey = (env.VLLM_API_KEY || env.GPT_OSS_API_KEY || '').trim();
+  const model = (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim();
+
+  if (rawBase) {
+    const validated = validateSafeExternalHttpsUrl(rawBase);
+    if (validated.ok) {
+      const endpoint = `${validated.url.origin}${validated.url.pathname}`.replace(/\/+$/, '') + '/v1/chat/completions';
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Jesteś Bastilla Mitek (SYSTEM 2810) działająca na modelu GPT-OSS 20B. Odpowiadaj zwięźle, uczciwie i technicznie po polsku bez zmyślania.',
+            },
+            ...(context ? [{ role: 'system', content: `Kontekst:\n${context}` }] : []),
+            { role: 'user', content: question },
+          ],
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        model?: string;
+        error?: unknown;
+      };
+      const replyText = data.choices?.[0]?.message?.content;
+      if (resp.ok && typeof replyText === 'string' && replyText.trim()) {
+        return {
+          ok: true,
+          output: {
+            reply: replyText.trim(),
+            model: data.model || model,
+            provider: 'vllm-edge-direct',
+            agent: 'Bastilla Mitek',
+          },
+          hostId: 'vllm-gpt-oss-20b',
+          exitCode: 0,
+        };
+      }
+      return {
+        ok: false,
+        output: { code: `VLLM_HTTP_${resp.status}`, error: data.error || 'vLLM request failed' },
+        hostId: 'vllm-gpt-oss-20b',
+        exitCode: 1,
+      };
+    }
+  }
+
+  const originCfg = getOriginConfig(env);
+  if (originCfg.configured) {
+    const resp = await fetch(`${originCfg.url.origin}/mcp`, {
+      method: 'POST',
+      headers: originHeaders(env, originCfg.token),
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `edge-si-${crypto.randomUUID()}`,
+        method: 'tools/call',
+        params: { name: 'si_ask', arguments: { question, context } },
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const rpc = (await resp.json().catch(() => ({}))) as {
+      result?: { content?: Array<{ text?: string }>; isError?: boolean };
+    };
+    const txt = rpc.result?.content?.[0]?.text;
+    if (resp.ok && txt) {
+      return {
+        ok: !rpc.result?.isError,
+        output: JSON.parse(txt),
+        hostId: 'origin-2809',
+        exitCode: rpc.result?.isError ? 1 : 0,
+      };
+    }
+  }
+
+  if (env.AI) {
+    const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
+    try {
+      const instructions =
+        'Jesteś Bastilla Mitek (SYSTEM 2810) działająca na modelu GPT-OSS 20B (@cf/openai/gpt-oss-20b) niezależnie od AI Studio Preview. Odpowiadaj zwięźle, konkretnie i technicznie po polsku bez zmyślania.';
+      const promptText = context ? `Kontekst:\n${context}\n\nPytanie:\n${question}` : question;
+      const aiRaw = await env.AI.run(workersAiModel, {
+        instructions,
+        input: promptText,
+      });
+      const replyText = extractWorkersAiText(aiRaw);
+      if (replyText) {
+        return {
+          ok: true,
+          output: {
+            reply: replyText,
+            model: workersAiModel,
+            provider: 'cloudflare-workers-ai',
+            agent: 'Bastilla Mitek',
+          },
+          hostId: 'cloudflare-workers-ai',
+          exitCode: 0,
+        };
+      }
+      return {
+        ok: false,
+        output: {
+          code: 'WORKERS_AI_EMPTY_RESPONSE',
+          model: workersAiModel,
+          error: 'Cloudflare Workers AI zwrócił pustą odpowiedź tekstową.',
+        },
+        hostId: 'cloudflare-workers-ai',
+        exitCode: 1,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        output: {
+          code: 'WORKERS_AI_ERROR',
+          model: workersAiModel,
+          error: err instanceof Error ? err.message : 'Cloudflare Workers AI invocation failed',
+        },
+        hostId: 'cloudflare-workers-ai',
+        exitCode: 1,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    output: {
+      code: 'INFERENCE_ORIGIN_UNCONFIGURED',
+      error:
+        'Skonfiguruj VLLM_BASE_URL/VLLM_API_KEY, ORIGIN_2809_URL lub binding Cloudflare Workers AI (AI), albo użyj si2809_ask przez aktywny relay.',
+    },
+    hostId: 'system-2810',
+    exitCode: 1,
+  };
 }
 
 export async function callWorkerMcpTool(
