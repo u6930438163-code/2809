@@ -64,7 +64,7 @@ test('0D: exclusion cannot become a positive hint', () => {
   assert.equal(ask('dysk i RAM').topic, null);
 });
 
-test('0D: 70 controlled Polish topic prompts, including indirect corrections', () => {
+test('0D: 130 controlled Polish topic prompts, including indirect corrections', () => {
   const names = ['dysk','RAM','model','sync','zegar'];
   const labels = ['dysk','pamięć RAM','model AI','synchronizacja','zegar'];
   const ask = (content: string) => project0D([{role:'user', content}], 'A teraz?').topic;
@@ -74,6 +74,9 @@ test('0D: 70 controlled Polish topic prompts, including indirect corrections', (
     names.forEach((y, j) => {
       if (i === j) return;
       assert.equal(ask(x+' i '+y), null);
+      assert.equal(ask('zamiast '+x+' wybierz '+y), labels[j]);
+      assert.equal(ask('wyklucz '+x+' i sprawdź '+y), labels[j]);
+      assert.equal(ask('nie interesuje mnie '+x+' tylko '+y), labels[j]);
       assert.equal(ask('nie '+x+', tylko '+y), labels[j]);
       assert.equal(ask('nie chodzi o '+x+', tylko o '+y), labels[j]);
     });
