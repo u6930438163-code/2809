@@ -10,6 +10,7 @@ import {
 } from './security';
 import type { System2810Env } from './types';
 import { validateRelayImage } from '../src/lib/relayMedia';
+import { relayHostConfiguration } from '../src/lib/relayHosts';
 
 export const WORKER_SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
@@ -337,11 +338,8 @@ function buildWorkerMetadata(env: System2810Env, requestUrl?: string) {
 const SAFE_KV_KEY_RE = /^[a-z0-9._:/-]{1,120}$/i;
 const validRequestId = (id: string) => /^[A-Za-z0-9_-]{16,128}$/.test(id);
 function relayAgentConfigured(env: System2810Env): boolean {
-  const agentToken = (env.RELAY_AGENT_TOKEN || '').trim();
-  return agentToken.length >= 32 && ![
-    env.OPERATOR_TOKEN, env.MCP_AUTH_TOKEN, env.MCP_WRITE_TOKEN, env.RELAY_CHATGPT_TOKEN,
-    env.ORIGIN_2809_TOKEN, env.GEMINI_API_KEY, env.VLLM_API_KEY, env.GPT_OSS_API_KEY,
-  ].some(value => value && value.trim() === agentToken);
+  const config = relayHostConfiguration(env);
+  return config.credentials.some(credential => config.eligible(credential.hostId));
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -526,7 +524,6 @@ async function runDirectInference(
   env: System2810Env
 ): Promise<WorkerToolResult | null> {
   const vllm = getVllmConfig(env);
-  let vllmFailed = false;
   if (vllm.configured) {
     try {
       const resp = await fetch(vllm.completionsUrl, {
@@ -551,8 +548,8 @@ ${question}` : question },
       if (resp.ok && reply && reply.model === vllm.model) {
         return { ok: true, output: reply, hostId: 'vllm-external', exitCode: 0 };
       }
-      vllmFailed = true;
-    } catch { vllmFailed = true; }
+      return toolFailure('VLLM_UNAVAILABLE_NO_RETRY', 'vllm-external');
+    } catch { return toolFailure('VLLM_UNAVAILABLE_NO_RETRY', 'vllm-external'); }
   }
 
   const origin = getOriginConfig(env);
@@ -578,9 +575,7 @@ ${question}` : question },
       return { ok: true, output: reply, hostId: 'origin-2809', exitCode: 0 };
     } catch { return toolFailure('ORIGIN_UNAVAILABLE_NO_RETRY', 'origin-2809'); }
   }
-  // A direct vLLM call is text only; an available relay may handle it when the
-  // external model failed. Relay failure is reported independently.
-  if (vllmFailed && !relayAgentConfigured(env)) return toolFailure('VLLM_UNAVAILABLE', 'vllm-external');
+  // No direct backend was attempted. Never fall through after an ambiguous call.
   return null;
 }
 
@@ -789,8 +784,9 @@ export async function callWorkerMcpTool(
       const age = lastContactAt ? Date.now() - Date.parse(lastContactAt) : Infinity;
       const previewRelayOnline = relayAgentConfigured(env) && relayData?.ok === true && relayData.agentOnline === true && age >= 0 && age < 50_000;
       const directModelReachable = edgeVllm.reachable;
-      const previewIndependent = directModelReachable || originMcpReachable;
-      const agentOnline = previewRelayOnline || previewIndependent;
+      const explicitRouting = relayHostConfiguration(env).explicitRouting;
+      const previewIndependent = !explicitRouting && (directModelReachable || originMcpReachable);
+      const agentOnline = previewRelayOnline; // Only authenticated relay host heartbeat establishes agent presence.
       return {
         ok: true,
         output: {
@@ -800,15 +796,20 @@ export async function callWorkerMcpTool(
           previewRelayOnline,
           lastContactAt,
           relayConfigured: relayAgentConfigured(env),
+          primaryHost: relayData?.primaryHost ?? null,
+          selectedHost: relayData?.selectedHost ?? null,
+          relayHosts: relayData?.hosts ?? [],
+          activeClaimHost: relayData?.activeClaimHost ?? null,
+          routingConfigError: relayData?.configError ?? null,
           previewIndependent,
           directModelReachable,
           originMcpReachable,
           // No status probe performs model inference.
           inferenceVerified: false,
-          mode: previewRelayOnline && previewIndependent ? 'hybrid-external-and-preview'
+          mode: explicitRouting ? 'authenticated-host-routing' : previewRelayOnline && previewIndependent ? 'hybrid-external-and-preview'
             : directModelReachable ? 'external-vllm' : originMcpReachable ? 'external-origin' : 'outbound-preview',
-          model: directModelReachable ? edgeVllm.model : null,
-          provider: directModelReachable ? 'vllm-edge-direct' : null,
+          model: !explicitRouting && directModelReachable ? edgeVllm.model : null,
+          provider: !explicitRouting && directModelReachable ? 'vllm-edge-direct' : null,
           workersAiEnabled: false,
           mcpAuthTokenConfigured: (env.MCP_AUTH_TOKEN || '').trim().length >= 32,
         },
@@ -837,33 +838,36 @@ export async function callWorkerMcpTool(
         // relay; never silently replace them with a model or Worker image.
         return queueRelay(stub, env, requestId, question, context, 'image_test');
       }
-      // Never re-run a model for a known request ID; callers retrieve the stored
-      // result explicitly. A relay queue uses its own atomic deduplication.
-      if (name === 'si2809_ask' && stub && (getVllmConfig(env).configured || getOriginConfig(env).configured)) {
-        const previous = await stub.fetch('https://do.internal/do/relay/result', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }),
-        });
-        if (previous.status !== 404) {
-          return toolFailure(previous.ok ? 'REQUEST_ID_ALREADY_USED_USE_RESULT' : 'RELAY_RESULT_LOOKUP_FAILED', 'system-2810-do');
-        }
-      }
-      const infer = await runDirectInference(question, context, env);
-      if (infer) {
-        if (!infer.ok || name === 'si_ask') return infer;
-        const out = asRecord(infer.output);
-        const result = truthfulTextResponse(out?.reply, out?.model, out?.provider);
-        if (!result || !stub) return toolFailure('INFERENCE_RESULT_UNAVAILABLE');
-        const resp = await stub.fetch('https://do.internal/do/relay/store-direct', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ requestId, question, context, result: { ...result, source: 'system-2810 authenticated external backend' } }),
-        });
-        const stored = asRecord(await resp.json().catch(() => null));
-        const ok = resp.ok && stored?.ok === true;
-        return { ok, output: stored ? { ...stored, previewIndependent: true } : { ok: false, code: 'RELAY_RESULT_STORE_FAILED' }, hostId: infer.hostId, exitCode: ok ? 0 : 1 };
-      }
-
       if (!stub) return toolFailure('DO_MISSING');
-      return queueRelay(stub, env, requestId, question, context);
+      // Explicit host routing always uses the same durable queue. Direct origin/vLLM
+      // probes cannot bypass the authenticated Debian/AI Studio selection.
+      if (relayHostConfiguration(env).explicitRouting) return queueRelay(stub, env, requestId, question, context);
+      if (!(getVllmConfig(env).configured || getOriginConfig(env).configured)) {
+        return queueRelay(stub, env, requestId, question, context);
+      }
+      // Legacy direct inference stays backwards compatible, but reserve the ID
+      // atomically BEFORE the network call. No lookup→infer race or fallback after
+      // any attempted request, even if the response or completion is ambiguous.
+      const reserved = await stub.fetch('https://do.internal/do/relay/reserve-direct', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, question, context }),
+      });
+      const reservation = asRecord(await reserved.json().catch(() => null));
+      if (!reserved.ok || reservation?.ok !== true || typeof reservation.claim !== 'string') {
+        return toolFailure(typeof reservation?.code === 'string' ? reservation.code : 'RELAY_RESERVATION_FAILED', 'system-2810-do');
+      }
+      const infer = await runDirectInference(question, context, env).catch(() => null);
+      const out = asRecord(infer?.output);
+      const result = infer?.ok ? truthfulTextResponse(out?.reply, out?.model, out?.provider) : null;
+      const failureCode = typeof out?.code === 'string' ? out.code : 'DIRECT_MODEL_UNAVAILABLE_NO_RETRY';
+      const resp = await stub.fetch('https://do.internal/do/relay/store-direct', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId, claim: reservation.claim, success: Boolean(result), ...(result ? { result } : { code: failureCode }) }),
+      });
+      const stored = asRecord(await resp.json().catch(() => null));
+      const ok = resp.ok && stored?.ok === true && Boolean(result);
+      if (name === 'si_ask' && ok && infer) return infer;
+      return { ok, output: stored ? { ...stored, previewIndependent: true } : { ok: false, code: 'RELAY_RESULT_STORE_FAILED_NO_RETRY' }, hostId: infer?.hostId ?? 'system-2810-do', exitCode: ok ? 0 : 1 };
+
     }
 
     case 'si2809_result': {
