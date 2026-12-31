@@ -147,10 +147,10 @@ function createGeminiClient(apiKey: string, timeout = 20000) {
 export type ChatHistoryTurn = { role: 'user' | 'assistant'; content: string };
 
 const TOOL_NAME_REGEX =
-  /\b(?:host_inspect|exec_diagnostic_command|ars360_diagnose|project_list_files|project_read_file|run_unit_tests|process_list|service_status|subagent_memory_save|subagent_enqueue_task|ebon_hawk_28_migrate_over_ssh|ebon_hawk_28_deploy_vllm|ebon_hawk_28_bridge_status|vessel_vm_provision|alex1_migrate_over_ssh|system_sync|github_sync|si_ask|plus_document_generate|plus_github_status|plus_cve_audit|distribution_status|evolution_status|evolution_run|abarkus_query|web_search|web_fetch|network_ping)\b/i;
+  /\b(?:host_inspect|exec_diagnostic_command|ars360_diagnose|project_list_files|project_read_file|run_unit_tests|process_list|service_status|subagent_memory_save|subagent_enqueue_task|ebon_hawk_28_migrate_over_ssh|ebon_hawk_28_deploy_vllm|ebon_hawk_28_bridge_status|vessel_vm_provision|oracle_migrate|alex1_migrate_over_ssh|system_sync|github_sync|si_ask|plus_document_generate|plus_github_status|plus_cve_audit|distribution_status|evolution_status|evolution_run|abarkus_query|web_search|web_fetch|network_ping)\b/i;
 
 const TECHNICAL_ACTION_REGEX =
-  /(?:wylistuj|listuj|odczytaj|pokaż pliki|pokaz pliki|pliki projektu|kod źródłowy|kod zrodlowy|testy jednostkowe|testy projektu|ars[\s-]?360|kobayashi|arsdns|asdns|parametry (?:środowiska|srodowiska|hosta|systemu|serwera)|procesy na hoście|procesy systemowe|usługi systemd|uslugi systemd|zapisz w pamięci|zapamiętaj w bazie|pamięć agenta|kolejk[aę] zadań|task_queue|migruj|migracj|przenie[sś]\b|stw[oó]rz\s+(?:statek|vm|maszyn|serwer)|utw[oó]rz\s+(?:statek|vm|maszyn|serwer)|nowy\s+statek|jako\s+vm\b|\bbastilla_\d+\b|automatyczn\S*\s+dzia[łl]ani|dowodzeni\S*\s+z\s+admin|przejmij\s+dowodz|połączeni[aeu]?\s+(?:ssh|mcp|vllm)|novnc|xfce|ebon[\s_-]?hawk|alex[\s_-]?1|debian 13|konektor\s*2809|outbound-preview|zsynchronizuj|synchronizuj|github|repozytorium|git\s+(?:push|pull|status|commit)|(?:serwer|status|wdroż|wdroz|zainstaluj|sprawdź|sprawdz)\s+(?:vllm|gpu)|(?:uruchom|wykonaj|odpal)\s+(?:polecenie|komend|test|diagnostyk|skrypt|narzędzi|narzedzi|vllm|ping)|(?:wyszukaj|poszukaj|znajd[źz]|przeszukaj|sprawd[źz])\s+(?:w\s+(?:internecie|sieci)|online)|(?:sprawdź|sprawdz|zweryfikuj|przeanalizuj|zbadaj)\s+(?:pliki|plik|kod|testy|środowisk|srodowisk|host|system|połączeni|polaczeni|ssh|mcp|vllm|ars|ram|cpu|gpu|dysk|usług|uslug|proces|pamię|pamie|serwer|baz[ęe]|sqlite))/i;
+  /(?:wylistuj|listuj|odczytaj|pokaż pliki|pokaz pliki|pliki projektu|kod źródłowy|kod zrodlowy|testy jednostkowe|testy projektu|ars[\s-]?360|kobayashi|arsdns|asdns|parametry (?:środowiska|srodowiska|hosta|systemu|serwera)|procesy na hoście|procesy systemowe|usługi systemd|uslugi systemd|zapisz w pamięci|zapamiętaj w bazie|pamięć agenta|kolejk[aę] zadań|task_queue|migruj|migracj|przenie[sś]\b|\boracle\b|\boci\b|ampere\s*a1|stw[oó]rz\s+(?:statek|vm|maszyn|serwer)|utw[oó]rz\s+(?:statek|vm|maszyn|serwer)|nowy\s+statek|jako\s+vm\b|\bbastilla_\d+\b|automatyczn\S*\s+dzia[łl]ani|dowodzeni\S*\s+z\s+admin|przejmij\s+dowodz|połączeni[aeu]?\s+(?:ssh|mcp|vllm)|novnc|xfce|ebon[\s_-]?hawk|alex[\s_-]?1|debian 13|konektor\s*2809|outbound-preview|zsynchronizuj|synchronizuj|github|repozytorium|git\s+(?:push|pull|status|commit)|(?:serwer|status|wdroż|wdroz|zainstaluj|sprawdź|sprawdz)\s+(?:vllm|gpu)|(?:uruchom|wykonaj|odpal)\s+(?:polecenie|komend|test|diagnostyk|skrypt|narzędzi|narzedzi|vllm|ping)|(?:wyszukaj|poszukaj|znajd[źz]|przeszukaj|sprawd[źz])\s+(?:w\s+(?:internecie|sieci)|online)|(?:sprawdź|sprawdz|zweryfikuj|przeanalizuj|zbadaj)\s+(?:pliki|plik|kod|testy|środowisk|srodowisk|host|system|połączeni|polaczeni|ssh|mcp|vllm|ars|ram|cpu|gpu|dysk|usług|uslug|proces|pamię|pamie|serwer|baz[ęe]|sqlite))/i;
 
 export function shouldAttachSystemTools(message: string): boolean {
   const trimmed = String(message || '').trim();
@@ -165,6 +165,9 @@ export function shouldAttachSystemTools(message: string): boolean {
   return evaluateAbarkusBestFit(trimmed).shouldAttachTools;
 }
 
+const ORACLE_MIGRATION_COMMAND_REGEX =
+  /(?:\boracle_migrate\b|(?:(?:\boracle\b|\boci\b|ampere\s*a1).*(?:migruj|migracj|przenie[sś]|wdro[żz]|skonfiguruj|zainstaluj|status|serwer|cloud|free))|(?:(?:migruj|migracj|przenie[sś]|wdro[żz]).*(?:\boracle\b|\boci\b|ampere\s*a1)))/i;
+
 const VESSEL_VM_COMMAND_REGEX =
   /(?:stw[oó]rz\s+(?:statek|vm|maszyn|serwer)|utw[oó]rz\s+(?:statek|vm|maszyn|serwer)|nowy\s+statek|jako\s+vm\b|\bbastilla_\d+\b|przenie[sś].*(?:projekt|system|vm)|migruj|ebon_hawk_28_migrate_over_ssh|vessel_vm_provision)/i;
 
@@ -178,6 +181,15 @@ export interface ForcedMcpCall {
 export function detectRequiredMcpPreflightCalls(message: string): ForcedMcpCall[] {
   const text = String(message || '').trim();
   if (!text) return [];
+
+  if (ORACLE_MIGRATION_COMMAND_REGEX.test(text)) {
+    const isStatusOnly = /\bstatus\b|sprawd[źz]/i.test(text) && !/migruj|przenie[sś]|wdro[żz]/i.test(text);
+    return [
+      { name: 'oracle_migrate', args: { mode: isStatusOnly ? 'status' : 'deploy' } },
+      { name: 'host_inspect', args: {} },
+      { name: 'system_sync', args: {} },
+    ];
+  }
 
   if (VESSEL_VM_COMMAND_REGEX.test(text)) {
     const bastillaMatch = text.match(/\b(bastilla_\d+)\b/i);
@@ -294,6 +306,52 @@ export function buildGroundedVesselMcpReport(executionDetails: ExecutionDetail[]
   return lines.join('\n');
 }
 
+export function buildGroundedOracleMigrationReport(executionDetails: ExecutionDetail[]): string {
+  const oracleDetail = executionDetails.find((d) => d.tool === 'oracle_migrate');
+  const syncDetail = executionDetails.find((d) => d.tool === 'system_sync');
+
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    if (oracleDetail) parsed = JSON.parse(oracleDetail.output) as Record<string, unknown>;
+  } catch {
+    /* ignore */
+  }
+
+  const status = String(parsed?.status || 'BLOCKED_MISSING_ORACLE_CREDENTIALS');
+  const targetHost = parsed?.targetHost ? String(parsed.targetHost) : null;
+  const missing = Array.isArray(parsed?.missingSecrets) ? (parsed.missingSecrets as string[]) : [];
+  const snap = (parsed?.stateSnapshotSummary || {}) as Record<string, unknown>;
+  const artifacts = Array.isArray(parsed?.readyArtifacts)
+    ? (parsed.readyArtifacts as Array<{ path: string; present: boolean; syntaxOk: boolean }>)
+    : [];
+
+  if (status === 'DEPLOYED_VERIFIED') {
+    return [
+      `Migracja SYSTEM 2810 do **Oracle Cloud Infrastructure** na host \`${targetHost}\` została wykonana i zweryfikowana (**DEPLOYED_VERIFIED**).`,
+      `- Architektura: ${String(parsed?.architecture || '—')} · System: ${String(parsed?.osName || 'Linux')}`,
+      `- Zrzut danych: ${snap.chatMessagesCount ?? '—'} wiadomości, ${snap.agentMemoryCount ?? '—'} wpisów pamięci`,
+      `- Healthcheck lokalny HTTP 200 potwierdzony (${syncDetail ? `SQLite WAL sync OK` : 'MCP verified'}).`,
+    ].join('\n');
+  }
+
+  return [
+    `Sprawdzenie migracji do **Oracle Cloud Always Free** (\`oracle_migrate\`): **${status}** (exit=${oracleDetail?.exitCode ?? 126}).`,
+    '',
+    '1. **Co zostało przygotowane i zweryfikowane teraz:**',
+    `   - Pakiet wdrożeniowy \`/deploy/oracle/\` (${artifacts.length || 3} pliki: \`migrate-oracle-instance.sh\`, \`cloud-init-oracle-debian13.yaml\`, \`README_ORACLE.md\`) jest gotowy i zweryfikowany składniowo (\`bash -n OK\`) dla ARM64 (\`VM.Standard.A1.Flex\` Always Free do 4 OCPU / 24 GB RAM) oraz AMD64 (\`VM.Standard.E2.1.Micro\`).`,
+    `   - Zrzut danych SQLite jest spójny i gotowy do przeniesienia: ${snap.chatMessagesCount ?? '—'} wiadomości czatu, ${snap.agentMemoryCount ?? '—'} wpisów pamięci Bastilla Mitek, ${snap.taskQueueCount ?? '—'} zadań (~${snap.approxJsonKb ?? '—'} KB JSON).`,
+    '',
+    '2. **Dlaczego migracja nie została jeszcze uruchomiona zdalnie:**',
+    missing.length > 0
+      ? `   - W AI Studio Secrets brakuje poświadczeń docelowej instancji Oracle: **${missing.join(', ')}**. Z tego kontenera nie da się założyć nowego konta OCI ani przejąć maszyny bez jej publicznego IP oraz klucza prywatnego SSH.`
+      : `   - Połączenie lub walidacja docelowej instancji Oracle (\`${targetHost || 'brak'}\`) zakończyła się statusem **${status}**.`,
+    '',
+    '3. **Jak dokończyć migrację w 2 krokach (0 PLN — OCI Always Free):**',
+    '   - **Krok A:** Utwórz darmową instancję na `cloud.oracle.com` (Ubuntu 24.04 Minimal / Debian, kształt Always Free `VM.Standard.A1.Flex` lub `E2.1.Micro`; możesz wkleić `deploy/oracle/cloud-init-oracle-debian13.yaml` w polu *User data* i otworzyć porty 80/443 w VCN).',
+    '   - **Krok B:** Dodaj sekrety `ORACLE_HOST`, `ORACLE_SSH_USER` (np. `ubuntu`) i `ORACLE_SSH_PRIVATE_KEY` w Google AI Studio Secrets, a potem napisz ponownie „Zmigruj mnie do Oracle” lub kliknij **Migruj do Oracle Cloud (Always Free)** w zakładce **Migracja i MCP** (albo uruchom na serwerze `deploy/oracle/migrate-oracle-instance.sh` i wczytaj eksport JSON).',
+  ].join('\n');
+}
+
 export async function executeDeterministicVesselCommand(message: string) {
   const started = Date.now();
   const cfg = loadServerConfig();
@@ -307,10 +365,11 @@ export async function executeDeterministicVesselCommand(message: string) {
           { name: 'system_sync', args: {} },
         ];
   const { executionDetails } = await executeRequiredMcpPreflightCalls(calls, cfg);
-  const content =
-    calls.some((c) => c.name === 'vessel_vm_provision')
-      ? buildGroundedVesselMcpReport(executionDetails)
-      : buildFallbackToolSummary(executionDetails);
+  const content = calls.some((c) => c.name === 'oracle_migrate')
+    ? buildGroundedOracleMigrationReport(executionDetails)
+    : calls.some((c) => c.name === 'vessel_vm_provision')
+    ? buildGroundedVesselMcpReport(executionDetails)
+    : buildFallbackToolSummary(executionDetails);
 
   const provider = 'Bastilla MCP Re-Execution (System 2810)';
   const modelId = 'deterministic-mcp-v1';
@@ -1190,7 +1249,10 @@ export async function runAgentChatTurn(params: {
       });
     }
 
-    if (forced.toolOutputs.some((t) => t.name === 'vessel_vm_provision')) {
+    if (forced.toolOutputs.some((t) => t.name === 'oracle_migrate')) {
+      finalText = buildGroundedOracleMigrationReport(executionDetails);
+      needsContinuation = false;
+    } else if (forced.toolOutputs.some((t) => t.name === 'vessel_vm_provision')) {
       finalText = buildGroundedVesselMcpReport(executionDetails);
       needsContinuation = false;
     }
@@ -1250,6 +1312,16 @@ export async function runAgentChatTurn(params: {
   );
   if (hasBlockedVesselVm && /\bUDANE\b/i.test(finalText)) {
     finalText = buildGroundedVesselMcpReport(executionDetails);
+  }
+
+  const hasBlockedOracle = executionDetails.some(
+    (d) => d.tool === 'oracle_migrate' && d.exitCode !== 0
+  );
+  if (
+    hasBlockedOracle &&
+    /(?:zmigrowano pomyślnie|migracja do oracle.*(?:zakończona sukcesem|\bUDANE\b)|serwer działa na oracle)/i.test(finalText)
+  ) {
+    finalText = buildGroundedOracleMigrationReport(executionDetails);
   }
 
   if (

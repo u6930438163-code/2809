@@ -652,6 +652,23 @@ const TOOL_BEST_FIT_MATRIX: ToolMatrixRule[] = [
     ],
   },
   {
+    tool: 'oracle_migrate',
+    category: 'vessel',
+    reason: 'Weryfikacja poświadczeń, pakietu /deploy/oracle/ oraz migracja na instancję Oracle Cloud Always Free (ARM64 / AMD64).',
+    phrases: [
+      { text: 'oracle_migrate', weight: 1.0 },
+      { text: 'zmigruj do oracle', weight: 0.98 },
+      { text: 'migracja do oracle', weight: 0.96 },
+      { text: 'przenies do oracle', weight: 0.96 },
+      { text: 'oracle cloud', weight: 0.94 },
+      { text: 'ampere a1', weight: 0.92 },
+      { text: 'oracle', weight: 0.88 },
+    ],
+    extractArgs: (_raw, norm) => ({
+      mode: /status|sprawdz/i.test(norm) && !/zmigruj|przenies|wdroz|migruj/.test(norm) ? 'status' : 'deploy',
+    }),
+  },
+  {
     tool: 'vessel_vm_provision',
     category: 'vessel',
     reason: 'Weryfikacja hypervisora KVM/QEMU/Cloud-Init dla maszyny wirtualnej statku.',

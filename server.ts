@@ -39,6 +39,7 @@ import {
 } from './server/infra';
 import { callMcpTool, handleMcpJsonRpc, MCP_TOOLS, SUPPORTED_MCP_PROTOCOLS } from './server/mcp';
 import { executeEbonHawk28SshMigration, runGitHubAndSecurityAudit } from './server/migration';
+import { executeOracleCloudMigration } from './server/oracleMigration';
 import {
   createPreviewRelayAgent,
   getActivePreviewRelayStatus,
@@ -650,6 +651,19 @@ async function bootstrap() {
   };
   app.post('/api/migration/deploy-ebon-hawk-28', handleVesselMigration);
   app.post('/api/migration/deploy-alex1', handleVesselMigration);
+  app.post('/api/migration/deploy-oracle', async (req, res) => {
+    try {
+      const mode = req.body && typeof req.body === 'object' && (req.body as { mode?: string }).mode === 'status'
+        ? 'status'
+        : 'deploy';
+      const report = await executeOracleCloudMigration(mode);
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Oracle Cloud migration check failed',
+      });
+    }
+  });
 
   app.post('/api/system/sync', async (req, res) => {
     try {
