@@ -8,6 +8,7 @@ import {
   isWorkerJsonContentType,
   isWorkerRequestOriginAllowed,
   readBoundedRequestText,
+  sha256Hex,
   signEdgeSessionToken,
   validateSafeExternalHttpsUrl,
   verifyWorkerApiAuth,
@@ -15,6 +16,31 @@ import {
 import type { CfExecutionContext, System2810Env } from './types';
 
 export { System2810CoordinatorDO };
+
+const memoryCaptchas = new Map<string, { hash: string; exp: number }>();
+
+function generateEdgeCaptchaChallenge(): { id: string; digits: string; image: string } {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const digits = Array.from(bytes, (b) => String(b % 10)).join('');
+  const id = `cfcap_${crypto.randomUUID().replace(/-/g, '')}`;
+  const noiseBytes = new Uint8Array(12);
+  crypto.getRandomValues(noiseBytes);
+  const chars = digits
+    .split('')
+    .map((ch, i) => {
+      const x = 18 + i * 26 + (noiseBytes[i] % 5) - 2;
+      const y = 34 + (noiseBytes[i + 6] % 9) - 4;
+      const rot = (noiseBytes[i] % 25) - 12;
+      return `<text x="${x}" y="${y}" font-family="monospace" font-size="24" font-weight="700" fill="#e2e8f0" transform="rotate(${rot} ${x} ${y})">${ch}</text>`;
+    })
+    .join('');
+  const l1 = 10 + (noiseBytes[0] % 26);
+  const l2 = 16 + (noiseBytes[1] % 26);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="52" viewBox="0 0 180 52"><rect width="180" height="52" fill="#0f172a"/><line x1="6" y1="${l1}" x2="174" y2="${52 - l1}" stroke="#22d3ee" stroke-opacity="0.35" stroke-width="1.5"/><line x1="6" y1="${l2}" x2="174" y2="${l1}" stroke="#94a3b8" stroke-opacity="0.3" stroke-width="1"/>${chars}</svg>`;
+  const image = `data:image/svg+xml;base64,${btoa(svg)}`;
+  return { id, digits, image };
+}
 
 function jsonResponse(
   request: Request,
@@ -157,12 +183,35 @@ export async function handleWorkerFetch(
     });
   }
 
-  // 4. Worker Operator Auth (/api/auth/status, /api/auth/login, /api/auth/logout)
+  // 4. Worker Operator Auth (/api/auth/captcha, /api/auth/status, /api/auth/login, /api/auth/logout)
+  if (path === '/api/auth/captcha' && request.method === 'GET') {
+    const ch = generateEdgeCaptchaChallenge();
+    const answerHash = await sha256Hex(`${ch.id}:${ch.digits}`);
+    const exp = Date.now() + 180_000;
+    if (env.SYSTEM_2810_KV) {
+      await env.SYSTEM_2810_KV.put(`captcha:${ch.id}`, JSON.stringify({ hash: answerHash, exp }), {
+        expirationTtl: 180,
+      }).catch(() => {});
+    } else {
+      if (memoryCaptchas.size >= 256) {
+        const oldest = memoryCaptchas.keys().next().value;
+        if (oldest) memoryCaptchas.delete(oldest);
+      }
+      memoryCaptchas.set(ch.id, { hash: answerHash, exp });
+    }
+    return jsonResponse(request, env, 200, { captchaId: ch.id, image: ch.image });
+  }
+
   if (path === '/api/auth/status' && request.method === 'GET') {
     const auth = await verifyWorkerApiAuth(request, env, 'api');
     const operatorConfigured = (env.OPERATOR_TOKEN || '').trim().length >= 32;
+    const mode = operatorConfigured ? 'env_token' : 'setup_required';
     return jsonResponse(request, env, 200, {
       authenticated: auth.authorized,
+      transport: auth.authorized ? 'bearer' : null,
+      mode,
+      configured: operatorConfigured,
+      minLength: operatorConfigured ? 32 : 12,
       needsSetup: !operatorConfigured,
       worker: workerName,
       edgeAuth: true,
@@ -191,7 +240,40 @@ export async function handleWorkerFetch(
     if (!bounded.ok) {
       return jsonResponse(request, env, bounded.status, { ok: false, error: bounded.error });
     }
-    const body = JSON.parse(bounded.text || '{}') as { token?: string; password?: string };
+    const body = JSON.parse(bounded.text || '{}') as {
+      token?: string;
+      password?: string;
+      captchaId?: string;
+      captcha?: string;
+      pin?: string;
+    };
+    if (typeof body.captchaId === 'string' && body.captchaId.trim()) {
+      const cid = body.captchaId.trim();
+      const enteredCaptcha = typeof body.captcha === 'string' ? body.captcha.trim() : '';
+      const enteredPin = typeof body.pin === 'string' ? body.pin.trim() : '';
+      let stored: { hash: string; exp: number } | null = null;
+      if (env.SYSTEM_2810_KV) {
+        const raw = await env.SYSTEM_2810_KV.get(`captcha:${cid}`, 'text').catch(() => null);
+        await env.SYSTEM_2810_KV.delete(`captcha:${cid}`).catch(() => {});
+        if (typeof raw === 'string') {
+          try {
+            stored = JSON.parse(raw) as { hash: string; exp: number };
+          } catch {
+            stored = null;
+          }
+        }
+      } else {
+        stored = memoryCaptchas.get(cid) ?? null;
+        memoryCaptchas.delete(cid);
+      }
+      const expectedHash = await sha256Hex(`${cid}:${enteredCaptcha}`);
+      if (!stored || stored.exp <= Date.now() || stored.hash !== expectedHash || enteredPin !== '2809') {
+        return jsonResponse(request, env, 401, {
+          ok: false,
+          error: 'Błędny kod lub CAPTCHA. Przepisz nowy obrazek i wpisz kod ponownie.',
+        });
+      }
+    }
     const candidate = (body.token || body.password || '').trim();
     if (!(await constantTimeSecretEquals(candidate, operatorSecret))) {
       return jsonResponse(request, env, 401, { ok: false, error: 'Nieprawidłowy token operatora SYSTEM 2810.' });
@@ -199,27 +281,34 @@ export async function handleWorkerFetch(
     const exp = Date.now() + 12 * 3600_000;
     const sessionToken = await signEdgeSessionToken(operatorSecret, exp);
     const cookieName = url.protocol === 'https:' ? '__Host-bastilla' : 'bastilla_session';
-    const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
+    const secureFlag = url.protocol === 'https:' ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax';
     return jsonResponse(
       request,
       env,
       200,
-      { ok: true, worker: workerName, expiresAt: new Date(exp).toISOString() },
       {
-        'Set-Cookie': `${cookieName}=${sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${secureFlag}`,
+        ok: true,
+        sessionToken,
+        mode: 'env_token',
+        worker: workerName,
+        expiresAt: new Date(exp).toISOString(),
+      },
+      {
+        'Set-Cookie': `${cookieName}=${sessionToken}; Path=/; HttpOnly; Max-Age=43200${secureFlag}`,
       }
     );
   }
 
   if (path === '/api/auth/logout' && request.method === 'POST') {
     const cookieName = url.protocol === 'https:' ? '__Host-bastilla' : 'bastilla_session';
+    const secureFlag = url.protocol === 'https:' ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax';
     return jsonResponse(
       request,
       env,
       200,
       { ok: true },
       {
-        'Set-Cookie': `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`,
+        'Set-Cookie': `${cookieName}=; Path=/; HttpOnly; Max-Age=0${secureFlag}`,
       }
     );
   }
