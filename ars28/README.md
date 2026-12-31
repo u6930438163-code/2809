@@ -119,3 +119,23 @@ Independent exhaustive traversal: 252 attempted transitions; ARS28: 60,
 16 unique states, exact optimum 5 in all three cases. Median stopwatch results
 at one measured host: 5.53→1.48 ms, 9.83→2.61 ms, 31.05→7.97 ms respectively.
 No universal speed or intelligence claim; rerun on your host.
+
+### Recursive spherical closure
+
+`npm run ars28 -- sphere ars28/sphere-example.json` or
+`ARS28 sphere {"space":{...}}` in the operator chat / `ars28_sphere` in MCP.
+
+A directed relation AB is mapped to a rational point on the unit sphere.
+AB and BC generate AC only if they share endpoint B and the original chain
+can be replayed. Each round composes the relations of the preceding round;
+the maximum covered path length doubles. Positive edge costs and finite
+validated input imply that every shortest path uses at most n−1 edges.
+The algorithm therefore finds the exact minimum within the supplied graph,
+or reports incomplete when the requested round bound is insufficient.
+Sphere points are PASS only after replay against original edges. Unknown,
+failed and conflicting endpoints remain separated; no path within the graph
+is not evidence that no path exists outside the graph. The mapping is exact
+rational inverse stereographic projection, not physical geometry manipulation.
+New authorized graph evidence can be supplied for further expansion without
+a fixed number of research stages; each invocation is finite and bounded.
+Pagination uses options.offset and options.limit (64 points maximum).

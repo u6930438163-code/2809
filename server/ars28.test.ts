@@ -29,7 +29,7 @@ test('private relay only accepts actual question, not context or history',async(
 test('model can propose only ARS28, no unoffered tools and no forced migration preflight',async()=>{
  let count=0;
  const stub={interactions:{create:async(req:{tools?:{name:string}[];system_instruction?:string})=>{
-  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_search','ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
+  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_sphere','ars28_search','ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
   return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Need a graph.'};
  }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
  const r=await runAgentChatTurn({message:'ARS28 przeanalizuj abstrakcyjny graf, migrate oracle',history:[],operatorChat:true,geminiClient:stub});
@@ -57,4 +57,14 @@ test('ARS28 v2 direct chat and MCP search find multi-step routes without a model
  const out=JSON.parse(response.content);assert.equal(out.bestScore,5);assert.equal(out.search.optimalWithinPaletteAndDepth,true);
  assert.equal(response.executionDetails[0].tool,'ars28_search');assert.equal(out.applied,false);
  const m=await callMcpTool('ars28_search',p);assert.equal(m.ok,true);assert.equal((m.output as {bestScore:number}).bestScore,5);
+});
+
+test('ARS28 sphere maps composed relations through direct chat and MCP',async()=>{
+ const p={space:payload.space};
+ const response=await runAgentChatTurn({message:'ARS28 sphere '+JSON.stringify(p),history:[],operatorChat:true,geminiClient:failModel});
+ const out=JSON.parse(response.content);assert.equal(out.complete,true);
+ assert.equal(out.sphere.find((x:{from:string;to:string})=>x.from==='A'&&x.to==='C').cost,12);
+ assert.equal(response.executionDetails[0].tool,'ars28_sphere');
+ const m=await callMcpTool('ars28_sphere',p);assert.equal(m.ok,true);
+ assert.equal((m.output as {counts:{PASS:number}}).counts.PASS,3);
 });

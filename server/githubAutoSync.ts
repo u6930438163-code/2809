@@ -703,7 +703,7 @@ export class BastillaGitHubAutoSync {
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
       'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint','diagnosePlusGmail','parsePingRequest','explicitArs28Question','ars28Tool','ars28Intent','selfReflectionHint','ars28ParameterQuestion','ars28DigitalIntent'],
       'server/ars28Runtime.ts':['inspectArs28Parameters','buildParameterReport'],
-      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status','ars28_plan','ars28_search','readOnlyArs28Question: question'],
+      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status','ars28_plan','ars28_search','ars28_sphere','readOnlyArs28Question: question'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],

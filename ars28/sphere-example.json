@@ -1,0 +1,73 @@
+{
+  "space": {
+    "nodes": [
+      {
+        "id": "A",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "state": "PASS"
+      },
+      {
+        "id": "B",
+        "position": [
+          1,
+          0,
+          0
+        ],
+        "state": "PASS"
+      },
+      {
+        "id": "C",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "state": "PASS"
+      },
+      {
+        "id": "D",
+        "position": [
+          3,
+          0,
+          0
+        ],
+        "state": "PASS"
+      },
+      {
+        "id": "E",
+        "position": [
+          4,
+          0,
+          0
+        ],
+        "state": "PASS"
+      }
+    ],
+    "edges": [
+      {
+        "from": "A",
+        "to": "B",
+        "cost": 1
+      },
+      {
+        "from": "B",
+        "to": "C",
+        "cost": 1
+      },
+      {
+        "from": "C",
+        "to": "D",
+        "cost": 1
+      },
+      {
+        "from": "D",
+        "to": "E",
+        "cost": 1
+      }
+    ]
+  }
+}

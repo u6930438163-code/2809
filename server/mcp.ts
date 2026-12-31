@@ -1,4 +1,4 @@
-import {ARS28_SCHEMA,planArs28,ARS28_SEARCH_SCHEMA,searchArs28} from '../ars28/chat';
+import {ARS28_SCHEMA,planArs28,ARS28_SEARCH_SCHEMA,searchArs28,ARS28_SPHERE_SCHEMA,sphereArs28} from '../ars28/chat';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
 import { generatePlusDocument } from './plusDocuments';
@@ -75,6 +75,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
+  {name:'ars28_sphere',description:'Recursively compose verified AB and BC relations into AC, map exact rational sphere points, and report proof paths and finite closure. No external actions.',inputSchema:ARS28_SPHERE_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'ars28_search',description:'Search bounded combinations of explicitly supplied ARS28 digital graph transformations. Preserves evidence states, evaluates intermediate routes and returns proposal, rollback and whether search was complete. No execution outside the graph.',inputSchema:ARS28_SEARCH_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'ars28_plan',description:'Evaluate bounded ARS28 digital graph transformations and objective. Supply explicit abstract graph, goal and candidate operations. Returns verified proposal, rejected alternatives and rollback snapshot; no changes, no physical manipulation, no shell or live model claims.',inputSchema:ARS28_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'evolution_status',description:'Read the bounded Bastilla evolution supervisor and actual existing local benchmark evidence. No changes applied.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
@@ -599,7 +600,7 @@ export async function callMcpTool(
     name !== 'pdf_generate' &&
     name !== 'system_2810_status' &&
     name !== 'distribution_status' &&
-    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' && name !== 'ars28_search' &&
+    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' && name !== 'ars28_search' && name !== 'ars28_sphere' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
     name !== 'abarkus_query' &&
@@ -624,6 +625,9 @@ export async function callMcpTool(
   }
 
   switch (name) {
+    case 'ars28_sphere': {
+      const output=sphereArs28(args);return {ok:output.ok,output,durationMs:Date.now()-started,hostId:'application-host',exitCode:output.ok?0:1,command:name};
+    }
     case 'ars28_search': {
       const output=searchArs28(args);return {ok:output.ok,output,durationMs:Date.now()-started,hostId:'application-host',exitCode:output.ok?0:1,command:name};
     }
@@ -1879,7 +1883,7 @@ export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2024-11-05'
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','ars28_plan','ars28_search','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
+  'distribution_status','ars28_plan','ars28_search','ars28_sphere','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
   'plus_github_status','plus_cve_audit','abarkus_query','web_search','web_fetch','network_ping',
   'research_catalog','research_results',
 ]);
