@@ -1,3 +1,4 @@
+import { ARS28_SCHEMA, planArs28 } from '../ars28/chat';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
 import { generatePlusDocument } from './plusDocuments';
@@ -74,6 +75,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
+  {name:'ars28_plan',description:'Evaluate bounded ARS28 digital graph transformations and objective. Supply explicit abstract graph, goal and candidate operations. Returns verified proposal, rejected alternatives and rollback snapshot; no changes, no physical manipulation, no shell or live model claims.',inputSchema:ARS28_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'evolution_status',description:'Read the bounded Bastilla evolution supervisor and actual existing local benchmark evidence. No changes applied.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'evolution_run',description:'Perform one reviewed local ARS-360 or ASDNS synthetic benchmark; no deployment, network, external model, arbitrary code or source changes. Requires explicit owner request and enabled host.',inputSchema:{type:'object',properties:{experiment:{type:'string',enum:['ars360-step-zero','asdns-step-zero']},samples:{type:'integer',minimum:5,maximum:9},size:{type:'integer',minimum:64,maximum:4096},iterations:{type:'integer',minimum:1,maximum:5}},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'distribution_status',description:'Read-only observation of the current application host, Debian version, installed Bastilla package and actual systemd daemon state. Does not verify external hosting or image boot.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
@@ -596,7 +598,7 @@ export async function callMcpTool(
     name !== 'pdf_generate' &&
     name !== 'system_2810_status' &&
     name !== 'distribution_status' &&
-    name !== 'evolution_status' && name !== 'evolution_run' &&
+    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
     name !== 'abarkus_query' &&
@@ -621,6 +623,10 @@ export async function callMcpTool(
   }
 
   switch (name) {
+    case 'ars28_plan': {
+      const output = planArs28(args);
+      return { ok: output.ok, output, durationMs: Date.now() - started, hostId: 'application-host', exitCode: output.ok ? 0 : 1, command: name };
+    }
     case 'evolution_status':
     case 'evolution_run': {
       const output=name==='evolution_run'?await requestedEvolutionRun(args):Object.keys(args).length===0?await inspectEvolution():{ok:false,code:'INVALID_ARGUMENTS'};
