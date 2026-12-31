@@ -100,9 +100,13 @@ test('0D: spherical vs linear scores on all 9330 histories of 1–5 turns', () =
       const linear = a/2 - Math.max(0,b/2) >= 0.25 ? 'dysk'
         : b/2 - Math.max(0,a/2) >= 0.25 ? 'pamięć RAM' : null;
       const result = project0D(next, 'A teraz?');
-      const live = harmonizeContext(next, 'A teraz?');
+      const live = harmonizeContext(next, 'A teraz?', false);
       assert.equal(live.topic, result.topic);
       assert.ok(live.vector.every((v, i) => Math.abs(v-result.vector[i]) < 1e-10));
+      const fresh = harmonizeContext(next, 'A teraz?');
+      const reference = project0D(next, 'A teraz?', true);
+      assert.equal(fresh.topic, reference.topic);
+      assert.ok(fresh.vector.every((v, i) => Math.abs(v-reference.vector[i]) < 1e-10));
       total++;
       if (Math.abs(result.vector[0]-a/2)>1e-10 || Math.abs(result.vector[1]-b/2)>1e-10) scores++;
       if (result.topic !== linear) decisions++;
@@ -149,4 +153,12 @@ test('0D: no cross-session focus, unresolved conflicts and expiry', () => {
   assert.equal(harmonizeContext([], 'A teraz?').topic, null);
   const old = [turn('dysk'), ...Array(10).fill({role:'assistant',content:'RAM'})];
   assert.equal(harmonizeContext(old, 'A teraz?').topic, null);
+});
+
+test('0D: explicit selection overrides stale repetition but exclusions preserve unrelated focus', () => {
+  const turn = (content:string) => ({role:'user', content});
+  const old = Array.from({length:8}, () => turn('dysk'));
+  assert.equal(harmonizeContext([...old,turn('RAM')], 'A teraz?').topic, 'pamięć RAM');
+  assert.equal(harmonizeContext([...old,turn('bez RAM')], 'A teraz?').topic, 'dysk');
+  assert.equal(harmonizeContext([...old,turn('RAM'),turn('bez RAM')], 'A teraz?').topic, null);
 });
