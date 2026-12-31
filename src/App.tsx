@@ -11,6 +11,8 @@ import { PrivateConversationPanel } from './components/PrivateConversationPanel'
 import { PRIVATE_CONVERSATION_MODES, type PrivateConversationMode } from './lib/privateConversation';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
+import { FirebaseCloudPanel } from './components/FirebaseCloudPanel';
+import { useFirebase } from './components/FirebaseProvider';
 import { McpProvisioningPanel } from './components/McpProvisioningPanel';
 import { type AuthMode, OperatorAuthGate } from './components/OperatorAuthGate';
 import { OverviewPanel } from './components/OverviewPanel';
@@ -33,7 +35,7 @@ import type {
   Priorytet0Verification,
 } from './lib/types';
 
-type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification';
+type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification' | 'firebase';
 
 const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
 
@@ -44,9 +46,11 @@ const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
   { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
   { id: 'mcp', label: 'MCP i Provisioning' },
   { id: 'verification', label: 'Weryfikacja i Stan' },
+  { id: 'firebase', label: 'Firebase Cloud' },
 ];
 
 export default function App() {
+  const { user: firebaseUser, connection: firebaseConnection } = useFirebase();
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('env_token');
@@ -627,7 +631,7 @@ export default function App() {
           </div>
 
           {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
-          <nav className="hidden xl:flex items-center gap-4" aria-label="Nawigacja główna">
+          <nav className="hidden xl:flex items-center gap-3.5" aria-label="Nawigacja główna">
             {NAV_ITEMS.map((item) => {
               const active = section === item.id;
               return (
@@ -732,6 +736,23 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {section !== 'firebase' && (
+              <button
+                type="button"
+                onClick={() => setSection('firebase')}
+                className={`px-2 py-0.5 border cursor-pointer ${
+                  firebaseUser
+                    ? 'border-emerald-700/80 bg-emerald-950/30 text-emerald-300 hover:border-emerald-500'
+                    : firebaseConnection.status === 'offline'
+                    ? 'border-rose-700/80 bg-rose-950/30 text-rose-300'
+                    : 'border-slate-700 bg-[#0b1018] text-cyan-300 hover:border-cyan-500'
+                }`}
+              >
+                {firebaseUser
+                  ? `Firebase: ${firebaseUser.email || 'Połączono'}`
+                  : 'Firebase Cloud'}
+              </button>
+            )}
             {section !== 'ebon_hawk_28' && (
               <button
                 type="button"
@@ -887,6 +908,14 @@ export default function App() {
             runningAcceptance={runningAcceptance}
             onRefreshVerification={() => void loadInitialState(true)}
             onRunAcceptanceSuite={() => void handleRunAcceptance()}
+          />
+        )}
+
+        {section === 'firebase' && (
+          <FirebaseCloudPanel
+            messages={messages}
+            infra={infra}
+            verification={verification}
           />
         )}
       </main>

@@ -15,6 +15,7 @@ private/
 .playwright-cli/
 .aistudio/
 workspace_uploads/
+firebase-applet-config.json
 
 # Generated distribution artifacts and local credentials never belong in Git.
 bastilla-build-output/

@@ -33,7 +33,7 @@ export async function runGitHubAndSecurityAudit(): Promise<GitHubAuditStatus> {
 
   // Scan codebase for hardcoded keys or PEM blocks (excluding node_modules / dist / .git)
   const scanRes = await execShellLocal(
-    `grep -rnIE '(AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]+PRIVATE KEY-----|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})' . --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=.playwright-cli || true`
+    `grep -rnIE '(AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]+PRIVATE KEY-----|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})' . --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=.playwright-cli --exclude=firebase-applet-config.json || true`
   );
 
   const findings = scanRes.stdout

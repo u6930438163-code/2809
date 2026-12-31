@@ -129,7 +129,7 @@ export interface GitHubAutoSyncOptions {
 }
 
 const PROTECTED_PATH_REGEX =
-  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|private(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.wrangler(?:\/|$)|bastilla-build-output(?:\/|$)|__pycache__(?:\/|$)|\.env(?:\..+)?$|[^/]*(?:bastilla[_-]?mitek)[^/]*$)/i;
+  /(?:^|\/)(?:\.git(?:\/|$)|node_modules(?:\/|$)|dist(?:\/|$)|build(?:\/|$)|coverage(?:\/|$)|data(?:\/|$)|private(?:\/|$)|\.playwright-cli(?:\/|$)|\.aistudio(?:\/|$)|workspace_uploads(?:\/|$)|\.wrangler(?:\/|$)|bastilla-build-output(?:\/|$)|__pycache__(?:\/|$)|\.env(?:\..+)?$|firebase-applet-config\.json$|[^/]*(?:bastilla[_-]?mitek)[^/]*$)/i;
 
 const PROTECTED_EXT_REGEX = /\.(?:pem|key|p12|pfx|sqlite|sqlite3|db|db-wal|db-shm|tar\.gz|log|tmp|swp|swo|bak|iso|qcow2|raw|deb|pyc|env)$/i;
 

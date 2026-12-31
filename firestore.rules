@@ -1,0 +1,251 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          request.auth.token.email == 'mmitek515@gmail.com' &&
+          request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTag(tag) {
+      return tag is string &&
+        tag.size() >= 1 &&
+        tag.size() <= 24 &&
+        tag.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list &&
+        tags.size() <= 5 &&
+        (tags.size() == 0 || isValidTag(tags[0])) &&
+        (tags.size() <= 1 || isValidTag(tags[1])) &&
+        (tags.size() <= 2 || isValidTag(tags[2])) &&
+        (tags.size() <= 3 || isValidTag(tags[3])) &&
+        (tags.size() <= 4 || isValidTag(tags[4]));
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'preferredSection', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'preferredSection', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        isNonEmptyString(data.displayName, 1, 80) &&
+        data.role is string &&
+        data.role in ['operator'] &&
+        data.preferredSection is string &&
+        data.preferredSection in ['chat', 'ebon_hawk_28', 'terminal', 'ars360', 'mcp', 'verification', 'firebase'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'emailVerified', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'emailVerified', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        isNonEmptyString(data.email, 3, 254) &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.emailVerified is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudRecord(data, userId, recordId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'category', 'summary', 'status', 'tags', 'sourceHost', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'category', 'summary', 'status', 'tags', 'sourceHost', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == recordId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isNonEmptyString(data.title, 1, 120) &&
+        data.category is string &&
+        data.category in ['chat_snapshot', 'system_note', 'ars_checkpoint', 'mcp_backup'] &&
+        isNonEmptyString(data.summary, 1, 4000) &&
+        data.status is string &&
+        data.status in ['active', 'archived'] &&
+        isValidTagsList(data.tags) &&
+        isNonEmptyString(data.sourceHost, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- /users/{userId} (Public-Safe Profile) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredSection', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // --- /users/{userId}/private/{docId} (PII Isolated) ---
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          docId == 'info' &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['email', 'emailVerified', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+      }
+
+      // --- /users/{userId}/records/{recordId} (Cloud Sync Records) ---
+      match /records/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isOwner(userId) &&
+          isValidCloudRecord(incoming(), userId, recordId) &&
+          incoming().status == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidCloudRecord(incoming(), userId, recordId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          (
+            isAdmin() ||
+            (
+              isOwner(userId) &&
+              existing().status != 'archived' &&
+              (
+                (
+                  incoming().status == 'active' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'title', 'category', 'summary', 'tags', 'sourceHost', 'updatedAt'
+                  ])
+                ) ||
+                (
+                  incoming().status == 'archived' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'updatedAt'
+                  ])
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(userId) &&
+          isValidId(recordId) &&
+          isVerifiedUser() &&
+          (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // --- /admins/{userId} (Read-only RBAC marker; client writes forbidden) ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, write: if false;
+    }
+  }
+}

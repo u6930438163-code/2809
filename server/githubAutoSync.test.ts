@@ -54,7 +54,7 @@ test('isSafeSyncPath blocks secrets/runtime artifacts and sovereign private suba
   assert.equal(isSafeSyncPath('.git/config'), false);
   assert.equal(isSafeSyncPath('certs/server.pem'), false);
   assert.equal(isSafeSyncPath('../escape.txt'), false);
-  for(const name of ['bastilla-build-output/core.iso','build-artifact.qcow2','test.raw','pkg.deb','backend.env','knowledge-engine/__pycache__/x.pyc','.wrangler/tmp/deploy/index.js']) assert.equal(isSafeSyncPath(name), false);
+  for(const name of ['bastilla-build-output/core.iso','build-artifact.qcow2','test.raw','pkg.deb','backend.env','knowledge-engine/__pycache__/x.pyc','.wrangler/tmp/deploy/index.js','firebase-applet-config.json']) assert.equal(isSafeSyncPath(name), false);
   assert.equal(isSafeSyncPath('deploy/debian13/backend.env.example'),true);
 });
 
