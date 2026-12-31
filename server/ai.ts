@@ -1,3 +1,4 @@
+import { namedReportTurn } from './namedReportTurn';
 import { parseSvlCommand, executeSvlCommand } from './svlCommandEngine';
 import { requestedPlusTools, plusChatDeclarations, createPlusChatExecutor, isPlusChatTool } from './plusChatTools';
 import { randomUUID } from 'node:crypto';
@@ -767,6 +768,9 @@ export async function runAgentChatTurn(params: {
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
+  if(params.operatorChat===true && params.allowTools!==false){
+    const report=await namedReportTurn(params.message);if(report)return report;
+  }
   const explicitCommand=params.operatorChat===true && params.allowTools!==false?parseSvlCommand(params.message):null;
   const commandGap=explicitCommand?.kind==='invalid'&&Boolean(params.geminiClient||cfg.geminiApiKey)?explicitCommand.code:null;
   if(explicitCommand){
@@ -803,7 +807,7 @@ export async function runAgentChatTurn(params: {
   // not just messages matching a fixed Polish phrase. Mutating integrations still
   // require explicit operator intent, and root execution must have an owner grant.
   const universalOperator = params.operatorChat===true && params.allowTools!==false && !plusActive;
-  const universalReads=new Set(['host_inspect','exec_diagnostic_command','project_list_files','project_read_file','process_list','service_status','distribution_status','evolution_status','ebon_hawk_28_bridge_status','si2809_status','system_2810_status','plus_github_status']);
+  const universalReads=new Set(['host_inspect','exec_diagnostic_command','project_list_files','project_read_file','process_list','service_status','distribution_status','evolution_status','ebon_hawk_28_bridge_status','si2809_status','system_2810_status','named_host_report','plus_github_status']);
   const universalPlus=new Set(['plus_admin_read','plus_admin_plan','plus_tool_proposal']);
   // A specific SI+ request gets just the explicitly selected integration tools,
   // not remote SSH, shell, other external actions, or unrelated memory scopes.

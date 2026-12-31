@@ -602,7 +602,7 @@ export class BastillaGitHubAutoSync {
     const changed = new Set((await this.runGitRaw(['diff','--no-renames','--name-only','-z',base,next])).split('\0'));
     // A stale preview may have an older tree after reanchoring. Never allow
     // automatic removal of the new distribution's source, packages or tests.
-    const distributionPaths=/^(?:distro\/bastilla-os\/|deploy\/(?:daemon|debian13)\/|command-engine\/|continuous-evolution\/|knowledge-engine\/|kernel\/|migration\/|backup\/|deploy\/systemd\/bastilla-autonomous\.service$|\.github\/workflows\/bastilla-distro\.yml$|server\/(?:distributionStatus|evolutionTools)\.ts$)/;
+    const distributionPaths=/^(?:distro\/bastilla-os\/|deploy\/(?:daemon|debian13)\/|command-engine\/|continuous-evolution\/|knowledge-engine\/|kernel\/|migration\/|backup\/|deploy\/systemd\/bastilla-autonomous\.service$|\.github\/workflows\/bastilla-distro\.yml$|server\/(?:distributionStatus|evolutionTools|namedHostReports|namedHostReports\.test|namedReportTurn)\.ts$)/;
     for (const file of changed) {
       if (!distributionPaths.test(file)) continue;
       const previous=await this.runGit(['cat-file','-e',base+':'+file]).then(()=>true).catch(()=>false);
@@ -610,7 +610,7 @@ export class BastillaGitHubAutoSync {
       if(previous&&!present) throw new Error('Konflikt ochrony 0D: '+file+' — automatyczne usunięcie źródła dystrybucji zablokowane.');
     }
     const controls: Record<string,string[]> = {
-      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution'],
+      'server.ts':['createBastillaBackground','background.start()', 'secureOperator(app)', 'await previewRelay.reconnect()', 'startEvolution()', 'inspectDistribution','namedReportTurn'],
       'server/terminal.ts':['--no-new-privs','hostVerifier'],
       'server/infra.ts':['isSymbolicLink()', 'verifyVesselHost'],
       'server/access.ts':['OPERATOR_SETUP_KEY','OPERATOR_TOKEN'],
@@ -619,7 +619,7 @@ export class BastillaGitHubAutoSync {
       'server/bastillaBackground.ts':['createBastillaBackground'],
       'server/previewRelay.ts':['RELAY_AGENT_TOKEN_MISSING'],
       'server/ai.ts':['detectRequiredMcpPreflightCalls','executeDeterministicVesselCommand','pdfHint'],
-      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status'],
+      'server/mcp.ts':['vessel_vm_provision','pdf_generate','si2809_status','distribution_status','evolution_status','named_host_report'],
       'deploy/bastilla_1/create-bastilla-1-vm.sh':['cloud-init.yaml','virsh'],
       'src/components/OperatorAuthGate.tsx':['setupKey'],
       'src/components/AgentChatPanel.tsx':['SpherePanel','PdfStudio'],
