@@ -134,10 +134,46 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'cloudflare_services_status',
+    description: 'Sprawdza live wszystkie skonfigurowane usługi Cloudflare dla system-2810: Workers, Static Assets, Durable Object SQLite, Workers KV, D1, Workers AI (@cf/openai/gpt-oss-20b), MCP /mcp i Relay.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'kv_state',
+    description: 'Odczytuje, listuje lub zapisuje bezpieczne klucze stanu w Cloudflare Workers KV (SYSTEM_2810_KV).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'put', 'delete'] },
+        key: { type: 'string', maxLength: 120 },
+        prefix: { type: 'string', maxLength: 80 },
+        value: {},
+        ttlSeconds: { type: 'number', minimum: 60, maximum: 2592000 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'd1_audit_log',
+    description: 'Odczytuje ostatnie wpisy audytu MCP, migawki ASDNS i checkpointy WAL z bazy Cloudflare D1 (SYSTEM_2810_DB).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        table: { type: 'string', enum: ['mcp_audit_log', 'asdns_snapshots', 'wal_checkpoints', 'service_registry'] },
+        limit: { type: 'number', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const WORKER_MCP_RESOURCES = [
   { uri: 'system2810://worker/status', name: 'Cloudflare Worker system-2810 Status', mimeType: 'application/json' },
+  { uri: 'system2810://cloudflare/services', name: 'Cloudflare Bound Services (DO, KV, D1, Workers AI, Assets, MCP)', mimeType: 'application/json' },
   { uri: 'system2810://arsdns/state', name: 'ASDNS Deterministic State Mesh & WAL Ledger', mimeType: 'application/json' },
   { uri: 'system2810://sync/status', name: 'SYSTEM 2810 GitHub -> Cloudflare Auto-Sync Metadata', mimeType: 'application/json' },
   { uri: 'system2810://mcp/endpoints', name: 'SYSTEM 2810 MCP & Legacy Bridge Endpoints', mimeType: 'application/json' },
@@ -232,19 +268,142 @@ function buildWorkerMetadata(env: System2810Env, requestUrl?: string) {
   const originOrigin = requestUrl ? new URL(requestUrl).origin : `https://${workerName}.bastilla-u6930438163.workers.dev`;
   const vllmBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim();
   const originCfg = getOriginConfig(env);
+  const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
   return {
     workerName,
-    architecture: 'cloudflare-worker-free-tier + durable-object-sqlite',
+    architecture: 'cloudflare-worker-free-tier + durable-object-sqlite + kv + d1 + workers-ai',
     githubRepository: env.GITHUB_REPOSITORY || 'u6930438163-code/2809',
     githubBranch: env.GITHUB_BRANCH || 'main',
     newMcpEndpoint: `${originOrigin}/mcp`,
     legacyWorkerUrl: env.LEGACY_WORKER_URL || 'https://ship-2809-edge.bastilla-u6930438163.workers.dev',
     vllmConfigured: Boolean(vllmBase),
     vllmModel: env.VLLM_MODEL || 'openai/gpt-oss-20b',
+    workersAiBound: Boolean(env.AI),
+    workersAiModel,
+    kvBound: Boolean(env.SYSTEM_2810_KV),
+    d1Bound: Boolean(env.SYSTEM_2810_DB),
+    durableObjectBound: Boolean(env.SYSTEM_2810_DO),
+    staticAssetsBound: Boolean(env.ASSETS),
     origin2809Configured: originCfg.configured,
     independentFallbackSupported: true,
     paidServicesEnabled: false,
   };
+}
+
+const SAFE_KV_KEY_RE = /^[a-z0-9._:/-]{1,120}$/i;
+
+function extractWorkersAiText(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (!raw || typeof raw !== 'object') return '';
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.response === 'string' && obj.response.trim()) return obj.response.trim();
+  if (typeof obj.output_text === 'string' && obj.output_text.trim()) return obj.output_text.trim();
+  if (Array.isArray(obj.choices)) {
+    const first = obj.choices[0] as { message?: { content?: string }; text?: string } | undefined;
+    if (typeof first?.message?.content === 'string' && first.message.content.trim()) return first.message.content.trim();
+    if (typeof first?.text === 'string' && first.text.trim()) return first.text.trim();
+  }
+  if (Array.isArray(obj.output)) {
+    const texts: string[] = [];
+    for (const item of obj.output) {
+      if (item && typeof item === 'object') {
+        const rec = item as { type?: string; content?: Array<{ type?: string; text?: string }>; text?: string };
+        if (typeof rec.text === 'string' && rec.type !== 'reasoning') texts.push(rec.text);
+        if (Array.isArray(rec.content)) {
+          for (const part of rec.content) {
+            if (typeof part?.text === 'string' && part.type !== 'reasoning_text') texts.push(part.text);
+          }
+        }
+      }
+    }
+    if (texts.length > 0) return texts.join('\n').trim();
+  }
+  return '';
+}
+
+export async function collectCloudflareServicesStatus(env: System2810Env, requestUrl?: string) {
+  const meta = buildWorkerMetadata(env, requestUrl);
+  const stub = getDoStub(env);
+  let doOk = false;
+  let arsdnsSummary: unknown = null;
+  let relaySummary: unknown = null;
+  if (stub) {
+    try {
+      const [a, r] = await Promise.all([
+        stub.fetch('https://do.internal/do/arsdns/status').then((res) => res.json()),
+        stub.fetch('https://do.internal/do/relay/status').then((res) => res.json()),
+      ]);
+      arsdnsSummary = a;
+      relaySummary = r;
+      doOk = true;
+    } catch {
+      doOk = false;
+    }
+  }
+
+  let kvOk = false;
+  let kvKeyCount = 0;
+  if (env.SYSTEM_2810_KV) {
+    try {
+      const listed = await env.SYSTEM_2810_KV.list({ limit: 50 });
+      kvOk = true;
+      kvKeyCount = Array.isArray(listed?.keys) ? listed.keys.length : 0;
+    } catch {
+      kvOk = false;
+    }
+  }
+
+  let d1Ok = false;
+  let d1Tables: string[] = [];
+  if (env.SYSTEM_2810_DB) {
+    try {
+      const res = await env.SYSTEM_2810_DB.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      ).all<{ name: string }>();
+      d1Ok = Boolean(res.success);
+      d1Tables = (res.results || []).map((r) => r.name);
+    } catch {
+      d1Ok = false;
+    }
+  }
+
+  return {
+    worker: meta.workerName,
+    mcpEndpoint: meta.newMcpEndpoint,
+    paidServicesEnabled: false,
+    services: {
+      workersRuntime: { active: true, name: meta.workerName },
+      staticAssets: { active: Boolean(env.ASSETS), binding: 'ASSETS' },
+      mcpStreamableHttp: { active: true, endpoint: '/mcp', protocols: WORKER_SUPPORTED_MCP_PROTOCOLS },
+      durableObjectSqlite: { active: doOk, binding: 'SYSTEM_2810_DO', arsdns: arsdnsSummary, relay: relaySummary },
+      workersKv: { active: kvOk, binding: 'SYSTEM_2810_KV', keyCount: kvKeyCount },
+      d1Database: { active: d1Ok, binding: 'SYSTEM_2810_DB', tables: d1Tables },
+      workersAi: { active: Boolean(env.AI), binding: 'AI', model: meta.workersAiModel, freeTier: true },
+      vllmExternal: { active: meta.vllmConfigured, model: meta.vllmModel },
+      originTunnel: { active: meta.origin2809Configured },
+    },
+    timestamp: new Date().toISOString(),
+  };
+}
+
+async function recordD1Audit(
+  env: System2810Env,
+  method: string,
+  toolName: string | null,
+  principal: string,
+  ok: boolean,
+  detail: string
+): Promise<void> {
+  if (!env.SYSTEM_2810_DB) return;
+  try {
+    await env.SYSTEM_2810_DB.prepare(
+      'INSERT INTO mcp_audit_log (method, tool_name, principal, ok, detail, ts) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+      .bind(method, toolName, principal, ok ? 1 : 0, detail.slice(0, 240), new Date().toISOString())
+      .run();
+  } catch {
+    // Audit write is best-effort and must not break MCP execution
+  }
 }
 
 async function probeVllmOnEdge(env: System2810Env): Promise<Record<string, unknown>> {
@@ -347,26 +506,111 @@ export async function callWorkerMcpTool(
           syncHeadSha: args.syncHeadSha,
         }),
       });
-      const data = (await resp.json()) as { ok?: boolean };
-      return { ok: Boolean(resp.ok && data.ok), output: data, hostId: 'system-2810-do', exitCode: resp.ok ? 0 : 1 };
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        chain?: { headSeq?: number; headHash?: string; valid?: boolean };
+        wal?: { lastSyncHeadSha?: string | null };
+      };
+      const persistedTo: string[] = ['SYSTEM_2810_DO'];
+      if (resp.ok && data.ok && data.chain) {
+        const now = new Date().toISOString();
+        if (env.SYSTEM_2810_DB) {
+          try {
+            await env.SYSTEM_2810_DB.prepare(
+              'INSERT INTO asdns_snapshots (head_seq, head_hash, valid, sync_head_sha, recorded_at) VALUES (?, ?, ?, ?, ?)'
+            )
+              .bind(
+                Number(data.chain.headSeq || 0),
+                String(data.chain.headHash || ''),
+                data.chain.valid ? 1 : 0,
+                typeof args.syncHeadSha === 'string' ? args.syncHeadSha : data.wal?.lastSyncHeadSha ?? null,
+                now
+              )
+              .run();
+            persistedTo.push('SYSTEM_2810_DB');
+          } catch {
+            // Non-fatal
+          }
+        }
+        if (env.SYSTEM_2810_KV) {
+          try {
+            await env.SYSTEM_2810_KV.put(
+              'asdns:latest',
+              JSON.stringify({
+                headSeq: data.chain.headSeq ?? 0,
+                headHash: data.chain.headHash ?? '',
+                valid: Boolean(data.chain.valid),
+                syncHeadSha: typeof args.syncHeadSha === 'string' ? args.syncHeadSha : null,
+                updatedAt: now,
+              })
+            );
+            persistedTo.push('SYSTEM_2810_KV');
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+      return {
+        ok: Boolean(resp.ok && data.ok),
+        output: { ...data, persistedTo },
+        hostId: 'system-2810-do',
+        exitCode: resp.ok ? 0 : 1,
+      };
     }
 
     case 'wal_checkpoint': {
       if (!stub) {
         return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
       }
-      const data = await stub
+      const data = (await stub
         .fetch('https://do.internal/do/wal/checkpoint', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ syncHeadSha: args.syncHeadSha ?? null }),
         })
-        .then((r) => r.json());
-      return { ok: true, output: data, hostId: 'system-2810-do', exitCode: 0 };
+        .then((r) => r.json())) as {
+        headSeq?: number;
+        headHash?: string;
+        lastSyncHeadSha?: string | null;
+        lastCheckpointAt?: string;
+      };
+      const persistedTo: string[] = ['SYSTEM_2810_DO'];
+      if (env.SYSTEM_2810_DB) {
+        try {
+          await env.SYSTEM_2810_DB.prepare(
+            'INSERT INTO wal_checkpoints (source, head_seq, head_hash, sync_head_sha, ts) VALUES (?, ?, ?, ?, ?)'
+          )
+            .bind(
+              'system-2810-edge',
+              Number(data.headSeq || 0),
+              String(data.headHash || ''),
+              data.lastSyncHeadSha ?? null,
+              data.lastCheckpointAt || new Date().toISOString()
+            )
+            .run();
+          persistedTo.push('SYSTEM_2810_DB');
+        } catch {
+          // Non-fatal
+        }
+      }
+      if (env.SYSTEM_2810_KV) {
+        try {
+          await env.SYSTEM_2810_KV.put('wal:latest', JSON.stringify({ ...data, persistedTo }));
+          persistedTo.push('SYSTEM_2810_KV');
+        } catch {
+          // Non-fatal
+        }
+      }
+      return { ok: true, output: { ...data, persistedTo }, hostId: 'system-2810-do', exitCode: 0 };
     }
 
     case 'vllm_status': {
       const edgeVllm = await probeVllmOnEdge(env);
+      const workersAiFallback = {
+        available: Boolean(env.AI),
+        model: (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim(),
+        provider: 'cloudflare-workers-ai-free-tier',
+      };
       if (!edgeVllm.configured) {
         const originCfg = getOriginConfig(env);
         if (originCfg.configured) {
@@ -376,17 +620,23 @@ export async function callWorkerMcpTool(
               signal: AbortSignal.timeout(7000),
             });
             const originData = await resp.json().catch(() => ({}));
-            return { ok: resp.ok, output: { source: 'origin-2809', ...((originData as object) || {}) }, hostId: 'origin-2809', exitCode: resp.ok ? 0 : 1 };
+            return {
+              ok: resp.ok || workersAiFallback.available,
+              output: { source: 'origin-2809', ...((originData as object) || {}), workersAiFallback },
+              hostId: 'origin-2809',
+              exitCode: resp.ok || workersAiFallback.available ? 0 : 1,
+            };
           } catch {
             // Fall through with edge result
           }
         }
       }
+      const ready = Boolean(edgeVllm.verifiedWorking || workersAiFallback.available);
       return {
-        ok: Boolean(edgeVllm.verifiedWorking),
-        output: edgeVllm,
-        hostId: 'vllm-gpt-oss-20b',
-        exitCode: edgeVllm.verifiedWorking ? 0 : 1,
+        ok: ready,
+        output: { ...edgeVllm, workersAiFallback },
+        hostId: edgeVllm.verifiedWorking ? 'vllm-gpt-oss-20b' : workersAiFallback.available ? 'cloudflare-workers-ai' : 'vllm-gpt-oss-20b',
+        exitCode: ready ? 0 : 1,
       };
     }
 
@@ -474,12 +724,49 @@ export async function callWorkerMcpTool(
         }
       }
 
+      if (env.AI) {
+        const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
+        try {
+          const instructions =
+            'Jesteś Bastilla Mitek (SYSTEM 2810). Odpowiadaj zwięźle, konkretnie i technicznie po polsku bez zmyślania.';
+          const promptText = context ? `Kontekst:\n${context}\n\nPytanie:\n${question}` : question;
+          const aiRaw = await env.AI.run(workersAiModel, {
+            instructions,
+            input: promptText,
+          });
+          const replyText = extractWorkersAiText(aiRaw);
+          if (replyText) {
+            return {
+              ok: true,
+              output: {
+                reply: replyText,
+                model: workersAiModel,
+                provider: 'cloudflare-workers-ai',
+              },
+              hostId: 'cloudflare-workers-ai',
+              exitCode: 0,
+            };
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            output: {
+              code: 'WORKERS_AI_ERROR',
+              model: workersAiModel,
+              error: err instanceof Error ? err.message : 'Cloudflare Workers AI invocation failed',
+            },
+            hostId: 'cloudflare-workers-ai',
+            exitCode: 1,
+          };
+        }
+      }
+
       return {
         ok: false,
         output: {
           code: 'INFERENCE_ORIGIN_UNCONFIGURED',
           error:
-            'Skonfiguruj VLLM_BASE_URL/VLLM_API_KEY lub ORIGIN_2809_URL (tunel do lokalnego backendu Node) albo użyj si2809_ask przez aktywny relay.',
+            'Skonfiguruj VLLM_BASE_URL/VLLM_API_KEY, ORIGIN_2809_URL lub binding Cloudflare Workers AI (AI), albo użyj si2809_ask przez aktywny relay.',
         },
         hostId: 'system-2810',
         exitCode: 1,
@@ -595,6 +882,80 @@ export async function callWorkerMcpTool(
         },
         hostId: 'system-2810',
         exitCode: 1,
+      };
+    }
+
+    case 'cloudflare_services_status': {
+      const report = await collectCloudflareServicesStatus(env, requestUrl);
+      return { ok: true, output: report, hostId: report.worker, exitCode: 0 };
+    }
+
+    case 'kv_state': {
+      if (!env.SYSTEM_2810_KV) {
+        return { ok: false, output: { code: 'KV_UNBOUND', error: 'SYSTEM_2810_KV nie jest podpięty.' }, hostId: 'system-2810', exitCode: 1 };
+      }
+      const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'list';
+      if (action === 'list') {
+        const prefix = typeof args.prefix === 'string' ? args.prefix.trim().slice(0, 80) : undefined;
+        const listed = await env.SYSTEM_2810_KV.list({ prefix, limit: 50 });
+        return { ok: true, output: { action: 'list', keys: listed.keys || [] }, hostId: 'system-2810-kv', exitCode: 0 };
+      }
+      const key = typeof args.key === 'string' ? args.key.trim() : '';
+      if (!SAFE_KV_KEY_RE.test(key)) {
+        return { ok: false, output: { code: 'INVALID_KV_KEY', error: 'Klucz KV musi spełniać wzorzec [a-z0-9._:/-] (1..120).' }, hostId: 'system-2810-kv', exitCode: 1 };
+      }
+      if (action === 'get') {
+        const raw = await env.SYSTEM_2810_KV.get(key, 'text');
+        let parsed: unknown = raw;
+        if (typeof raw === 'string') {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            parsed = raw;
+          }
+        }
+        return { ok: true, output: { action: 'get', key, found: raw !== null && raw !== undefined, value: parsed ?? null }, hostId: 'system-2810-kv', exitCode: 0 };
+      }
+      if (action === 'put') {
+        const serialized = typeof args.value === 'string' ? args.value : JSON.stringify(args.value ?? null);
+        if (new TextEncoder().encode(serialized).length > 32 * 1024) {
+          return { ok: false, output: { code: 'KV_VALUE_TOO_LARGE', error: 'Maksymalny rozmiar wartości KV to 32 KB.' }, hostId: 'system-2810-kv', exitCode: 1 };
+        }
+        const ttl = typeof args.ttlSeconds === 'number' && Number.isFinite(args.ttlSeconds)
+          ? Math.max(60, Math.min(2592000, Math.round(args.ttlSeconds)))
+          : undefined;
+        await env.SYSTEM_2810_KV.put(key, serialized, ttl ? { expirationTtl: ttl } : undefined);
+        return { ok: true, output: { action: 'put', key, storedBytes: serialized.length, ttlSeconds: ttl ?? null }, hostId: 'system-2810-kv', exitCode: 0 };
+      }
+      if (action === 'delete') {
+        await env.SYSTEM_2810_KV.delete(key);
+        return { ok: true, output: { action: 'delete', key, deleted: true }, hostId: 'system-2810-kv', exitCode: 0 };
+      }
+      return { ok: false, output: { code: 'INVALID_KV_ACTION' }, hostId: 'system-2810-kv', exitCode: 1 };
+    }
+
+    case 'd1_audit_log': {
+      if (!env.SYSTEM_2810_DB) {
+        return { ok: false, output: { code: 'D1_UNBOUND', error: 'SYSTEM_2810_DB nie jest podpięty.' }, hostId: 'system-2810', exitCode: 1 };
+      }
+      const table = typeof args.table === 'string' ? args.table.trim() : 'mcp_audit_log';
+      const limit = Math.max(1, Math.min(50, Number(args.limit || 20) || 20));
+      const queries: Record<string, string> = {
+        mcp_audit_log: 'SELECT id, method, tool_name, principal, ok, detail, ts FROM mcp_audit_log ORDER BY id DESC LIMIT ?',
+        asdns_snapshots: 'SELECT id, head_seq, head_hash, valid, sync_head_sha, recorded_at FROM asdns_snapshots ORDER BY id DESC LIMIT ?',
+        wal_checkpoints: 'SELECT id, source, head_seq, head_hash, sync_head_sha, ts FROM wal_checkpoints ORDER BY id DESC LIMIT ?',
+        service_registry: 'SELECT service_key, status, detail_json, updated_at FROM service_registry ORDER BY updated_at DESC LIMIT ?',
+      };
+      const sql = queries[table];
+      if (!sql) {
+        return { ok: false, output: { code: 'INVALID_D1_TABLE' }, hostId: 'system-2810-db', exitCode: 1 };
+      }
+      const rows = await env.SYSTEM_2810_DB.prepare(sql).bind(limit).all();
+      return {
+        ok: Boolean(rows.success),
+        output: { table, count: (rows.results || []).length, rows: rows.results || [] },
+        hostId: 'system-2810-db',
+        exitCode: rows.success ? 0 : 1,
       };
     }
 
@@ -751,6 +1112,16 @@ export async function handleWorkerMcpJsonRpc(
           id,
           result: {
             contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(meta, null, 2) }],
+          },
+        };
+      }
+      if (uri === 'system2810://cloudflare/services') {
+        const report = await collectCloudflareServicesStatus(env, requestUrl);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(report, null, 2) }],
           },
         };
       }
@@ -966,6 +1337,13 @@ export async function handleWorkerMcpHttp(request: Request, env: System2810Env):
     env,
     request.url
   );
+
+  if (message.method === 'tools/call') {
+    const p = (message.params || {}) as { name?: string };
+    const toolName = typeof p.name === 'string' ? p.name.trim() : null;
+    const isErr = Boolean('error' in rpcResp || ('result' in rpcResp && (rpcResp.result as { isError?: boolean })?.isError));
+    await recordD1Audit(env, 'tools/call', toolName, auth.principal || 'authenticated', !isErr, isErr ? 'error' : 'ok');
+  }
 
   const responseHeaders: Record<string, string> = { ...cors };
   if (message.method === 'initialize' && 'result' in rpcResp && rpcResp.result && typeof rpcResp.result === 'object') {

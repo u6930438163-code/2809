@@ -1,5 +1,5 @@
 import { System2810CoordinatorDO } from './durableObject';
-import { handleWorkerMcpHttp } from './mcpServer';
+import { collectCloudflareServicesStatus, handleWorkerMcpHttp } from './mcpServer';
 import { handleWorkerPreviewRelay } from './previewRelay';
 import {
   buildWorkerCorsHeaders,
@@ -128,24 +128,32 @@ export async function handleWorkerFetch(
       repository: env.GITHUB_REPOSITORY || 'u6930438163-code/2809',
       branch: env.GITHUB_BRANCH || 'main',
       independentFallbackSupported: true,
+      services: {
+        staticAssets: Boolean(env.ASSETS),
+        durableObjectSqlite: Boolean(env.SYSTEM_2810_DO),
+        kv: Boolean(env.SYSTEM_2810_KV),
+        d1: Boolean(env.SYSTEM_2810_DB),
+        workersAi: Boolean(env.AI),
+        mcp: true,
+      },
       timestamp: new Date().toISOString(),
     };
     if (!auth.authorized) {
       return jsonResponse(request, env, 200, basePayload);
     }
     const stub = getCoordinatorStub(env);
-    const [arsdns, relay] = stub
-      ? await Promise.all([
-          stub.fetch('https://do.internal/do/arsdns/status').then((r) => r.json()).catch(() => null),
-          stub.fetch('https://do.internal/do/relay/status').then((r) => r.json()).catch(() => null),
-        ])
-      : [null, null];
+    const [arsdns, relay, cfServices] = await Promise.all([
+      stub ? stub.fetch('https://do.internal/do/arsdns/status').then((r) => r.json()).catch(() => null) : Promise.resolve(null),
+      stub ? stub.fetch('https://do.internal/do/relay/status').then((r) => r.json()).catch(() => null) : Promise.resolve(null),
+      collectCloudflareServicesStatus(env, request.url).catch(() => null),
+    ]);
     return jsonResponse(request, env, 200, {
       ...basePayload,
       legacyWorkerUrl: env.LEGACY_WORKER_URL || 'https://ship-2809-edge.bastilla-u6930438163.workers.dev',
       origin2809Configured: Boolean((env.ORIGIN_2809_URL || '').trim()),
       arsdns,
       relay,
+      cloudflareServices: cfServices,
     });
   }
 
@@ -262,6 +270,23 @@ export async function handleWorkerFetch(
         })
         .then((r) => r.json());
       return jsonResponse(request, env, 200, data);
+    }
+
+    if (path === '/api/cloudflare/services' && request.method === 'GET') {
+      const report = await collectCloudflareServicesStatus(env, request.url);
+      return jsonResponse(request, env, 200, { ok: true, ...report });
+    }
+
+    if (path === '/api/d1/audit' && request.method === 'GET') {
+      if (!env.SYSTEM_2810_DB) {
+        return jsonResponse(request, env, 503, { ok: false, code: 'D1_UNBOUND' });
+      }
+      const rows = await env.SYSTEM_2810_DB.prepare(
+        'SELECT id, method, tool_name, principal, ok, detail, ts FROM mcp_audit_log ORDER BY id DESC LIMIT ?'
+      )
+        .bind(25)
+        .all();
+      return jsonResponse(request, env, 200, { ok: true, rows: rows.results || [] });
     }
 
     // Forward full-stack OS routes (chat, SSH terminal, PDF, local files) to optional Origin Tunnel
