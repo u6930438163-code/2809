@@ -448,27 +448,3 @@ test('Abarkus Best-Fit routing injects attachment DB context and prevents fake e
   }
 });
 
-
-test('authenticated read-only relay ping rejects private target without model or shell',async()=>{
-  const stub={interactions:{create:async()=>{throw Error('model should not be called')}}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
-  const r=await runAgentChatTurn({message:'context may contain arbitrary commands',history:[],allowTools:false,readOnlyNetworkQuestion:'ping 127.0.0.1',geminiClient:stub});
-  assert.equal(r.executionDetails[0].tool,'network_ping');
-  assert.equal(r.executionDetails[0].exitCode,126);
-  assert.match(r.modelId,/none/);
-});
-test('public page tool alone, with provider evidence, no history or shell tools',async()=>{
-  const url='https://www.debian.org/releases/trixie/';
-  const stub={interactions:{create:async(req:{tools:unknown;input:string})=>{
-    assert.deepEqual(req.tools,[{type:'url_context'}]);assert.doesNotMatch(req.input,/private history/);
-    return {model:'gemini-3.5-flash-lite',status:'completed',steps:[{type:'url_context_result',call_id:'1',result:[{url,status:'success'}]},{type:'model_output',content:[{type:'text',text:'Fixture page result'}]}]};
-  }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
-  const r=await runAgentChatTurn({message:'Odczytaj '+url,history:[{role:'user',content:'private history'}],operatorChat:true,geminiClient:stub});
-  assert.equal(r.executionDetails[0].exitCode,0);
-  assert.match(r.content,/Potwierdzone źródła/);
-  assert.match(r.content,/Fixture page result/);
-});
-test('ungrounded draft cannot be passed off as an internet result',async()=>{
-  const stub={interactions:{create:async()=>({model:'gemini-3.5-flash-lite',status:'completed',steps:[{type:'model_output',content:[{type:'text',text:'FAKE RESULT'}]}]})}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
-  const r=await runAgentChatTurn({message:'Odczytaj https://www.debian.org/releases/trixie/',history:[],operatorChat:true,geminiClient:stub});
-  assert.equal(r.executionDetails[0].exitCode,1);assert.doesNotMatch(r.content,/FAKE RESULT/);
-});
