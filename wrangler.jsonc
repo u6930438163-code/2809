@@ -27,8 +27,25 @@
     "GITHUB_REPOSITORY": "u6930438163-code/2809",
     "GITHUB_BRANCH": "main",
     "LEGACY_WORKER_URL": "https://ship-2809-edge.bastilla-u6930438163.workers.dev",
-    "VLLM_MODEL": "openai/gpt-oss-20b"
+    "VLLM_MODEL": "openai/gpt-oss-20b",
+    "WORKERS_AI_MODEL": "@cf/openai/gpt-oss-20b"
   },
+  "ai": {
+    "binding": "AI"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SYSTEM_2810_KV",
+      "id": "449a6fb3290b4a879dc897b48cb05c15"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "SYSTEM_2810_DB",
+      "database_name": "system-2810-db",
+      "database_id": "b3ec3566-400a-4179-9c26-3fbe6a8819e8"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {
