@@ -9,6 +9,7 @@ import {
   verifyWorkerApiAuth,
 } from './security';
 import type { System2810Env } from './types';
+import { validateRelayImage } from '../src/lib/relayMedia';
 
 export const WORKER_SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
 
@@ -23,7 +24,7 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   {
     name: 'system_2810_status',
     description:
-      'Sprawdza stan nowego Workera Cloudflare system-2810, punktu końcowego /mcp, ASDNS, WAL, mostu relay oraz niezależnego fallbacku.',
+      'Sprawdza stan nowego Workera Cloudflare system-2810, punktu końcowego /mcp, ASDNS, WAL, mostu relay i konfiguracji zewnętrznego backendu (Cloudflare tylko transport).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     requiresRole: 'bastilla-agent',
   },
@@ -59,33 +60,13 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'vllm_status',
-    description: 'Sprawdza live dostępność serwera vLLM (openai/gpt-oss-20b) na bazie skonfigurowanego VLLM_BASE_URL / GPT_OSS_BASE_URL lub ORIGIN_2809_URL.',
+    description: 'Sprawdza zewnętrzny serwer vLLM i dostępność skonfigurowanego modelu bez Workers AI.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     requiresRole: 'bastilla-agent',
   },
   {
     name: 'si_ask',
-    description: 'Wysyła zapytanie tekstowe do GPT-OSS 20B przez vLLM (lub bezpiecznie do skonfigurowanego originu / fallbacku).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        question: { type: 'string', maxLength: 2000 },
-        context: { type: 'string', maxLength: 8000 },
-      },
-      required: ['question'],
-      additionalProperties: false,
-    },
-    requiresRole: 'bastilla-agent',
-  },
-  {
-    name: 'si2809_status',
-    description: 'Sprawdza status endpointu MCP SYSTEM 2810 niezależnie od Preview (Bastilla Mitek · GPT-OSS 20B + most relay Durable Object).',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    requiresRole: 'bastilla-agent',
-  },
-  {
-    name: 'si2809_ask',
-    description: 'Kieruje pytanie do Bastilla Mitek (GPT-OSS 20B) niezależnie od Preview i zapisuje wynik w Durable Object pod requestId (lub kolejkuje przez relay).',
+    description: 'Wysyła pytanie tekstowe do skonfigurowanego vLLM lub originu Bastilla Mitek; bez bezpośredniego backendu kolejkuje przez uwierzytelniony relay (wynik: si2809_result).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -99,8 +80,30 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
     requiresRole: 'bastilla-agent',
   },
   {
+    name: 'si2809_status',
+    description: 'Sprawdza rzeczywistą łączność relay i dostępność skonfigurowanego zewnętrznego backendu, bez Workers AI.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'si2809_ask',
+    description: 'Kieruje tekst do skonfigurowanego backendu Bastilla Mitek lub kolejkuje żądanie przez uwierzytelniony relay; wynik pod requestId; kind=image_test zleca bezpieczny test PNG do Bastilli bez inferencji.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', maxLength: 2000 },
+        context: { type: 'string', maxLength: 8000 },
+        requestId: { type: 'string', maxLength: 128 },
+        kind: { type: 'string', enum: ['text', 'image_test'] },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
     name: 'si2809_result',
-    description: 'Odczytuje wynik lub status żądania wykonanego przez si2809_ask z trwałej pamięci Durable Object.',
+    description: 'Odczytuje wynik/status si2809_ask z Durable Object; zwraca prawdziwy blok obrazu PNG dla zweryfikowanego testu.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -136,7 +139,7 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
   },
   {
     name: 'cloudflare_services_status',
-    description: 'Sprawdza live wszystkie skonfigurowane usługi Cloudflare dla system-2810: Workers, Static Assets, Durable Object SQLite, Workers KV, D1, Workers AI (@cf/openai/gpt-oss-20b), MCP /mcp i Relay.',
+    description: 'Sprawdza live wszystkie skonfigurowane usługi Cloudflare dla system-2810: Workers, Static Assets, Durable Object SQLite, Workers KV, D1, MCP /mcp i Relay; Workers AI jest wyłączone.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     requiresRole: 'bastilla-agent',
   },
@@ -173,7 +176,7 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
 
 export const WORKER_MCP_RESOURCES = [
   { uri: 'system2810://worker/status', name: 'Cloudflare Worker system-2810 Status', mimeType: 'application/json' },
-  { uri: 'system2810://cloudflare/services', name: 'Cloudflare Bound Services (DO, KV, D1, Workers AI, Assets, MCP)', mimeType: 'application/json' },
+  { uri: 'system2810://cloudflare/services', name: 'Cloudflare Bound Services (DO, KV, D1, Assets, MCP; no inference)', mimeType: 'application/json' },
   { uri: 'system2810://arsdns/state', name: 'ASDNS Deterministic State Mesh & WAL Ledger', mimeType: 'application/json' },
   { uri: 'system2810://sync/status', name: 'SYSTEM 2810 GitHub -> Cloudflare Auto-Sync Metadata', mimeType: 'application/json' },
   { uri: 'system2810://mcp/endpoints', name: 'SYSTEM 2810 MCP & Legacy Bridge Endpoints', mimeType: 'application/json' },
@@ -234,19 +237,37 @@ function getDoStub(env: System2810Env) {
   return env.SYSTEM_2810_DO.get(id);
 }
 
+function blockedInferenceHost(host: string, env: System2810Env): boolean {
+  const h = host.toLowerCase();
+  // Never send inference requests to a metered provider or either Worker itself.
+  const legacy = 'ship-2809-edge.bastilla-u6930438163.workers.dev';
+  const self = (env.CLOUDFLARE_WORKER_NAME || 'system-2810').trim().toLowerCase() + '.bastilla-u6930438163.workers.dev';
+  return h === 'api.cloudflare.com' || h === 'gateway.ai.cloudflare.com' ||
+    h === 'api.openai.com' || h === legacy || h === self;
+}
+
+function safeProviderUrl(raw: string, env: System2810Env, allowed: string[] = []) {
+  const validated = validateSafeExternalHttpsUrl(raw, allowed);
+  if (!validated.ok) return { ok: false as const, reason: 'UNSAFE_PROVIDER_URL' };
+  const url = validated.url;
+  if (url.username || url.password || url.search || url.hash || blockedInferenceHost(url.hostname, env)) {
+    return { ok: false as const, reason: 'UNSAFE_PROVIDER_URL' };
+  }
+  return { ok: true as const, url };
+}
+
 function getOriginConfig(env: System2810Env):
   | { configured: true; url: URL; token: string }
   | { configured: false; reason: string } {
   const rawUrl = (env.ORIGIN_2809_URL || '').trim();
-  const token = (env.ORIGIN_2809_TOKEN || env.MCP_WRITE_TOKEN || env.MCP_AUTH_TOKEN || '').trim();
-  if (!rawUrl) {
-    return { configured: false, reason: 'ORIGIN_2809_URL_UNCONFIGURED' };
+  const token = (env.ORIGIN_2809_TOKEN || '').trim();
+  if (!rawUrl) return { configured: false, reason: 'ORIGIN_2809_URL_UNCONFIGURED' };
+  if (!token && !(env.CF_ORIGIN_ACCESS_CLIENT_ID && env.CF_ORIGIN_ACCESS_CLIENT_SECRET)) {
+    return { configured: false, reason: 'ORIGIN_2809_AUTH_UNCONFIGURED' };
   }
   const allow = (env.ORIGIN_2809_ALLOWED_HOST || '').split(',').map((s) => s.trim()).filter(Boolean);
-  const validated = validateSafeExternalHttpsUrl(rawUrl, allow);
-  if (!validated.ok) {
-    return { configured: false, reason: validated.reason };
-  }
+  const validated = safeProviderUrl(rawUrl, env, allow);
+  if (!validated.ok) return { configured: false, reason: validated.reason };
   return { configured: true, url: validated.url, token };
 }
 
@@ -263,64 +284,98 @@ function originHeaders(env: System2810Env, token: string): Record<string, string
   return headers;
 }
 
+function getVllmConfig(env: System2810Env):
+  | { configured: true; model: string; apiKey: string; modelsUrl: string; completionsUrl: string }
+  | { configured: false; reason: string; model: string | null } {
+  const raw = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim();
+  const model = (env.VLLM_MODEL || '').trim() || null;
+  if (!raw) return { configured: false, reason: 'VLLM_BASE_URL_UNCONFIGURED', model };
+  if (!model || model.length > 200) return { configured: false, reason: 'VLLM_MODEL_UNCONFIGURED', model: null };
+  if (model.toLowerCase().startsWith('@cf/')) return {configured:false,reason:'WORKERS_AI_DISABLED',model:null};
+  const validated = safeProviderUrl(raw, env);
+  if (!validated.ok) return { configured: false, reason: validated.reason, model };
+  const root = (validated.url.origin + validated.url.pathname).replace(/\/+$/, '');
+  const api = /\/v1\/chat\/completions$/i.test(root) ? root.replace(/\/chat\/completions$/i, '')
+    : /\/v1$/i.test(root) ? root : root + '/v1';
+  return {
+    configured: true, model, apiKey: (env.VLLM_API_KEY || env.GPT_OSS_API_KEY || '').trim(),
+    modelsUrl: api + '/models', completionsUrl: api + '/chat/completions',
+  };
+}
+
 function buildWorkerMetadata(env: System2810Env, requestUrl?: string) {
   const workerName = (env.CLOUDFLARE_WORKER_NAME || 'system-2810').trim();
   const originOrigin = requestUrl ? new URL(requestUrl).origin : `https://${workerName}.bastilla-u6930438163.workers.dev`;
-  const vllmBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim();
-  const originCfg = getOriginConfig(env);
-  const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
+  const vllm = getVllmConfig(env);
+  const origin = getOriginConfig(env);
   return {
     workerName,
-    architecture: 'cloudflare-worker-free-tier + durable-object-sqlite + kv + d1 + workers-ai',
+    architecture: 'cloudflare-worker-transport + durable-object-sqlite + kv + d1',
     githubRepository: env.GITHUB_REPOSITORY || 'u6930438163-code/2809',
     githubBranch: env.GITHUB_BRANCH || 'main',
     newMcpEndpoint: `${originOrigin}/mcp`,
     legacyWorkerUrl: env.LEGACY_WORKER_URL || 'https://ship-2809-edge.bastilla-u6930438163.workers.dev',
-    vllmConfigured: Boolean(vllmBase),
-    vllmModel: env.VLLM_MODEL || 'openai/gpt-oss-20b',
-    workersAiBound: Boolean(env.AI),
-    workersAiModel,
+    vllmConfigured: vllm.configured,
+    vllmModel: vllm.model,
+    workersAiBound: false,
+    workersAiEnabled: false,
+    workersAiModel: null,
     kvBound: Boolean(env.SYSTEM_2810_KV),
     d1Bound: Boolean(env.SYSTEM_2810_DB),
     durableObjectBound: Boolean(env.SYSTEM_2810_DO),
     staticAssetsBound: Boolean(env.ASSETS),
-    origin2809Configured: originCfg.configured,
+    origin2809Configured: origin.configured,
     mcpAuthTokenConfigured: (env.MCP_AUTH_TOKEN || '').trim().length >= 32,
-    previewIndependentMcp: Boolean(env.AI || vllmBase || originCfg.configured),
-    independentFallbackSupported: true,
+    previewIndependentMcp: false, // Configuration alone is not evidence that inference is reachable.
+    directInferenceConfigured: vllm.configured || origin.configured,
+    independentFallbackSupported: vllm.configured || origin.configured,
+    inferenceHostedAtEdge: false,
     paidServicesEnabled: false,
   };
 }
 
 const SAFE_KV_KEY_RE = /^[a-z0-9._:/-]{1,120}$/i;
+const validRequestId = (id: string) => /^[A-Za-z0-9_-]{16,128}$/.test(id);
+function relayAgentConfigured(env: System2810Env): boolean {
+  const agentToken = (env.RELAY_AGENT_TOKEN || '').trim();
+  return agentToken.length >= 32 && ![
+    env.OPERATOR_TOKEN, env.MCP_AUTH_TOKEN, env.MCP_WRITE_TOKEN, env.RELAY_CHATGPT_TOKEN,
+    env.ORIGIN_2809_TOKEN, env.GEMINI_API_KEY, env.VLLM_API_KEY, env.GPT_OSS_API_KEY,
+  ].some(value => value && value.trim() === agentToken);
+}
 
-function extractWorkersAiText(raw: unknown): string {
-  if (typeof raw === 'string') return raw.trim();
-  if (!raw || typeof raw !== 'object') return '';
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.response === 'string' && obj.response.trim()) return obj.response.trim();
-  if (typeof obj.output_text === 'string' && obj.output_text.trim()) return obj.output_text.trim();
-  if (Array.isArray(obj.choices)) {
-    const first = obj.choices[0] as { message?: { content?: string }; text?: string } | undefined;
-    if (typeof first?.message?.content === 'string' && first.message.content.trim()) return first.message.content.trim();
-    if (typeof first?.text === 'string' && first.text.trim()) return first.text.trim();
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+async function boundedProviderJson(response: Response): Promise<unknown> {
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
   }
-  if (Array.isArray(obj.output)) {
-    const texts: string[] = [];
-    for (const item of obj.output) {
-      if (item && typeof item === 'object') {
-        const rec = item as { type?: string; content?: Array<{ type?: string; text?: string }>; text?: string };
-        if (typeof rec.text === 'string' && rec.type !== 'reasoning') texts.push(rec.text);
-        if (Array.isArray(rec.content)) {
-          for (const part of rec.content) {
-            if (typeof part?.text === 'string' && part.type !== 'reasoning_text') texts.push(part.text);
-          }
-        }
-      }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const maxBytes = 512 * 1024;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  let text = '';
+  try {
+    while (true) {
+      const row = await reader.read();
+      if (row.done) break;
+      size += row.value.byteLength;
+      if (size > maxBytes) return null;
+      text += decoder.decode(row.value, { stream: true });
     }
-    if (texts.length > 0) return texts.join('\n').trim();
-  }
-  return '';
+    text += decoder.decode();
+    return JSON.parse(text);
+  } catch { return null; }
+  finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+}
+
+function providerLabel(value: unknown, maxLength: number): string | null {
+  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLength
+    ? value.trim() : null;
 }
 
 export async function collectCloudflareServicesStatus(env: System2810Env, requestUrl?: string) {
@@ -380,9 +435,9 @@ export async function collectCloudflareServicesStatus(env: System2810Env, reques
       durableObjectSqlite: { active: doOk, binding: 'SYSTEM_2810_DO', arsdns: arsdnsSummary, relay: relaySummary },
       workersKv: { active: kvOk, binding: 'SYSTEM_2810_KV', keyCount: kvKeyCount },
       d1Database: { active: d1Ok, binding: 'SYSTEM_2810_DB', tables: d1Tables },
-      workersAi: { active: Boolean(env.AI), binding: 'AI', model: meta.workersAiModel, freeTier: true },
-      vllmExternal: { active: meta.vllmConfigured, model: meta.vllmModel },
-      originTunnel: { active: meta.origin2809Configured },
+      workersAi: { active: false, enabled: false, binding: null, model: null, reason: 'WORKERS_AI_DISABLED' },
+      vllmExternal: { active: false, configured: meta.vllmConfigured, model: meta.vllmModel, verified: false },
+      originTunnel: { active: false, configured: meta.origin2809Configured, verified: false },
     },
     timestamp: new Date().toISOString(),
   };
@@ -408,201 +463,142 @@ async function recordD1Audit(
   }
 }
 
-async function probeVllmOnEdge(env: System2810Env): Promise<Record<string, unknown>> {
-  const rawBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = (env.VLLM_API_KEY || env.GPT_OSS_API_KEY || '').trim();
-  const model = (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim();
-
-  if (!rawBase) {
-    return {
-      configured: false,
-      verifiedWorking: false,
-      model,
-      reason: 'VLLM_BASE_URL / GPT_OSS_BASE_URL nie skonfigurowane na Workerze system-2810.',
-    };
-  }
-  const validated = validateSafeExternalHttpsUrl(rawBase);
-  if (!validated.ok) {
-    return {
-      configured: false,
-      verifiedWorking: false,
-      model,
-      reason: validated.reason,
-    };
-  }
+async function probeVllmOnEdge(env: System2810Env) {
+  const cfg = getVllmConfig(env);
+  if (!cfg.configured) return { configured: false, reachable: false, verifiedWorking: false, inferenceVerified: false, model: cfg.model, reason: cfg.reason };
   try {
-    const modelsUrl = `${validated.url.origin}${validated.url.pathname}`.replace(/\/+$/, '') + '/v1/models';
-    const resp = await fetch(modelsUrl, {
-      headers: {
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        Accept: 'application/json',
-      },
+    const resp = await fetch(cfg.modelsUrl, {
+      headers: { ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}), Accept: 'application/json' },
+      redirect: 'error',
       signal: AbortSignal.timeout(6000),
     });
-    const data = (await resp.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
+    const data = asRecord(await boundedProviderJson(resp));
+    const availableModels = Array.isArray(data?.data)
+      ? data.data.flatMap((m) => { const id = providerLabel(asRecord(m)?.id, 200); return id ? [id] : []; }).slice(0, 1000)
+      : [];
+    const modelListed = resp.ok && availableModels.includes(cfg.model);
     return {
-      configured: true,
-      verifiedWorking: resp.ok,
-      httpStatus: resp.status,
-      model,
-      availableModels: Array.isArray(data.data) ? data.data.map((m) => m.id).filter(Boolean) : [],
+      configured: true, reachable: modelListed,
+      verifiedWorking: false, // The models API is not an inference test.
+      modelListVerified: modelListed, inferenceVerified: false, httpStatus: resp.status, model: cfg.model,
+      availableModels,
+      reason: modelListed ? null : resp.ok ? 'VLLM_MODEL_NOT_LISTED' : `VLLM_HTTP_${resp.status}`,
     };
-  } catch (err) {
-    return {
-      configured: true,
-      verifiedWorking: false,
-      model,
-      error: err instanceof Error ? err.message : 'VLLM_PROBE_FAILED',
-    };
+  } catch {
+    return { configured: true, reachable: false, verifiedWorking: false, inferenceVerified: false, model: cfg.model, reason: 'VLLM_PROBE_FAILED' };
   }
 }
 
-async function runEdgeGptOss20bInference(
+async function probeOriginMcp(env: System2810Env): Promise<boolean> {
+  const cfg = getOriginConfig(env);
+  if (!cfg.configured) return false;
+  const id = 'edge-ping-' + crypto.randomUUID();
+  try {
+    const resp = await fetch(`${cfg.url.origin}/mcp`, {
+      method: 'POST', headers: originHeaders(env, cfg.token), body: JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }),
+      redirect: 'error', signal: AbortSignal.timeout(6000),
+    });
+    const rpc = asRecord(await boundedProviderJson(resp));
+    return resp.ok && rpc?.jsonrpc === '2.0' && rpc.id === id && !rpc.error && asRecord(rpc.result)?.pong === true;
+  } catch { return false; }
+}
+
+type WorkerToolResult = { ok: boolean; output: unknown; hostId: string; exitCode: number };
+
+function toolFailure(code: string, hostId = 'system-2810'): WorkerToolResult {
+  return { ok: false, output: { ok: false, code }, hostId, exitCode: 1 };
+}
+
+function truthfulTextResponse(reply: unknown, model: unknown, provider: unknown): { reply: string; model: string; provider: string; agent: string } | null {
+  const label = providerLabel(provider, 100);
+  const modelId = providerLabel(model, 200);
+  if (typeof reply !== 'string' || !reply.trim() || !label || !modelId ||
+      /cloudflare[ _-]*workers[ _-]*ai|workers[ _-]*ai/i.test(label) || modelId.startsWith('@cf/')) return null;
+  const text = reply.trim();
+  return { reply: text.length > 12000 ? text.slice(0, 11960) + '\n[Odpowiedź skrócona przez relay.]' : text, model: modelId, provider: label, agent: 'Bastilla Mitek' };
+}
+
+// Only external vLLM or an explicitly configured authenticated origin can perform inference.
+// null = no direct backend was attempted, so an authenticated relay request may be queued.
+async function runDirectInference(
   question: string,
   context: string,
   env: System2810Env
-): Promise<{ ok: boolean; output: unknown; hostId: string; exitCode: number }> {
-  const rawBase = (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = (env.VLLM_API_KEY || env.GPT_OSS_API_KEY || '').trim();
-  const model = (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim();
-
-  if (rawBase) {
-    const validated = validateSafeExternalHttpsUrl(rawBase);
-    if (validated.ok) {
-      const endpoint = `${validated.url.origin}${validated.url.pathname}`.replace(/\/+$/, '') + '/v1/chat/completions';
-      const resp = await fetch(endpoint, {
+): Promise<WorkerToolResult | null> {
+  const vllm = getVllmConfig(env);
+  let vllmFailed = false;
+  if (vllm.configured) {
+    try {
+      const resp = await fetch(vllm.completionsUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        },
+        headers: { 'Content-Type': 'application/json', ...(vllm.apiKey ? { Authorization: `Bearer ${vllm.apiKey}` } : {}) },
         body: JSON.stringify({
-          model,
+          model: vllm.model,
           messages: [
-            {
-              role: 'system',
-              content:
-                'Jesteś Bastilla Mitek (SYSTEM 2810) działająca na modelu GPT-OSS 20B. Odpowiadaj zwięźle, uczciwie i technicznie po polsku bez zmyślania.',
-            },
-            ...(context ? [{ role: 'system', content: `Kontekst:\n${context}` }] : []),
-            { role: 'user', content: question },
+            { role: 'system', content: 'Odpowiadaj uczciwie i technicznie po polsku jako interfejs SYSTEM 2810. Nie wymyślaj wykonanych operacji.' },
+            { role: 'user', content: context ? `Kontekst:
+${context}
+
+Pytanie:
+${question}` : question },
           ],
         }),
-        signal: AbortSignal.timeout(20_000),
+        redirect: 'error', signal: AbortSignal.timeout(20_000),
       });
-      const data = (await resp.json().catch(() => ({}))) as {
-        choices?: Array<{ message?: { content?: string } }>;
-        model?: string;
-        error?: unknown;
-      };
-      const replyText = data.choices?.[0]?.message?.content;
-      if (resp.ok && typeof replyText === 'string' && replyText.trim()) {
-        return {
-          ok: true,
-          output: {
-            reply: replyText.trim(),
-            model: data.model || model,
-            provider: 'vllm-edge-direct',
-            agent: 'Bastilla Mitek',
-          },
-          hostId: 'vllm-gpt-oss-20b',
-          exitCode: 0,
-        };
+      const data = asRecord(await boundedProviderJson(resp));
+      const first = Array.isArray(data?.choices) ? asRecord(data.choices[0]) : null;
+      const reply = truthfulTextResponse(asRecord(first?.message)?.content, data?.model, 'vllm-edge-direct');
+      if (resp.ok && reply && reply.model === vllm.model) {
+        return { ok: true, output: reply, hostId: 'vllm-external', exitCode: 0 };
       }
-      return {
-        ok: false,
-        output: { code: `VLLM_HTTP_${resp.status}`, error: data.error || 'vLLM request failed' },
-        hostId: 'vllm-gpt-oss-20b',
-        exitCode: 1,
-      };
-    }
+      vllmFailed = true;
+    } catch { vllmFailed = true; }
   }
 
-  const originCfg = getOriginConfig(env);
-  if (originCfg.configured) {
-    const resp = await fetch(`${originCfg.url.origin}/mcp`, {
-      method: 'POST',
-      headers: originHeaders(env, originCfg.token),
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: `edge-si-${crypto.randomUUID()}`,
-        method: 'tools/call',
-        params: { name: 'si_ask', arguments: { question, context } },
-      }),
-      signal: AbortSignal.timeout(25_000),
-    });
-    const rpc = (await resp.json().catch(() => ({}))) as {
-      result?: { content?: Array<{ text?: string }>; isError?: boolean };
-    };
-    const txt = rpc.result?.content?.[0]?.text;
-    if (resp.ok && txt) {
-      return {
-        ok: !rpc.result?.isError,
-        output: JSON.parse(txt),
-        hostId: 'origin-2809',
-        exitCode: rpc.result?.isError ? 1 : 0,
-      };
-    }
-  }
-
-  if (env.AI) {
-    const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
+  const origin = getOriginConfig(env);
+  if (origin.configured) {
+    // An origin can execute tools. Never fall through to a second agent after an
+    // uncertain origin request, as that could repeat previous operations.
+    const id = 'edge-si-' + crypto.randomUUID();
     try {
-      const instructions =
-        'Jesteś Bastilla Mitek (SYSTEM 2810) działająca na modelu GPT-OSS 20B (@cf/openai/gpt-oss-20b) niezależnie od AI Studio Preview. Odpowiadaj zwięźle, konkretnie i technicznie po polsku bez zmyślania.';
-      const promptText = context ? `Kontekst:\n${context}\n\nPytanie:\n${question}` : question;
-      const aiRaw = await env.AI.run(workersAiModel, {
-        instructions,
-        input: promptText,
+      const resp = await fetch(`${origin.url.origin}/mcp`, {
+        method: 'POST', headers: originHeaders(env, origin.token),
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'si_ask', arguments: { question, context } } }),
+        redirect: 'error', signal: AbortSignal.timeout(25_000),
       });
-      const replyText = extractWorkersAiText(aiRaw);
-      if (replyText) {
-        return {
-          ok: true,
-          output: {
-            reply: replyText,
-            model: workersAiModel,
-            provider: 'cloudflare-workers-ai',
-            agent: 'Bastilla Mitek',
-          },
-          hostId: 'cloudflare-workers-ai',
-          exitCode: 0,
-        };
-      }
-      return {
-        ok: false,
-        output: {
-          code: 'WORKERS_AI_EMPTY_RESPONSE',
-          model: workersAiModel,
-          error: 'Cloudflare Workers AI zwrócił pustą odpowiedź tekstową.',
-        },
-        hostId: 'cloudflare-workers-ai',
-        exitCode: 1,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        output: {
-          code: 'WORKERS_AI_ERROR',
-          model: workersAiModel,
-          error: err instanceof Error ? err.message : 'Cloudflare Workers AI invocation failed',
-        },
-        hostId: 'cloudflare-workers-ai',
-        exitCode: 1,
-      };
-    }
+      const rpc = asRecord(await boundedProviderJson(resp));
+      if (!resp.ok) return toolFailure(`ORIGIN_HTTP_${resp.status}`, 'origin-2809');
+      if (rpc?.jsonrpc !== '2.0' || rpc.id !== id || rpc.error) return toolFailure('ORIGIN_RPC_ERROR', 'origin-2809');
+      const result = asRecord(rpc.result);
+      const content = Array.isArray(result?.content) ? asRecord(result.content[0]) : null;
+      if (result?.isError !== false || typeof content?.text !== 'string') return toolFailure('ORIGIN_MODEL_UNAVAILABLE', 'origin-2809');
+      const out = asRecord(JSON.parse(content.text));
+      const reply = truthfulTextResponse(out?.reply, out?.model, out?.provider);
+      if (!reply) return toolFailure('ORIGIN_INVALID_OR_DISABLED_PROVIDER', 'origin-2809');
+      return { ok: true, output: reply, hostId: 'origin-2809', exitCode: 0 };
+    } catch { return toolFailure('ORIGIN_UNAVAILABLE_NO_RETRY', 'origin-2809'); }
   }
+  // A direct vLLM call is text only; an available relay may handle it when the
+  // external model failed. Relay failure is reported independently.
+  if (vllmFailed && !relayAgentConfigured(env)) return toolFailure('VLLM_UNAVAILABLE', 'vllm-external');
+  return null;
+}
 
-  return {
-    ok: false,
-    output: {
-      code: 'INFERENCE_ORIGIN_UNCONFIGURED',
-      error:
-        'Skonfiguruj VLLM_BASE_URL/VLLM_API_KEY, ORIGIN_2809_URL lub binding Cloudflare Workers AI (AI), albo użyj si2809_ask przez aktywny relay.',
-    },
-    hostId: 'system-2810',
-    exitCode: 1,
-  };
+async function queueRelay(
+  stub: NonNullable<ReturnType<typeof getDoStub>>,
+  env: System2810Env,
+  requestId: string,
+  question: string,
+  context: string,
+  kind?: 'image_test'
+): Promise<WorkerToolResult> {
+  if (!relayAgentConfigured(env)) return toolFailure('RELAY_AGENT_TOKEN_UNCONFIGURED_OR_COLLISION', 'system-2810-do');
+  const response = await stub.fetch('https://do.internal/do/relay/ask', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, question, context, ...(kind ? { kind } : {}) }),
+  });
+  const result = asRecord(await response.json().catch(() => null));
+  const ok = response.ok && result?.ok === true;
+  return { ok, output: result || { ok: false, code: 'RELAY_INVALID_RESPONSE' }, hostId: 'system-2810-do', exitCode: ok ? 0 : 1 };
 }
 
 export async function callWorkerMcpTool(
@@ -757,174 +753,128 @@ export async function callWorkerMcpTool(
 
     case 'vllm_status': {
       const edgeVllm = await probeVllmOnEdge(env);
-      const workersAiFallback = {
-        available: Boolean(env.AI),
-        model: (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim(),
-        provider: 'cloudflare-workers-ai-free-tier',
-      };
-      if (!edgeVllm.configured) {
+      const workersAiFallback = { available: false, enabled: false, model: null, provider: null };
+      if (!edgeVllm.reachable) {
         const originCfg = getOriginConfig(env);
         if (originCfg.configured) {
           try {
             const resp = await fetch(`${originCfg.url.origin}/api/vllm/status`, {
-              headers: originHeaders(env, originCfg.token),
-              signal: AbortSignal.timeout(7000),
+              headers: originHeaders(env, originCfg.token), redirect: 'error', signal: AbortSignal.timeout(7000),
             });
-            const originData = await resp.json().catch(() => ({}));
+            const originData = asRecord(await boundedProviderJson(resp));
+            const model = providerLabel(originData?.model, 200) || providerLabel(originData?.modelId, 200);
+            const verified = resp.ok && originData?.verifiedWorking === true && !model?.startsWith('@cf/');
             return {
-              ok: resp.ok || workersAiFallback.available,
-              output: { source: 'origin-2809', ...((originData as object) || {}), workersAiFallback },
-              hostId: 'origin-2809',
-              exitCode: resp.ok || workersAiFallback.available ? 0 : 1,
+              ok: verified,
+              output: { source: 'origin-2809', configured: true, reachable: verified, verifiedWorking: verified, model, workersAiFallback },
+              hostId: 'origin-2809', exitCode: verified ? 0 : 1,
             };
-          } catch {
-            // Fall through with edge result
-          }
+          } catch { /* report external probe result */ }
         }
       }
-      const ready = Boolean(edgeVllm.verifiedWorking || workersAiFallback.available);
       return {
-        ok: ready,
+        ok: edgeVllm.reachable,
         output: { ...edgeVllm, workersAiFallback },
-        hostId: edgeVllm.verifiedWorking ? 'vllm-gpt-oss-20b' : workersAiFallback.available ? 'cloudflare-workers-ai' : 'vllm-gpt-oss-20b',
-        exitCode: ready ? 0 : 1,
+        hostId: 'vllm-external', exitCode: edgeVllm.reachable ? 0 : 1,
       };
-    }
-
-    case 'si_ask': {
-      const question = typeof args.question === 'string' ? args.question.trim() : '';
-      const context = typeof args.context === 'string' ? args.context.trim() : '';
-      if (!question || question.length > 2000) {
-        return { ok: false, output: { code: 'INVALID_QUESTION' }, hostId: 'system-2810', exitCode: 1 };
-      }
-      return runEdgeGptOss20bInference(question, context, env);
     }
 
     case 'si2809_status': {
-      if (!stub) {
-        return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
-      }
-      const relayData = (await stub.fetch('https://do.internal/do/relay/status').then((r) => r.json())) as {
-        ok?: boolean;
-        mode?: string;
-        worker?: string;
-        agentOnline?: boolean;
-        lastContactAt?: string | null;
-      };
-      const vllmConfigured = Boolean((env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim());
-      const edgeModelReady = Boolean(env.AI || vllmConfigured);
-      const workersAiModel = (env.WORKERS_AI_MODEL || '@cf/openai/gpt-oss-20b').trim();
-      const previewRelayOnline = Boolean(relayData.agentOnline);
-      const autonomousOnline = Boolean(previewRelayOnline || edgeModelReady);
-
+      const [edgeVllm, originMcpReachable, relayData] = await Promise.all([
+        probeVllmOnEdge(env),
+        probeOriginMcp(env),
+        stub ? stub.fetch('https://do.internal/do/relay/status').then(async (r) => r.ok ? asRecord(await r.json()) : null).catch(() => null) : Promise.resolve(null),
+      ]);
+      const lastContactAt = typeof relayData?.lastContactAt === 'string' ? relayData.lastContactAt : null;
+      const age = lastContactAt ? Date.now() - Date.parse(lastContactAt) : Infinity;
+      const previewRelayOnline = relayAgentConfigured(env) && relayData?.ok === true && relayData.agentOnline === true && age >= 0 && age < 50_000;
+      const directModelReachable = edgeVllm.reachable;
+      const previewIndependent = directModelReachable || originMcpReachable;
+      const agentOnline = previewRelayOnline || previewIndependent;
       return {
         ok: true,
         output: {
-          ...relayData,
           ok: true,
           agentName: 'Bastilla Mitek',
-          agentOnline: autonomousOnline,
+          agentOnline,
           previewRelayOnline,
-          previewIndependent: edgeModelReady,
-          mode: previewRelayOnline
-            ? edgeModelReady
-              ? 'hybrid-edge-and-preview'
-              : 'outbound-preview'
-            : edgeModelReady
-            ? 'edge-autonomous-gpt-oss-20b'
-            : 'outbound-preview',
-          model: vllmConfigured ? (env.VLLM_MODEL || 'openai/gpt-oss-20b').trim() : workersAiModel,
-          provider: vllmConfigured
-            ? 'vllm-edge-direct'
-            : env.AI
-            ? 'cloudflare-workers-ai'
-            : 'outbound-preview',
+          lastContactAt,
+          relayConfigured: relayAgentConfigured(env),
+          previewIndependent,
+          directModelReachable,
+          originMcpReachable,
+          // No status probe performs model inference.
+          inferenceVerified: false,
+          mode: previewRelayOnline && previewIndependent ? 'hybrid-external-and-preview'
+            : directModelReachable ? 'external-vllm' : originMcpReachable ? 'external-origin' : 'outbound-preview',
+          model: directModelReachable ? edgeVllm.model : null,
+          provider: directModelReachable ? 'vllm-edge-direct' : null,
+          workersAiEnabled: false,
           mcpAuthTokenConfigured: (env.MCP_AUTH_TOKEN || '').trim().length >= 32,
         },
-        hostId: edgeModelReady ? 'system-2810-edge' : 'system-2810-do',
+        hostId: previewIndependent ? 'external-backend' : 'system-2810-do',
         exitCode: 0,
       };
     }
 
+    case 'si_ask':
     case 'si2809_ask': {
-      if (!stub) {
-        return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
-      }
       const question = typeof args.question === 'string' ? args.question.trim() : '';
       const context = typeof args.context === 'string' ? args.context.trim() : '';
-      if (!question || question.length > 2000) {
-        return { ok: false, output: { ok: false, code: 'INVALID_QUESTION' }, hostId: 'system-2810-do', exitCode: 1 };
+      if (!question || question.length > 2000 || context.length > 8000 ||
+          (args.context !== undefined && typeof args.context !== 'string')) return toolFailure('INVALID_QUESTION');
+      if (/^\/2809(?:\s|$)/i.test(question)) return toolFailure('TEXT_ONLY_RELAY');
+      if (args.requestId !== undefined && (typeof args.requestId !== 'string' || !validRequestId(args.requestId.trim()))) {
+        return toolFailure('INVALID_REQUEST_ID');
       }
-      if (/^\/2809(?:\s|$)/i.test(question)) {
-        return { ok: false, output: { ok: false, code: 'TEXT_ONLY_RELAY' }, hostId: 'system-2810-do', exitCode: 1 };
+      const requestId = typeof args.requestId === 'string' ? args.requestId.trim() : `req_${crypto.randomUUID().replace(/-/g, '')}`;
+      if (name === 'si2809_ask' && !stub) return toolFailure('DO_MISSING');
+
+      if (args.kind !== undefined && args.kind !== 'text' && args.kind !== 'image_test') return toolFailure('INVALID_RELAY_KIND');
+      if (args.kind === 'image_test') {
+        if (name !== 'si2809_ask' || !stub) return toolFailure('IMAGE_TEST_REQUIRES_RELAY');
+        // Explicit diagnostic jobs always travel to the authenticated Bastilla
+        // relay; never silently replace them with a model or Worker image.
+        return queueRelay(stub, env, requestId, question, context, 'image_test');
       }
-      const requestId =
-        typeof args.requestId === 'string' && args.requestId.trim()
-          ? args.requestId.trim()
-          : `req_${crypto.randomUUID().replace(/-/g, '')}`;
-
-      const hasAutonomousInference = Boolean(
-        env.AI || (env.VLLM_BASE_URL || env.GPT_OSS_BASE_URL || '').trim() || getOriginConfig(env).configured
-      );
-
-      if (hasAutonomousInference) {
-        const infer = await runEdgeGptOss20bInference(question, context, env);
-        if (!infer.ok) {
-          return infer;
-        }
-        const inferOut = infer.output as { reply?: string; model?: string; provider?: string };
-        const storeResp = await stub.fetch('https://do.internal/do/relay/store-direct', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requestId,
-            question,
-            context,
-            result: {
-              reply: String(inferOut.reply || '').slice(0, 12000),
-              model: String(inferOut.model || '@cf/openai/gpt-oss-20b').slice(0, 200),
-              provider: String(inferOut.provider || 'cloudflare-workers-ai').slice(0, 100),
-              source: 'system-2810 edge autonomous (Bastilla Mitek · GPT-OSS 20B)',
-            },
-          }),
+      // Never re-run a model for a known request ID; callers retrieve the stored
+      // result explicitly. A relay queue uses its own atomic deduplication.
+      if (name === 'si2809_ask' && stub && (getVllmConfig(env).configured || getOriginConfig(env).configured)) {
+        const previous = await stub.fetch('https://do.internal/do/relay/result', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }),
         });
-        const stored = (await storeResp.json()) as Record<string, unknown>;
-        return {
-          ok: storeResp.ok,
-          output: {
-            ...stored,
-            agent: 'Bastilla Mitek',
-            previewIndependent: true,
-          },
-          hostId: infer.hostId,
-          exitCode: storeResp.ok ? 0 : 1,
-        };
+        if (previous.status !== 404) {
+          return toolFailure(previous.ok ? 'REQUEST_ID_ALREADY_USED_USE_RESULT' : 'RELAY_RESULT_LOOKUP_FAILED', 'system-2810-do');
+        }
+      }
+      const infer = await runDirectInference(question, context, env);
+      if (infer) {
+        if (!infer.ok || name === 'si_ask') return infer;
+        const out = asRecord(infer.output);
+        const result = truthfulTextResponse(out?.reply, out?.model, out?.provider);
+        if (!result || !stub) return toolFailure('INFERENCE_RESULT_UNAVAILABLE');
+        const resp = await stub.fetch('https://do.internal/do/relay/store-direct', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId, question, context, result: { ...result, source: 'system-2810 authenticated external backend' } }),
+        });
+        const stored = asRecord(await resp.json().catch(() => null));
+        const ok = resp.ok && stored?.ok === true;
+        return { ok, output: stored ? { ...stored, previewIndependent: true } : { ok: false, code: 'RELAY_RESULT_STORE_FAILED' }, hostId: infer.hostId, exitCode: ok ? 0 : 1 };
       }
 
-      const resp = await stub.fetch('https://do.internal/do/relay/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId,
-          question,
-          context,
-        }),
-      });
-      const data = await resp.json();
-      return { ok: resp.ok, output: data, hostId: 'system-2810-do', exitCode: resp.ok ? 0 : 1 };
+      if (!stub) return toolFailure('DO_MISSING');
+      return queueRelay(stub, env, requestId, question, context);
     }
 
     case 'si2809_result': {
-      if (!stub) {
-        return { ok: false, output: { code: 'DO_MISSING' }, hostId: 'system-2810', exitCode: 1 };
-      }
+      if (!stub) return toolFailure('DO_MISSING');
+      if (typeof args.requestId !== 'string' || !validRequestId(args.requestId)) return toolFailure('INVALID_REQUEST_ID');
       const resp = await stub.fetch('https://do.internal/do/relay/result', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: args.requestId }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId: args.requestId }),
       });
-      const data = await resp.json();
-      return { ok: resp.ok, output: data, hostId: 'system-2810-do', exitCode: resp.ok ? 0 : 1 };
+      const data = asRecord(await resp.json().catch(() => null));
+      const ok = resp.ok && data?.ok === true;
+      return { ok, output: data || { ok: false, code: 'RELAY_INVALID_RESPONSE' }, hostId: 'system-2810-do', exitCode: ok ? 0 : 1 };
     }
 
     case 'pdf_generate':
@@ -941,6 +891,7 @@ export async function callWorkerMcpTool(
               method: 'tools/call',
               params: { name, arguments: args },
             }),
+            redirect: 'error',
             signal: AbortSignal.timeout(25_000),
           });
           const rpc = (await resp.json().catch(() => ({}))) as {
@@ -1208,13 +1159,34 @@ export async function handleWorkerMcpJsonRpc(
         requestUrl,
         principal
       );
+      const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/png' }> = [];
+      let output = res.output;
+      let toolOk = res.ok;
+      if (params.name.trim() === 'si2809_result' && res.ok) {
+        const envelope = asRecord(output);
+        const result = asRecord(envelope?.result);
+        if (result?.image !== undefined || (envelope?.kind === 'image_test' && envelope.state === 'done')) {
+          const image = envelope?.kind === 'image_test' && envelope.state === 'done' && result?.provider === 'bastilla-local-diagnostic' && result.model === 'none'
+            ? await validateRelayImage(result.image) : null;
+          if (!image) {
+            output = { ok: false, code: 'IMAGE_INTEGRITY_FAILURE' };
+            toolOk = false;
+          } else {
+            // Keep the text metadata compact; the actual image is carried once
+            // as an MCP-native image content block.
+            output = { ...envelope, result: { ...result, image: { mimeType: image.mimeType, sha256: image.sha256 } } };
+            content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+          }
+        }
+      }
+      content.unshift({ type: 'text', text: JSON.stringify(output, null, 2) });
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(res.output, null, 2) }],
-          isError: !res.ok,
-          meta: { hostId: res.hostId, exitCode: res.exitCode },
+          content,
+          isError: !toolOk,
+          meta: { hostId: res.hostId, exitCode: toolOk ? res.exitCode : 1 },
         },
       };
     }

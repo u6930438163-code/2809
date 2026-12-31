@@ -1,3 +1,4 @@
+import { PlusToolsPanel } from './PlusToolsPanel';
 import { PdfStudio } from './PdfStudio';
 import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
@@ -16,7 +17,7 @@ interface AgentChatPanelProps {
   note: string;
   onContinue: (msg: ChatMessage) => void;
   onStop: () => void;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string, image?: File) => void;
   onVerificationUpdated?: (v: Priorytet0Verification) => void;
   onClearHistory: () => void;
 }
@@ -119,6 +120,8 @@ export function AgentChatPanel({
   }
 
   const [draft, setDraft] = useState('');
+  const [selectedImage,setSelectedImage]=useState<File|null>(null);
+  const [imageError,setImageError]=useState('');
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [showSphere, setShowSphere] = useState(false);
   const [background, setBackground] = useState<Snapshot | null>(null);
@@ -155,9 +158,11 @@ export function AgentChatPanel({
   };
 
   const submitDraft = () => {
-    if (!draft.trim() || sending) return;
-    onSendMessage(draft.trim());
+    if ((!draft.trim()&&!selectedImage) || sending) return;
+    onSendMessage(draft.trim() || 'Opisz obraz i odczytaj widoczny tekst.',selectedImage??undefined);
     setDraft('');
+    setSelectedImage(null);
+    setImageError('');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -308,6 +313,7 @@ export function AgentChatPanel({
       <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0F17]/60">
         <span className="text-xs text-slate-400 mr-1">Szybki start:</span>
         <PdfStudio />
+        <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
@@ -451,12 +457,27 @@ export function AgentChatPanel({
         <div ref={feedEndRef} />
       </div>
 
+      {/* Vision: the selected image is sent only with the explicit chat submission. */}
+      {(selectedImage||imageError)&&<div className="px-4 pt-2 text-xs text-cyan-300 flex items-center gap-2">
+        {selectedImage&&<><span>Vision: obraz gotowy do wysłania do Gemini ({Math.ceil(selectedImage.size/1024)} KiB)</span><button type="button" className="underline" onClick={()=>setSelectedImage(null)}>Usuń</button></>}
+        {imageError&&<span role="alert" className="text-rose-300">{imageError}</span>}
+      </div>}
       {/* Input Bar */}
       <form
         onSubmit={handleSubmit}
         className="p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
       >
-        <label htmlFor="agent-chat-input" className="sr-only">
+        <label className="text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 cursor-pointer shrink-0" title="Załącz obraz do analizy Gemini 3.5 Flash Lite">
+          Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending} onChange={event=>{
+            const file=event.target.files?.[0];event.target.value='';
+            if(!file)return;
+            if(file.size>2*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){
+              setSelectedImage(null);setImageError('Wybierz PNG, JPEG lub WebP do 2 MiB.');return;
+            }
+            setSelectedImage(file);setImageError('');
+          }}/>
+        </label>
+        <label htmlFor="agent-chat-input"  className="sr-only">
           Wiadomość do Bastilli Mitek
         </label>
         <textarea
@@ -484,7 +505,7 @@ export function AgentChatPanel({
         ) : (
           <button
             type="submit"
-            disabled={sending || !draft.trim()}
+            disabled={sending || (!draft.trim()&&!selectedImage)}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium rounded-md bg-sky-600 hover:bg-sky-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />

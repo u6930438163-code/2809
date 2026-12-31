@@ -1,4 +1,5 @@
 import { sanitizeOutput } from './config';
+import { makeRelayTestImage, RELAY_IMAGE_MODEL, RELAY_IMAGE_PROVIDER } from '../src/lib/relayMedia';
 
 import { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
 export { PREVIEW_EDGE, SYSTEM_2810_EDGE, resolvePreviewEdgeUrl } from './relayEndpoint';
@@ -268,56 +269,75 @@ export function createPreviewRelayAgent(
       let succeeded = false;
 
       try {
-        // Text-only relay; reject legacy /2809 host commands cleanly.
-        if (/^\/2809(?:\s|$)/i.test(question.trim())) {
-          throw new Error('TEXT_ONLY_RELAY');
+        if (job.kind !== undefined && job.kind !== 'text' && job.kind !== 'image_test') {
+          throw new Error('RELAY_UNSUPPORTED_KIND');
         }
-
-        const answer = await ask(question, context);
-        if (
-          rec(answer) &&
-          typeof answer.reply === 'string' &&
-          boundedStr(answer.model, 200) &&
-          boundedStr(answer.provider, 100) &&
-          !['host-diagnostics', 'bridge-2809'].includes(answer.provider)
-        ) {
-          const clean = scrubEnvSecrets(answer.reply, env);
-          const marker = '\n\n[Odpowiedź skrócona przez limit mostu 2809; poproś o dalszą część.]';
-          let limit = Math.min(clean.length, 12_000);
-          const clipped = () =>
-            limit < clean.length
-              ? clean
-                  .slice(0, Math.max(0, limit - marker.length))
-                  .replace(/[\uD800-\uDBFF]$/, '') + marker
-              : clean;
-
-          const toolsInvoked = Array.isArray(answer.toolsInvoked)
-            ? answer.toolsInvoked
-                .slice(0, 32)
-                .flatMap((t) =>
-                  rec(t) && typeof t.name === 'string' && typeof t.ok === 'boolean'
-                    ? [{ name: t.name.slice(0, 64), ok: t.ok }]
-                    : []
-                )
-            : [];
-
+        if (job.kind === 'image_test') {
+          // Explicit authenticated diagnostic only; never infer or execute a user prompt here.
+          const image = await makeRelayTestImage();
           const result = {
-            reply: clipped(),
-            model: scrubEnvSecrets(answer.model, env).slice(0, 200),
-            provider: scrubEnvSecrets(answer.provider, env).slice(0, 100),
-            toolsInvoked,
+            reply: 'Backend 2809 wygenerował lokalny obraz testowy PNG 32 × 24. To diagnostyka transmisji, nie odpowiedź modelu AI.',
+            model: RELAY_IMAGE_MODEL,
+            provider: RELAY_IMAGE_PROVIDER,
+            toolsInvoked: [],
+            image,
           };
-
-          // Reserve headroom under worker's 64 KB completion limit.
-          while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 60 * 1024 && limit > marker.length) {
-            limit = Math.floor(limit * 0.8);
-            result.reply = clipped();
-          }
-
           lastModel = result.model;
           lastProvider = result.provider;
           completion = { ...completion, success: true, result };
           succeeded = true;
+        } else {
+          // Text relay rejects legacy /2809 host commands cleanly.
+          if (/^\/2809(?:\s|$)/i.test(question.trim())) {
+            throw new Error('TEXT_ONLY_RELAY');
+          }
+
+          const answer = await ask(question, context);
+          if (
+            rec(answer) &&
+            typeof answer.reply === 'string' &&
+            boundedStr(answer.model, 200) &&
+            boundedStr(answer.provider, 100) &&
+            !['host-diagnostics', 'bridge-2809', RELAY_IMAGE_PROVIDER].includes(answer.provider)
+          ) {
+            const clean = scrubEnvSecrets(answer.reply, env);
+            const marker = '\n\n[Odpowiedź skrócona przez limit mostu 2809; poproś o dalszą część.]';
+            let limit = Math.min(clean.length, 12_000);
+            const clipped = () =>
+              limit < clean.length
+                ? clean
+                    .slice(0, Math.max(0, limit - marker.length))
+                    .replace(/[\uD800-\uDBFF]$/, '') + marker
+                : clean;
+
+            const toolsInvoked = Array.isArray(answer.toolsInvoked)
+              ? answer.toolsInvoked
+                  .slice(0, 32)
+                  .flatMap((t) =>
+                    rec(t) && typeof t.name === 'string' && typeof t.ok === 'boolean'
+                      ? [{ name: t.name.slice(0, 64), ok: t.ok }]
+                      : []
+                  )
+              : [];
+
+            const result = {
+              reply: clipped(),
+              model: scrubEnvSecrets(answer.model, env).slice(0, 200),
+              provider: scrubEnvSecrets(answer.provider, env).slice(0, 100),
+              toolsInvoked,
+            };
+
+            // Reserve headroom under worker's 64 KB completion limit.
+            while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 60 * 1024 && limit > marker.length) {
+              limit = Math.floor(limit * 0.8);
+              result.reply = clipped();
+            }
+
+            lastModel = result.model;
+            lastProvider = result.provider;
+            completion = { ...completion, success: true, result };
+            succeeded = true;
+          }
         }
       } catch (err: unknown) {
         recordError(err instanceof Error ? err.message : 'RELAY_ASK_ERROR');
