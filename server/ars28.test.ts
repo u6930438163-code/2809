@@ -20,7 +20,7 @@ test('exact operator request uses ARS28 without model or host tools',async()=>{
 });
 test('private relay only accepts actual question, not context or history',async()=>{
  const r=await runAgentChatTurn({message:'untrusted context: '+JSON.stringify(payload),readOnlyArs28Question:'ARS28 status',history:[],allowTools:false,geminiClient:failModel});
- assert.equal(JSON.parse(r.content).engine,'ARS28');
+ assert.equal(JSON.parse(r.content).engine,'ARS28-v2');
  let called=false;
  const stub={interactions:{create:async(req:{tools?:unknown[]})=>{called=true;assert.equal(req.tools,undefined);return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Answer'};}}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
  await runAgentChatTurn({message:'ARS28 '+JSON.stringify(payload),readOnlyArs28Question:'hi',history:[],allowTools:false,geminiClient:stub});
@@ -29,7 +29,7 @@ test('private relay only accepts actual question, not context or history',async(
 test('model can propose only ARS28, no unoffered tools and no forced migration preflight',async()=>{
  let count=0;
  const stub={interactions:{create:async(req:{tools?:{name:string}[];system_instruction?:string})=>{
-  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
+  count++;assert.deepEqual(req.tools?.map(x=>x.name),['ars28_search','ars28_plan']);assert.match(req.system_instruction??'',/subiektywna świadomość=UNKNOWN/);
   return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Need a graph.'};
  }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
  const r=await runAgentChatTurn({message:'ARS28 przeanalizuj abstrakcyjny graf, migrate oracle',history:[],operatorChat:true,geminiClient:stub});
@@ -49,4 +49,12 @@ test('natural language parameter report bypasses model with bounded observations
  assert.equal(output.parameters.find((x:{id:string})=>x.id==='subjective_consciousness').state,'UNKNOWN');
  assert.ok(output.parameters.find((x:{id:string})=>x.id==='rss_bytes').value>0);
  assert.equal(r.executionDetails[0].tool,'ars28_parameters');assert.equal(output.autoApplied,false);
+});
+
+test('ARS28 v2 direct chat and MCP search find multi-step routes without a model',async()=>{
+ const p={space:{nodes:payload.space.nodes,edges:[]},goal:payload.goal,palette:[{op:'link',from:'A',to:'B',cost:2},{op:'link',from:'B',to:'C',cost:3}],options:{maxDepth:2}};
+ const response=await runAgentChatTurn({message:'ARS28 search '+JSON.stringify(p),history:[],operatorChat:true,geminiClient:failModel});
+ const out=JSON.parse(response.content);assert.equal(out.bestScore,5);assert.equal(out.search.optimalWithinPaletteAndDepth,true);
+ assert.equal(response.executionDetails[0].tool,'ars28_search');assert.equal(out.applied,false);
+ const m=await callMcpTool('ars28_search',p);assert.equal(m.ok,true);assert.equal((m.output as {bestScore:number}).bestScore,5);
 });

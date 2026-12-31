@@ -82,6 +82,32 @@ function bounded(v: unknown, maxLen: number): v is string {
   return typeof v === 'string' && v.length <= maxLen;
 }
 function activeDeadline(j: RelayJob): number { return (j.state === 'claimed' ? j.claimed ?? j.created : j.created) + ACTIVE_TTL_MS; }
+// Read-only capacity diagnostics. Preserve existing per-minute, active, and
+// retention budgets; never discard history or authorize extra inference.
+function relayCapacity(s: RelayState, now: number) {
+  const active = s.jobs.filter(j => j.state === 'queued' || j.state === 'claimed');
+  const rateUsed = now - s.windowStart >= 60_000 ? 0 : s.windowCount;
+  const blockers: { reason: string; availableBy: number }[] = [];
+  if (rateUsed >= 6) blockers.push({ reason: 'MINUTE_RATE_LIMIT', availableBy: s.windowStart + 60_000 });
+  if (active.length >= 6) {
+    const dates = active.map(activeDeadline).sort((a,b) => a-b);
+    blockers.push({ reason: 'ACTIVE_QUEUE_LIMIT', availableBy: dates[active.length - 6] });
+  }
+  if (s.jobs.length >= MAX_JOBS) {
+    const dates = s.jobs.map(j => j.created + RETENTION_MS).sort((a,b) => a-b);
+    blockers.push({ reason: 'RETAINED_HISTORY_LIMIT', availableBy: dates[s.jobs.length - MAX_JOBS] });
+  }
+  const retryAfterMs = blockers.length ? Math.max(1000, ...blockers.map(b => b.availableBy - now)) : 0;
+  return { rateUsed, rateLimit: 6, active: active.length, activeLimit: 6, retained: s.jobs.length,
+    retainedLimit: MAX_JOBS, canAccept: blockers.length === 0, blockers: blockers.map(b => b.reason),
+    retryAfterMs, retryAt: retryAfterMs ? new Date(now + retryAfterMs).toISOString() : null };
+}
+function relayLimitResponse(s: RelayState, now: number) {
+  const capacity = relayCapacity(s, now);
+  return Response.json({ ok: false, code: 'RELAY_LIMIT', ...capacity }, {
+    status: 429, headers: { 'Retry-After': String(Math.max(1, Math.ceil(capacity.retryAfterMs / 1000))) },
+  });
+}
 function claimHost(j: RelayJob): RelayHostId | 'external-direct' | undefined {
   return j.claimHost ?? (j.claim || j.claimed ? AISTUDIO_HOST : undefined);
 }
@@ -619,6 +645,7 @@ export class System2810CoordinatorDO {
             mode: 'outbound-preview',
             worker: this.env.CLOUDFLARE_WORKER_NAME || 'system-2810',
             ...await this.routingSnapshot(s, now),
+            capacity: relayCapacity(s, now),
           });
         }
         if (sub === 'history' && request.method === 'POST') {
@@ -671,8 +698,9 @@ export class System2810CoordinatorDO {
             s.windowStart = now;
             s.windowCount = 0;
           }
-          if (s.windowCount >= 6 || s.jobs.length >= MAX_JOBS || s.jobs.filter((j) => ['queued', 'claimed'].includes(j.state)).length >= 6) {
-            return reply(429, 'RELAY_LIMIT');
+          if (!relayCapacity(s, now).canAccept) {
+            await this.saveRelay(s);
+            return relayLimitResponse(s, now);
           }
           s.windowCount++;
           s.lastRequest = now;
@@ -694,7 +722,10 @@ export class System2810CoordinatorDO {
           if (await this.state.storage.get(marker)) return reply(409, 'REQUEST_ID_ALREADY_EXECUTED');
           if (s.jobs.some(j => j.state === 'queued' || j.state === 'claimed')) return reply(409, 'RELAY_BUSY');
           if (now - s.windowStart >= 60_000) { s.windowStart = now; s.windowCount = 0; }
-          if (s.jobs.length >= MAX_JOBS || s.windowCount >= 6) return reply(429, 'RELAY_LIMIT');
+          if (!relayCapacity(s, now).canAccept) {
+            await this.saveRelay(s);
+            return relayLimitResponse(s, now);
+          }
           const claim = crypto.randomUUID();
           s.windowCount++;
           s.lastRequest = now;

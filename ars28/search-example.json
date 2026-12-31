@@ -1,0 +1,16 @@
+{
+  "space": {
+    "nodes": [
+      {"id":"A","position":[0,0,0],"state":"PASS"},
+      {"id":"B","position":[1,0,0],"state":"PASS"},
+      {"id":"C","position":[2,0,0],"state":"PASS"}
+    ],
+    "edges":[]
+  },
+  "goal":{"kind":"route","from":"A","to":"C"},
+  "palette":[
+    {"op":"link","from":"A","to":"B","cost":2},
+    {"op":"link","from":"B","to":"C","cost":3}
+  ],
+  "options":{"maxDepth":2,"maxAttempts":64}
+}

@@ -79,3 +79,43 @@ ARS28 bez konieczności wpisywania prefiksu. Inne autoryzowane polecenia nadal
 przechodzą przez istniejący interpreter i narzędzia; nieznana operacja wymaga
 jasnego planu zamiast dowolnego wykonania kodu. Autoryzacja, limity, izolacja,
 zgody i wszystkie istniejące zabezpieczenia są zachowane.
+
+## ARS28 v2 — relacje wieloetapowe
+
+The search engine examines all reachable canonical states within a declared
+palette and depth, using the existing immutable ARS28 transformations. It does
+not discard a valid intermediate state just because it gives no immediate
+gain. For example, with no route A→C, adding A→B alone and B→C alone do not
+improve the objective; together they produce a route of cost 5. Duplicate
+states are pruned only because future transformations and objective depend on
+the current graph, not its history. Breadth-first traversal retains the
+shortest prefix to each exact canonical state.
+
+- Up to 12 explicit operators, depth 4, 512 attempts, bounded graph work.
+- Theoretical sequence count is symbolic, not a count of verified abilities.
+- `optimalWithinPaletteAndDepth` only when exploration finishes and all
+  reachable objectives are scorable. Budget exhaustion returns a partial
+  proposal and never claims a global optimum.
+- Sphere/antisphere trace retains up to 128 entries; total evaluated,
+  duplicates, invalid, non-improving, and omitted trace counts remain visible.
+- Original evidence states and rollback invariants remain; no live changes,
+  no arbitrary code or physical manipulation.
+
+```sh
+npm run ars28 -- search ars28/search-example.json
+node --import tsx ars28/benchmark-search.mts
+```
+
+Authenticated operator chat: request `ARS28` to combine transformations, or
+send `ARS28 search { ... }` using the JSON in search-example.json. Text relay
+also accepts the explicit JSON from the current question. The new
+`ars28_search` tool can propose a bounded composition without running any
+external program. When input data or palette is missing, the model must ask for
+them. Test execution uses a mock model only; the engine itself is real.
+
+### Local benchmark (synthetic graph fixtures; not model inference)
+4,16,64-node graphs, depth 4, four allowed transformations, 11 paired trials.
+Independent exhaustive traversal: 252 attempted transitions; ARS28: 60,
+16 unique states, exact optimum 5 in all three cases. Median stopwatch results
+at one measured host: 5.53→1.48 ms, 9.83→2.61 ms, 31.05→7.97 ms respectively.
+No universal speed or intelligence claim; rerun on your host.
