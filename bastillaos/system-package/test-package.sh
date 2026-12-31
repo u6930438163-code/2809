@@ -34,7 +34,7 @@ if [ -z "${SERVER_BUNDLE:-}" ]; then
 fi
 SERVER_BUNDLE="$SERVER_BUNDLE" OUTPUT_DIR="$WORK_DIR/out" \
   "$PACKAGE_DIR/build-package.sh"
-DEB="$WORK_DIR/out/bastillaos-system_1.1.4_amd64.deb"
+DEB="$WORK_DIR/out/bastillaos-system_1.1.5_amd64.deb"
 [ -f "$DEB" ] || { echo "test-package: package was not built." >&2; exit 1; }
 
 PACKAGE_INFO=$(dpkg-deb -f "$DEB")
@@ -204,11 +204,15 @@ node -e "
   const init=await rpc('initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'packaged-smoke',version:'1'}});
   if(!init.ok||!(await init.json()).result?.serverInfo?.name)throw new Error('Packaged native MCP initialize failed');
   const list=await rpc('tools/list');const names=(await list.json()).result?.tools?.map(t=>t.name)||[];
-  if(!list.ok||!names.includes('host_inspect')||!names.includes('named_host_report')||!names.includes('spherical_mcp')||names.includes('bastilla_ask'))throw new Error('Packaged MCP scope mismatch');
+  if(!list.ok||!names.includes('host_inspect')||!names.includes('named_host_report')||!names.includes('spherical_mcp')||!names.includes('portal_mesh')||names.includes('bastilla_ask'))throw new Error('Packaged MCP scope mismatch');
   const spherical=await rpc('tools/call',{name:'spherical_mcp',arguments:{action:'catalog'}});const sphere=JSON.parse((await spherical.json()).result.content[0].text);
   if(!spherical.ok||!sphere.ok||sphere.executed!==false||sphere.nodes.length!==names.length||!sphere.nodes.every(n=>names.includes(n.name)&&Math.abs(Math.hypot(...n.vector)-1)<1e-8)||!sphere.antisphere.unavailable.some(x=>x.name==='named_host_report'))throw new Error('Packaged native MCP spherical catalog mismatch');
   const pathResponse=await rpc('tools/call',{name:'spherical_mcp',arguments:{action:'route',target:'host_inspect'}});const planned=JSON.parse((await pathResponse.json()).result.content[0].text);
   if(!pathResponse.ok||!planned.ok||planned.executed!==false||planned.path.join('/')!=='spherical_mcp/host_inspect')throw new Error('Packaged native MCP spherical path mismatch');
+  const mesh=await rpc('tools/call',{name:'portal_mesh',arguments:{action:'topology'}});const meshBody=JSON.parse((await mesh.json()).result.content[0].text);
+  if(!mesh.ok||!meshBody.ok||meshBody.topology.observedNativeNodes!==1||meshBody.topology.observedPersistentPeerSessions!==0||meshBody.topology.certificatePortalPoint!==null||meshBody.candidates.some(x=>x.verified))throw new Error('Packaged native Portal Mesh false topology');
+  const meshRoute=await rpc('tools/call',{name:'portal_mesh',arguments:{action:'route',tool:'host_inspect'}});const direct=JSON.parse((await meshRoute.json()).result.content[0].text);
+  if(!meshRoute.ok||!direct.ok||direct.executed!==false||direct.route.networkHops!==0||direct.route.roundTripMs!==null)throw new Error('Packaged native Portal Mesh local route mismatch');
   const host=await rpc('tools/call',{name:'host_inspect',arguments:{}});const hostBody=await host.json();const observed=JSON.parse(hostBody.result.content[0].text);
   if(!host.ok||!observed.hostname||observed.cpuCores<1)throw new Error('Packaged native MCP host report failed');
 

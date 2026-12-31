@@ -113,6 +113,19 @@ async function ebonReport(env:NodeJS.ProcessEnv,fetcher:Fetcher):Promise<Observa
   if(url&&token&&token.length>=32)return mcpReport(url,token,fetcher);
   return [{source:'ebon_hawk_28 authenticated MCP',ok:false,code:'EXPLICIT_MCP_URL_OR_READ_TOKEN_MISSING'}];
 }
+/** Portal Mesh may probe only the already registered authenticated report surfaces.
+ * This function is not a generic URL loader; caller must enforce its own transport policy.
+ */
+export function portalReportEndpoint(name:Name,env:NodeJS.ProcessEnv):URL|null {
+  if(env.MCP_NAMED_REPORTS_ENABLED!=='true')return null;
+  if(name==='Mitek_1')return (env.MITEK_1_REPORT_TOKEN?.trim().length??0)>=32?new URL(MITEK+'/api/studio/status'):null;
+  return (env.EBON_HAWK_28_MCP_TOKEN?.trim().length??0)>=32?explicitMcpUrl(env):null;
+}
+export async function probeRegisteredReport(name:Name,env:NodeJS.ProcessEnv,fetcher:Fetcher):Promise<Observation[]> {
+  const endpoint=portalReportEndpoint(name,env);if(!endpoint)return [{source:'Authenticated report endpoint',ok:false,code:'REPORT_ENDPOINT_NOT_CONFIGURED'}];
+  if(name==='Mitek_1')return [await mitekStudioStatus(fetcher,env.MITEK_1_REPORT_TOKEN?.trim())];
+  return mcpReport(endpoint,env.EBON_HAWK_28_MCP_TOKEN!.trim(),fetcher);
+}
 export async function collectNamedReports(names:Name[],deps:{env?:NodeJS.ProcessEnv;fetcher?:Fetcher}={}) {
   const env=deps.env??process.env,fetcher=deps.fetcher??fetch;
   return Promise.all([...new Set(names)].slice(0,2).map(async(name)=>({name,checkedAt:new Date().toISOString(),observations:name==='Mitek_1'?await mitekReport(env,fetcher):await ebonReport(env,fetcher),note:'Dane pochodzą z rzeczywistych odczytów lub jawnych błędów. Brak danych nie jest dowodem braku hosta; raport nie zawiera symulowanej telemetrii.'})));

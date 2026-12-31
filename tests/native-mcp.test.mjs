@@ -25,7 +25,7 @@ test('real loopback SDK Streamable HTTP initialize, notification, ping, list, re
   const initialized=await data(await call(base,'initialize',init));assert.equal(initialized.protocolVersion,'2025-11-25');assert.ok(initialized.capabilities.tools);assert.ok(initialized.capabilities.resources);
   assert.equal((await call(base,'notifications/initialized',{}, {},null)).status,202);
   assert.deepEqual(await data(await call(base,'ping')),{});
-  const list=await data(await call(base,'tools/list'));assert.deepEqual(list.tools.map(t=>t.name).sort(),['host_inspect','named_host_report','svl_agents','svl_ai_status','svl_bridge_status','svl_system_status','spherical_mcp'].sort());assert.ok(list.tools.every(t=>t.annotations.readOnlyHint));
+  const list=await data(await call(base,'tools/list'));assert.deepEqual(list.tools.map(t=>t.name).sort(),['host_inspect','named_host_report','svl_agents','svl_ai_status','svl_bridge_status','svl_system_status','spherical_mcp','portal_mesh'].sort());assert.ok(list.tools.every(t=>t.annotations.readOnlyHint));
   const agents=(await tool(base,'svl_agents')).value;assert.deepEqual(agents.agents.map(x=>x.name),['Bastilla Mitek']);assert.equal(agents.liveWorkersVerified,false);
   const host=(await tool(base,'host_inspect')).value;assert.ok(host.hostname);assert.ok(host.cpuCores>0);assert.ok(host.ramTotalMb>0);assert.equal(host.target,'NATIVE_LOCAL_RUNTIME');
   const status=(await tool(base,'svl_system_status')).value;assert.equal(status.readOnly,true);assert.equal(status.model.configured,false);assert.equal(status.model.lastEvidence,null);
@@ -133,4 +133,31 @@ test('lazy spherical registry reflects flag, provider and token changes on the n
   const nextToken='rotated-mcp-token-1234567890-abcdefghijklmnopqrstuvwxyz';env.MCP_AUTH_TOKEN=nextToken;
   assert.equal((await call(base,'ping')).status,401);const fresh=await catalog(nextToken);assert.equal(fresh.graphSha256,initial.graphSha256);assert.equal(networkCalls,0);
  },env,fixture);
+});
+
+test('Portal Mesh native topology exposes actual K1 registry and direct read-only plans without transfer',async()=>withNative(async base=>{
+ const listed=(await data(await call(base,'tools/list'))).tools;
+ const facts=(await tool(base,'portal_mesh',{action:'topology'})).value;
+ assert.equal(facts.ok,true);assert.equal(facts.topology.observedNativeNodes,1);assert.equal(facts.topology.observedPersistentPeerSessions,0);assert.equal(facts.topology.certificateMembership,0);assert.equal(facts.topology.certificatePortalPoint,null);assert.equal(facts.topology.certificateStateReason,'WAITING_FOR_PEERS');assert.equal(facts.physicalPathVerified,false);assert.equal(facts.mutualTlsVerified,false);
+ assert.deepEqual(facts.capabilities.map(x=>x.name).sort(),listed.map(x=>x.name).sort());assert.ok(facts.candidates.every(x=>!x.verified));assert.ok(!JSON.stringify(facts).includes(TOKEN));
+ const a=(await tool(base,'portal_mesh',{action:'route',tool:'host_inspect'})).value;const b=(await tool(base,'portal_mesh',{action:'route',tool:'host_inspect'})).value;
+ assert.equal(a.selection,'LOCAL_DIRECT');assert.deepEqual(a.route.nodes,[facts.localNode.id]);assert.equal(a.route.networkHops,0);assert.equal(a.route.roundTripMs,null);assert.equal(a.executed,false);assert.equal(a.planId,b.planId);assert.notEqual(a.requestId,b.requestId);
+ assert.equal((await tool(base,'portal_mesh',{action:'route',tool:'execute_shell'})).value.reason,'NOT_REGISTERED');
+ assert.equal((await tool(base,'portal_mesh',{action:'route',tool:'named_host_report',scope:'local-read'})).value.reason,'SCOPE_BOUNDARY');
+ assert.equal((await tool(base,'portal_mesh',{action:'route',target:'Mitek_1'})).value.reason,'EXPLICIT_PROBE_ROUTE_REQUIRED');
+ assert.equal((await tool(base,'portal_mesh',{action:'probe_route',target:'Mitek_1',scope:'remote-report'})).value.reason,'NAMED_REPORTS_DISABLED');
+ const extra=await call(base,'tools/call',{name:'portal_mesh',arguments:{action:'probe_route',target:'Mitek_1',scope:'remote-report',url:'https://example.com'}});assert.ok((await extra.json()).result?.isError||extra.status>=400);
+}));
+
+test('Portal Mesh dynamic probe gates disallow missing token, operator credential reuse, private and unsafe endpoints before external calls',async()=>{
+ const env={...ENV,MCP_NAMED_REPORTS_ENABLED:'true'};
+ await withNative(async base=>{
+ const probe=async target=>(await tool(base,'portal_mesh',{action:'probe_route',target,scope:'remote-report'})).value;
+ assert.equal((await probe('Mitek_1')).reason,'PORTAL_PROBES_DISABLED');
+ env.MCP_PORTAL_MESH_PROBES_ENABLED='true';assert.equal((await probe('Mitek_1')).reason,'EXPLICIT_REPORT_ENDPOINT_OR_READ_TOKEN_MISSING');
+ env.MITEK_1_REPORT_TOKEN=OPERATOR;assert.equal((await probe('Mitek_1')).reason,'REPORT_CREDENTIAL_SCOPE_CONFLICT');
+ env.EBON_HAWK_28_MCP_URL='https://private.internal/mcp';env.EBON_HAWK_28_MCP_TOKEN='report-token-12345678901234567890123456789';assert.equal((await probe('ebon_hawk_28')).reason,'UNSAFE_ENDPOINT');
+ env.EBON_HAWK_28_MCP_URL='https://example.com:8443/mcp';assert.equal((await probe('ebon_hawk_28')).reason,'UNSAFE_ENDPOINT');
+ const noNetwork=(await tool(base,'portal_mesh',{action:'topology'})).value;assert.equal(noNetwork.topology.observedNativeNodes,1);assert.ok(noNetwork.candidates.every(c=>!c.verified));
+ },env);
 });

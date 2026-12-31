@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { BASTILLA_AGENT, bastillaConfig, bastillaStatus, runBastillaTurn } from './bastillaChat';
 import { collectNamedReports, namedReportIntent, namedReportCapabilities } from './bastillaNamedReports';
 import { describeSphericalMcp, recordCapability, sphericalInput, SPHERICAL_TOOL, type Registry, type Scope } from './sphericalMcp';
+import { PortalMeshRuntime, PORTAL_TOOL, portalInput } from './portalMesh';
 
 const tokenPattern = /^[A-Za-z0-9._~+\/-]{32,512}={0,2}$/;
 const digest = (x:string) => createHash('sha256').update(x).digest();
@@ -40,7 +41,7 @@ const cleanOutput=(payload:unknown,env:NodeJS.ProcessEnv)=>{
   const secrets=[env.MCP_AUTH_TOKEN,...otherCredentials.map(k=>env[k])].filter((x):x is string=>!!x&&x.length>=8);
   return secrets.reduce((value,secret)=>value.split(secret).join('[REDACTED]'),text);
 };
-function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
+function build(env:NodeJS.ProcessEnv,portal:PortalMeshRuntime,fetcher?:typeof fetch) {
   const mcp=new McpServer({name:'bastilla-os-native-mcp',version:'1.0.0'});
   // Record only successful SDK registrations, but defer schema serialization, hashing and
   // dynamic availability checks until the planner itself is called. Request-local closures
@@ -50,11 +51,12 @@ function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
     mcp.registerTool(name,config,callback as any);
     describeRegistered.push(registry=>recordCapability(registry,name,{...(typeof meta==='function'?meta():meta),description:config.description,inputSchema:z.toJSONSchema(config.inputSchema,{target:'draft-07'}),annotations:config.annotations}));
   }
-  function describe(input:z.infer<typeof sphericalInput>) {
+  function materializeRegistry() {
     const registry:Registry=new Map();
     for(const describeTool of describeRegistered)describeTool(registry);
-    return describeSphericalMcp(registry,input);
+    return registry;
   }
+  function describe(input:z.infer<typeof sphericalInput>) {return describeSphericalMcp(materializeRegistry(),input);}
   const status=()=>({ok:true,service:'bastilla-os-native-mcp',agent:BASTILLA_AGENT,localRuntime:true,auth:'dedicated-bearer',transport:'streamable-http',readOnly:env.MCP_TEXT_CHAT_ENABLED!=='true',textChatEnabled:env.MCP_TEXT_CHAT_ENABLED==='true',model:bastillaStatus(bastillaConfig(env)),checkedAt:new Date().toISOString()});
   const output=(payload:unknown)=>({content:[{type:'text' as const,text:cleanOutput(payload,env)}]});
   const add=(name:string,description:string,action:()=>unknown)=>register(name,{description,inputSchema:empty,annotations:readonly},{scope:'local-read',available:true},async()=>output(action()));
@@ -77,6 +79,7 @@ function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
       catch{return {...output({ok:false,code:'MODEL_UNAVAILABLE'}),isError:true};}
     });
   register(SPHERICAL_TOOL,{description:'Centralny odczyt katalogu rzeczywiście zarejestrowanych narzędzi MCP, ich geometrii S², jawnych relacji i tras. Antysfera pokazuje blokady. Nie wykonuje narzędzi ani nie rozszerza uprawnień.',inputSchema:sphericalInput,annotations:readonly},{scope:'planner',available:true},async(input)=>output(describe(input)));
+  register(PORTAL_TOOL,{description:'Portal Mesh: rzeczywisty lokalny graf możliwości i plan najkrótszej autoryzowanej ścieżki. Zewnętrzny odczyt tylko na jawne probe_route, po konfiguracji istniejącego endpointu odczytu. Nie przekazuje danych ani nie zmienia sieci.',inputSchema:portalInput,annotations:{...readonly,idempotentHint:false,openWorldHint:true}},{scope:'planner',available:true},async(input)=>output(await portal.handle(materializeRegistry(),input,env)));
   for(const [name,uri,description,read] of [
     ['status','bastilla://status','Status lokalnego MCP',status],
     ['host','bastilla://host','Telemetria środowiska procesu',localHostReport],
@@ -89,6 +92,7 @@ function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
 export function createNativeMcpRouter(deps:{env?:NodeJS.ProcessEnv;fetcher?:typeof fetch}={}) {
   const env=deps.env||process.env, router=express.Router({caseSensitive:true,strict:true});
   let active=0;
+  const portal=new PortalMeshRuntime();
   router.use((req,res,next)=>{
     res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
     if(req.url!=='/'||req.originalUrl.includes('?'))return replyError(res,404,-32600,'Unknown MCP path');
@@ -113,7 +117,7 @@ export function createNativeMcpRouter(deps:{env?:NodeJS.ProcessEnv;fetcher?:type
     if(active>=8)return replyError(res,429,-32002,'MCP concurrency limit');
     active++;
     let server:McpServer|undefined;let transport:StreamableHTTPServerTransport|undefined;
-    try{server=build(env,deps.fetcher);transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});await server.connect(transport);await transport.handleRequest(req,res,req.body);}
+    try{server=build(env,portal,deps.fetcher);transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});await server.connect(transport);await transport.handleRequest(req,res,req.body);}
     catch{if(!res.headersSent)replyError(res,500,-32603,'MCP request failed');}
     finally{await transport?.close().catch(()=>{});await server?.close().catch(()=>{});active--;}
   });
