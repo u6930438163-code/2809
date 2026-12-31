@@ -29,16 +29,33 @@ async function getObservation(transport:Fetcher,url:string,source:string,keys:st
     return {source,ok:data.ok!==false,httpStatus:r.status,durationMs:Date.now()-started,data:pick(data,keys),...(data.ok===false?{code:'REMOTE_REPORTED_FAILURE'}:{})};
   }catch{return {source,ok:false,durationMs:Date.now()-started,code:'UNREACHABLE'};}
 }
+// The existing Mitek_1 Worker has an authenticated read-only machine endpoint;
+// /api/health and /api/status are browser-session paths, not bearer-token APIs.
+async function mitekStudioStatus(fetcher:Fetcher,token?:string):Promise<Observation>{
+  const source='Mitek_1 authenticated /api/studio/status',started=Date.now();
+  try{
+    const r=await fetcher(MITEK+'/api/studio/status',{method:'GET',headers:{Accept:'application/json','User-Agent':'Bastilla2810-report',...(token?{Authorization:'Bearer '+token}:{})},redirect:'error',signal:AbortSignal.timeout(6000)});
+    if(!r.ok||!token){await r.body?.cancel();return {source,ok:false,httpStatus:r.status,durationMs:Date.now()-started,code:!r.ok?'HTTP_'+r.status:'READ_TOKEN_NOT_CONFIGURED'};}
+    const data=await readJson(r);
+    if(!obj(data)||!obj(data.worker)||!obj(data.github)||data.worker.source!=='Cloudflare Workers'||typeof data.worker.text!=='string'||typeof data.github.text!=='string')return {source,ok:false,httpStatus:r.status,durationMs:Date.now()-started,code:'INVALID_STUDIO_STATUS'};
+    // Extract only known machine facts, not arbitrary remote text, secrets or purported VM telemetry.
+    const worker=data.worker.text,git=data.github.text;
+    const deployed=/^Wersja wdrożona: ([a-f0-9]{40})$/m.exec(worker)?.[1];
+    const sha=/^main: ([a-f0-9]{40})$/m.exec(git)?.[1];
+    const kv=/^Magazyn KV: (skonfigurowany|brak)$/m.exec(worker)?.[1];
+    const vm=/^VM i terminal: brak połączenia$/m.test(worker)?'NOT_CONNECTED':'UNVERIFIED';
+    return {source,ok:true,httpStatus:r.status,durationMs:Date.now()-started,data:{deployedSha:deployed??null,mainSha:sha??null,versionsMatch:deployed&&sha?deployed===sha:null,kvConfigured:kv?kv==='skonfigurowany':null,vm}};
+  }catch{return {source,ok:false,durationMs:Date.now()-started,code:'UNREACHABLE'};}
+}
 async function mitekReport(env:NodeJS.ProcessEnv,fetcher:Fetcher):Promise<Observation[]>{
   const token=env.MITEK_1_REPORT_TOKEN?.trim();const auth=token&&token.length>=32?token:undefined;
-  const [site,health,status,repo,head]=await Promise.all([
+  const [site,studio,repo,head]=await Promise.all([
     getObservation(fetcher,MITEK+'/','Mitek_1 Worker /',[],undefined,false),
-    getObservation(fetcher,MITEK+'/api/health','Mitek_1 Worker /api/health',['ok','runtime','system','version'],auth),
-    getObservation(fetcher,MITEK+'/api/status','Mitek_1 Worker /api/status',['ok','repo','branch','runtime','version','tokenConfigured'],auth),
+    mitekStudioStatus(fetcher,auth),
     getObservation(fetcher,REPO,'GitHub Mitek_1 repository',['full_name','default_branch','pushed_at','visibility','archived']),
     getObservation(fetcher,REPO+'/commits/main','GitHub Mitek_1 main',['sha']),
   ]);
-  return [site,health,status,repo,head,{source:'Mitek_1 privileged host access',ok:false,code:auth?'NO_VERIFIED_VM_TELEMETRY_ENDPOINT':'READ_TOKEN_NOT_CONFIGURED'}];
+  return [site,studio,repo,head,{source:'Mitek_1 privileged host access',ok:false,code:auth?'NO_VERIFIED_VM_TELEMETRY_ENDPOINT':'READ_TOKEN_NOT_CONFIGURED'}];
 }
 function explicitMcpUrl(env:NodeJS.ProcessEnv):URL|null{
   const raw=env.EBON_HAWK_28_MCP_URL?.trim();if(!raw)return null;
