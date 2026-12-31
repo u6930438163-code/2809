@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { System2810CoordinatorDO } from './durableObject';
@@ -11,7 +12,7 @@ import { AISTUDIO_HOST, DEBIAN_HOST, RELAY_HOST_HEADER, RELAY_CREDENTIAL_HEADER 
 // including a lost persistence acknowledgement and DO restart (no live cloud).
 const legacy = 'a'.repeat(43), ai = 'b'.repeat(43), debian = 'd'.repeat(43), client = 'c'.repeat(43);
 const base = SYSTEM_2810_EDGE;
-function fixture(overrides: Partial<System2810Env> = {}) {
+function fixture(overrides: Partial<System2810Env> = {}, sqlite?: DatabaseSync) {
   const kv = new Map<string, unknown>();
   const env: System2810Env = { RELAY_AGENT_TOKEN: legacy, RELAY_AISTUDIO_AGENT_TOKEN: ai,
     RELAY_DEBIAN_AGENT_TOKEN: debian, RELAY_CHATGPT_TOKEN: client, MCP_AUTH_TOKEN: 'm'.repeat(43), ...overrides };
@@ -20,6 +21,11 @@ function fixture(overrides: Partial<System2810Env> = {}) {
     async get<T>(key: string) { return structuredClone(kv.get(key)) as T | undefined; },
     async put<T>(key: string, value: T) { if (key === 'preview_relay_v1' && failAggregate) { failAggregate = false; throw Error('simulated aggregate write failure'); } kv.set(key, structuredClone(value)); },
     async delete(key) { return kv.delete(key); }, async setAlarm() {},
+    ...(sqlite?{sql:{exec<T>(query:string,...bindings:unknown[]){
+      const stmt=sqlite.prepare(query);
+      if(/^\s*SELECT/i.test(query)) return {toArray:()=>stmt.all(...bindings as any[]) as T[]};
+      stmt.run(...bindings as any[]);return {toArray:()=>[] as T[]};
+    }}}:{}),
   }};
   let coordinator = new System2810CoordinatorDO(state, env);
   env.SYSTEM_2810_DO = { idFromName: () => state.id, get: () => ({ fetch(input, init) {
@@ -174,4 +180,56 @@ test('real Node agent uses explicit host credentials and fencing through Worker/
   const old=createPreviewRelayAgent(async()=>{calls++;return textResult;},async()=>Response.json({ok:true,job:{requestId:'old_unfenced_result1',claim:'old-claim',question:'17+25'}}),nodeEnv);
   t.after(()=>old.stop()); assert.equal(await old.reconnect(),false); assert.equal(calls,1);
   assert.equal(old.getStatus().lastErrorCode,'RELAY_HOST_PROTOCOL_MISMATCH');
+});
+
+test('SQLite archives expired metadata without dropping history, result status or replay protections', async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const f=fixture({},db);let clock=Date.now();t.mock.method(Date,'now',()=>clock);await f.poll(legacy);
+  const old=clock-23*3600_000;
+  const jobs=Array.from({length:128},(_,i)=>({id:'archived_job_'+String(i).padStart(4,'0'),digest:'x',created:old,state:'done',finished:old,claimMarked:false}));
+  const state=f.kv.get('preview_relay_v1') as any;f.kv.set('preview_relay_v1',{...state,jobs});
+  const st=await f.status();assert.equal(st.capacity.retained,0);assert.equal(st.capacity.canAccept,true);
+  assert.equal((db.prepare('SELECT COUNT(*) AS count FROM relay_archive_v1').get() as any).count,128);
+  const hist=(await callWorkerMcpTool('si2809_history',{limit:50},f.env)).output as any;assert.equal(hist.totalRetained,128);assert.equal(hist.entries.length,50);
+  assert.equal((await f.result(jobs[0].id)).status,410);
+  assert.equal((await f.ask(jobs[0].id)).status,409);
+  f.restart();assert.equal((await f.result(jobs[0].id)).status,410);
+  assert.equal((await f.ask('archive_new_request_1')).status,202);
+  clock+=3600_001;await f.poll(legacy);assert.equal((await f.result(jobs[0].id)).status,404);
+  assert.equal((await f.ask(jobs[0].id)).status,409);
+});
+test('capacity reports retained metadata backpressure and retry time without deleting history or raising limits', async t => {
+  const f=fixture();let clock=Date.now(); t.mock.method(Date,'now',()=>clock);
+  await f.poll(legacy);
+  const old=clock-23*3600_000;
+  const jobs=Array.from({length:128},(_,i)=>({id:'retained_job_'+String(i).padStart(4,'0'),digest:'x',created:old,state:'done',finished:old,claimMarked:true}));
+  const state=f.kv.get('preview_relay_v1') as any; f.kv.set('preview_relay_v1',{...state,jobs});
+  const status=await f.status();assert.equal(status.capacity.retained,128);assert.deepEqual(status.capacity.blockers,['RETAINED_HISTORY_LIMIT']);assert.equal(status.capacity.retryAfterMs,3600_000);
+  const a=await f.ask('capacity_new_request_1');assert.equal(a.status,429);assert.equal(a.headers.get('Retry-After'),'3600');const b=await body(a);assert.deepEqual(b.blockers,['RETAINED_HISTORY_LIMIT']);
+  assert.equal((f.kv.get('preview_relay_v1') as any).jobs.length,128);
+  clock+=3600_001;await f.poll(legacy);assert.equal((await f.status()).capacity.canAccept,true);assert.equal((await f.ask('capacity_new_request_1')).status,202);
+});
+
+test('capacity distinguishes active and minute limits without skipping existing bounds',async t=>{
+  const f=fixture();let clock=Date.now();t.mock.method(Date,'now',()=>clock);await f.poll(legacy);
+  for(let i=0;i<6;i++)assert.equal((await f.ask('rate_active_test_'+i)).status,202);
+  const st=await f.status();assert.equal(st.capacity.active,6);assert.equal(st.capacity.rateUsed,6);
+  assert.deepEqual(st.capacity.blockers,['MINUTE_RATE_LIMIT','ACTIVE_QUEUE_LIMIT']);assert.equal(st.capacity.retryAfterMs,90000);
+  const denied=await f.ask('rate_active_test_7');assert.equal(denied.status,429);
+  clock+=60_001;await f.poll(legacy);const now=await f.status();assert.equal(now.capacity.rateUsed,0);assert.deepEqual(now.capacity.blockers,['ACTIVE_QUEUE_LIMIT']); assert.equal(now.capacity.retained,6);
+  assert.equal((await f.ask('rate_active_test_7')).status,429);
+});
+
+test('recent results retain capacity and payload while normal rate limit survives archival',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const f=fixture({},db);let clock=Date.now();t.mock.method(Date,'now',()=>clock);await f.poll(legacy);
+  const old=clock-60_000;
+  const jobs=Array.from({length:128},(_,i)=>({id:'recent_relay_job_'+String(i).padStart(4,'0'),digest:'x',created:old,state:'done',finished:old,result:{reply:'retained'},claimMarked:false}));
+  const state=f.kv.get('preview_relay_v1') as any;f.kv.set('preview_relay_v1',{...state,jobs});
+  assert.equal((await f.status()).capacity.retained,128);assert.equal((await f.result(jobs[0].id)).status,200);
+  assert.equal((await f.ask('archive_recent_request1')).status,429);
+  clock+=9*60_000+1;await f.poll(legacy);
+  assert.equal((await f.status()).capacity.canAccept,true);assert.equal((await f.result(jobs[0].id)).status,410);
+  for(let i=0;i<6;i++)assert.equal((await f.ask('archive_rate_test_'+i)).status,202);
+  assert.equal((await f.ask('archive_rate_test_7')).status,429);
 });

@@ -82,6 +82,32 @@ function bounded(v: unknown, maxLen: number): v is string {
   return typeof v === 'string' && v.length <= maxLen;
 }
 function activeDeadline(j: RelayJob): number { return (j.state === 'claimed' ? j.claimed ?? j.created : j.created) + ACTIVE_TTL_MS; }
+// Read-only capacity diagnostics. Preserve existing per-minute, active, and
+// retention budgets; never discard history or authorize extra inference.
+function relayCapacity(s: RelayState, now: number, archiveEnabled = false) {
+  const active = s.jobs.filter(j => j.state === 'queued' || j.state === 'claimed');
+  const rateUsed = now - s.windowStart >= 60_000 ? 0 : s.windowCount;
+  const blockers: { reason: string; availableBy: number }[] = [];
+  if (rateUsed >= 6) blockers.push({ reason: 'MINUTE_RATE_LIMIT', availableBy: s.windowStart + 60_000 });
+  if (active.length >= 6) {
+    const dates = active.map(activeDeadline).sort((a,b) => a-b);
+    blockers.push({ reason: 'ACTIVE_QUEUE_LIMIT', availableBy: dates[active.length - 6] });
+  }
+  if (s.jobs.length >= MAX_JOBS) {
+    const dates = s.jobs.map(j => archiveEnabled && j.finished !== undefined && j.state !== 'queued' && j.state !== 'claimed' ? Math.min(j.created + RETENTION_MS, j.finished + CONTENT_TTL_MS) : j.created + RETENTION_MS).sort((a,b) => a-b);
+    blockers.push({ reason: 'RETAINED_HISTORY_LIMIT', availableBy: dates[s.jobs.length - MAX_JOBS] });
+  }
+  const retryAfterMs = blockers.length ? Math.max(1000, ...blockers.map(b => b.availableBy - now)) : 0;
+  return { rateUsed, rateLimit: 6, active: active.length, activeLimit: 6, retained: s.jobs.length,
+    retainedLimit: MAX_JOBS, canAccept: blockers.length === 0, blockers: blockers.map(b => b.reason),
+    retryAfterMs, retryAt: retryAfterMs ? new Date(now + retryAfterMs).toISOString() : null };
+}
+function relayLimitResponse(s: RelayState, now: number, archiveEnabled = false) {
+  const capacity = relayCapacity(s, now, archiveEnabled);
+  return Response.json({ ok: false, code: 'RELAY_LIMIT', ...capacity }, {
+    status: 429, headers: { 'Retry-After': String(Math.max(1, Math.ceil(capacity.retryAfterMs / 1000))) },
+  });
+}
 function claimHost(j: RelayJob): RelayHostId | 'external-direct' | undefined {
   return j.claimHost ?? (j.claim || j.claimed ? AISTUDIO_HOST : undefined);
 }
@@ -354,15 +380,55 @@ export class System2810CoordinatorDO {
         delete j.claimCredential;
       }
     }
-    // At capacity, reclaim only terminal metadata past the result TTL.
-    // Execution markers above remain independent of the history buffer.
-    if (s.jobs.length >= MAX_JOBS) {
-      s.jobs = s.jobs.filter(j =>
-        j.state === 'queued' || j.state === 'claimed' ||
-        now - (j.finished ?? j.created) < CONTENT_TTL_MS
-      );
+    // Separate expired result metadata from the bounded live queue.
+    // The existing 24-hour retention, execution markers and rate limits remain.
+    // If SQLite is unavailable or archival fails, never discard queue entries.
+    if (this.state.storage.sql && now - this.lastArchiveCleanup >= 60_000) {
+      this.ensureRelayArchive();
+      this.state.storage.sql.exec('DELETE FROM relay_archive_v1 WHERE created <= ?', now - RETENTION_MS);
+      this.lastArchiveCleanup = now;
+    }
+    if (s.jobs.length >= MAX_JOBS && this.state.storage.sql) {
+      this.ensureRelayArchive();
+      const removable = s.jobs.filter(j =>
+        j.state !== 'queued' && j.state !== 'claimed' && j.finished !== undefined &&
+        now - j.finished >= CONTENT_TTL_MS && j.result === undefined);
+      for (const j of removable) {
+        this.state.storage.sql.exec(
+          'INSERT OR IGNORE INTO relay_archive_v1 (id, created, payload) VALUES (?, ?, ?)',
+          j.id, j.created, JSON.stringify(j));
+      }
+      const ids = new Set(removable.map(j => j.id));
+      s.jobs = s.jobs.filter(j => !ids.has(j.id));
     }
     return s;
+  }
+
+  private relayArchiveInitialized = false;
+  private lastArchiveCleanup = 0;
+  private ensureRelayArchive(): void {
+    if (this.relayArchiveInitialized || !this.state.storage.sql) return;
+    this.state.storage.sql.exec('CREATE TABLE IF NOT EXISTS relay_archive_v1 (id TEXT PRIMARY KEY, created INTEGER NOT NULL, payload TEXT NOT NULL)');
+    this.state.storage.sql.exec('CREATE INDEX IF NOT EXISTS relay_archive_created_v1 ON relay_archive_v1(created)');
+    this.relayArchiveInitialized = true;
+  }
+  private readArchived(id: string, now: number): RelayJob | undefined {
+    if (!this.state.storage.sql) return undefined;
+    this.ensureRelayArchive();
+    const row = this.state.storage.sql.exec<{payload:string}>(
+      'SELECT payload FROM relay_archive_v1 WHERE id = ? AND created > ?', id, now - RETENTION_MS).toArray()[0];
+    return row ? JSON.parse(row.payload) as RelayJob : undefined;
+  }
+  private archivedHistory(now: number, limit: number): { jobs: RelayJob[]; count: number } {
+    if (!this.state.storage.sql) return { jobs: [], count: 0 };
+    this.ensureRelayArchive();
+    const db = this.state.storage.sql;
+    db.exec('DELETE FROM relay_archive_v1 WHERE created <= ?', now - RETENTION_MS);
+    const jobs = db.exec<{payload:string}>(
+      'SELECT payload FROM relay_archive_v1 ORDER BY created DESC, id LIMIT ?', limit).toArray()
+      .map(row => JSON.parse(row.payload) as RelayJob);
+    const count = db.exec<{count:number}>('SELECT COUNT(*) AS count FROM relay_archive_v1').toArray()[0]?.count ?? 0;
+    return { jobs, count };
   }
 
   private async routingSnapshot(s: RelayState, now: number) {
@@ -402,9 +468,12 @@ export class System2810CoordinatorDO {
 
   private async saveRelay(s: RelayState): Promise<void> {
     await this.state.storage.put(RELAY_KEY, s);
-    if (this.state.storage.setAlarm && s.jobs.length > 0) {
+    if (this.state.storage.setAlarm && (s.jobs.length > 0 || this.state.storage.sql)) {
       const now = Date.now();
+      this.ensureRelayArchive();
+      const archivedOldest = this.state.storage.sql?.exec<{created:number}>('SELECT MIN(created) AS created FROM relay_archive_v1').toArray()[0]?.created;
       const next = Math.min(
+        typeof archivedOldest === 'number' ? archivedOldest + RETENTION_MS : Infinity,
         ...s.jobs.map((j) =>
           j.state === 'queued' || j.state === 'claimed'
             ? activeDeadline(j)
@@ -413,12 +482,13 @@ export class System2810CoordinatorDO {
               : j.created + RETENTION_MS
         )
       );
-      await this.state.storage.setAlarm(Math.max(now + 1000, next));
+      if (Number.isFinite(next)) await this.state.storage.setAlarm(Math.max(now + 1000, next));
     }
   }
 
   public async alarm(): Promise<void> {
     await this.serialized(async () => {
+      this.lastArchiveCleanup = 0;
       const s = await this.loadRelay();
       await this.saveRelay(s);
     });
@@ -627,13 +697,15 @@ export class System2810CoordinatorDO {
             mode: 'outbound-preview',
             worker: this.env.CLOUDFLARE_WORKER_NAME || 'system-2810',
             ...await this.routingSnapshot(s, now),
+            capacity: relayCapacity(s, now, !!this.state.storage.sql),
           });
         }
         if (sub === 'history' && request.method === 'POST') {
           const hBody = await request.json().catch(() => ({})) as { limit?: number };
           const limit = Math.max(1, Math.min(50, Number(hBody?.limit || 20) || 20));
           await this.saveRelay(s);
-          const entries = [...s.jobs]
+          const archived = this.archivedHistory(now, limit);
+          const entries = [...s.jobs, ...archived.jobs.filter(j => !s.jobs.some(x => x.id === j.id))]
             .sort((a, b) => b.created - a.created)
             .slice(0, limit)
             .map((j) => ({
@@ -650,7 +722,7 @@ export class System2810CoordinatorDO {
               provider: j.resultMeta?.provider ?? null,
               resultLength: j.resultMeta?.length ?? null,
             }));
-          return Response.json({ ok: true, count: entries.length, totalRetained: s.jobs.length, entries });
+          return Response.json({ ok: true, count: entries.length, totalRetained: s.jobs.length + archived.count, entries });
         }
         if (request.method !== 'POST') return reply(405, 'METHOD_NOT_ALLOWED');
         const b = await request.json().catch(() => null);
@@ -665,7 +737,7 @@ export class System2810CoordinatorDO {
           if (b.image !== undefined) return reply(400, 'UNEXPECTED_IMAGE_UPLOAD');
           if (/^\/2809(?:\s|$)/i.test(b.question.trim())) return reply(400, 'TEXT_ONLY_RELAY');
           const hash = await sha256Hex(JSON.stringify(imageTest ? ['image_test', b.question, String(b.context ?? '')] : [b.question, String(b.context ?? '')]));
-          const old = s.jobs.find((j) => j.id === b.requestId);
+          const old = s.jobs.find((j) => j.id === b.requestId) ?? this.readArchived(b.requestId, now);
           if (old) {
             await this.saveRelay(s);
             return old.digest !== hash
@@ -679,8 +751,9 @@ export class System2810CoordinatorDO {
             s.windowStart = now;
             s.windowCount = 0;
           }
-          if (s.windowCount >= 6 || s.jobs.length >= MAX_JOBS || s.jobs.filter((j) => ['queued', 'claimed'].includes(j.state)).length >= 6) {
-            return reply(429, 'RELAY_LIMIT');
+          if (!relayCapacity(s, now, !!this.state.storage.sql).canAccept) {
+            await this.saveRelay(s);
+            return relayLimitResponse(s, now, !!this.state.storage.sql);
           }
           s.windowCount++;
           s.lastRequest = now;
@@ -696,13 +769,16 @@ export class System2810CoordinatorDO {
           }
           if (/^\/2809(?:\s|$)/i.test(b.question.trim())) return reply(400, 'TEXT_ONLY_RELAY');
           const hash = await sha256Hex(JSON.stringify([b.question, String(b.context ?? '')]));
-          const old = s.jobs.find(j => j.id === b.requestId);
+          const old = s.jobs.find(j => j.id === b.requestId) ?? this.readArchived(b.requestId, now);
           if (old) { await this.saveRelay(s); return reply(409, old.digest !== hash ? 'REQUEST_ID_CONFLICT' : 'REQUEST_ID_ALREADY_USED_USE_RESULT'); }
           const marker = await relayExecutionKey(b.requestId);
           if (await this.state.storage.get(marker)) return reply(409, 'REQUEST_ID_ALREADY_EXECUTED');
           if (s.jobs.some(j => j.state === 'queued' || j.state === 'claimed')) return reply(409, 'RELAY_BUSY');
           if (now - s.windowStart >= 60_000) { s.windowStart = now; s.windowCount = 0; }
-          if (s.jobs.length >= MAX_JOBS || s.windowCount >= 6) return reply(429, 'RELAY_LIMIT');
+          if (!relayCapacity(s, now, !!this.state.storage.sql).canAccept) {
+            await this.saveRelay(s);
+            return relayLimitResponse(s, now, !!this.state.storage.sql);
+          }
           const claim = crypto.randomUUID();
           s.windowCount++;
           s.lastRequest = now;
@@ -742,7 +818,7 @@ export class System2810CoordinatorDO {
 
         if (sub === 'result') {
           if (!validId(b.requestId)) return reply(400, 'INVALID_ID');
-          const j = s.jobs.find((x) => x.id === b.requestId);
+          const j = s.jobs.find((x) => x.id === b.requestId) ?? this.readArchived(b.requestId, now);
           await this.saveRelay(s);
           if (!j) return reply(404, 'UNKNOWN_REQUEST');
           if (j.state === 'done' && j.result === undefined) return reply(410, 'RESULT_EXPIRED');
