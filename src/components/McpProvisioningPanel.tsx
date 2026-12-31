@@ -1,10 +1,10 @@
 import { apiFetch } from '../lib/authClient';
-import { Check, Copy, Download, GitBranch, RefreshCw, Rocket, Send } from 'lucide-react';
+import { Check, Cloud, Copy, Download, GitBranch, RefreshCw, Rocket, Send } from 'lucide-react';
 import { useState } from 'react';
 import type { GitHubAutoSyncStatus } from '../../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../../server/migration';
 import type { ProvisioningArtifact } from '../../server/provisioning';
-import type { EbonHawk28MigrationReport } from '../lib/types';
+import type { EbonHawk28MigrationReport, OracleMigrationReport } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
 interface McpProvisioningPanelProps {
@@ -51,6 +51,8 @@ export function McpProvisioningPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [migratingVessel, setMigratingVessel] = useState(false);
   const [migrationReport, setMigrationReport] = useState<EbonHawk28MigrationReport | null>(null);
+  const [migratingOracle, setMigratingOracle] = useState(false);
+  const [oracleReport, setOracleReport] = useState<OracleMigrationReport | null>(null);
   const [reverseTestBusy, setReverseTestBusy] = useState(false);
   const [reverseTestResult, setReverseTestResult] = useState<{
     ok: boolean;
@@ -101,6 +103,23 @@ export function McpProvisioningPanel({
       setMigrationReport(null);
     } finally {
       setMigratingVessel(false);
+    }
+  };
+
+  const runOracleMigration = async () => {
+    setMigratingOracle(true);
+    try {
+      const resp = await apiFetch('/api/migration/deploy-oracle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'deploy' }),
+      });
+      const data = (await resp.json()) as OracleMigrationReport;
+      setOracleReport(data);
+    } catch {
+      setOracleReport(null);
+    } finally {
+      setMigratingOracle(false);
     }
   };
 
@@ -210,6 +229,15 @@ export function McpProvisioningPanel({
             </button>
             <button
               type="button"
+              disabled={migratingOracle}
+              onClick={() => void runOracleMigration()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-amber-700 hover:bg-amber-600 text-white max-w-full whitespace-normal text-left sm:whitespace-nowrap disabled:opacity-50 cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
+              <span>{migratingOracle ? 'Sprawdzanie Oracle...' : 'Migruj do Oracle Cloud (Always Free)'}</span>
+            </button>
+            <button
+              type="button"
               disabled={migratingVessel}
               onClick={() => void runVesselMigration()}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-emerald-700 hover:bg-emerald-600 text-white max-w-full whitespace-normal text-left sm:whitespace-nowrap disabled:opacity-50 cursor-pointer"
@@ -227,6 +255,38 @@ export function McpProvisioningPanel({
             </button>
           </div>
         </div>
+
+        {oracleReport && (
+          <div className="p-4 rounded-md bg-[#0B0F17] border border-amber-800/60 space-y-2.5 text-xs font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-200 font-semibold">
+                Migracja Oracle Cloud Always Free ({oracleReport.targetHost || 'brak ORACLE_HOST'})
+              </span>
+              <StatusBadge status={oracleReport.status} />
+            </div>
+            <div className="space-y-1.5">
+              {oracleReport.steps.map((s) => (
+                <div key={s.step} className="flex items-start gap-2">
+                  <span className={s.ok ? 'text-emerald-400' : 'text-amber-400'}>
+                    {s.ok ? '[OK]' : '[BLOCKED]'}
+                  </span>
+                  <div>
+                    <span className="text-slate-300">{s.step}: </span>
+                    <span className="text-slate-400">{s.detail}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {oracleReport.missingSecrets.length > 0 && (
+              <div className="text-amber-300 pt-1 border-t border-slate-800/80">
+                Brakujące sekrety (Google AI Studio Secrets): {oracleReport.missingSecrets.join(', ')}
+              </div>
+            )}
+            <div className="text-slate-400 pt-1 border-t border-slate-800/80">
+              Darmowe kształty OCI (0 PLN): {oracleReport.freeTierRecommendations.map((r) => `${r.shape} — ${r.specs}`).join(' | ')}
+            </div>
+          </div>
+        )}
 
         {migrationReport && (
           <div className="p-4 rounded-md bg-[#0B0F17] border border-slate-800 space-y-2.5 text-xs font-mono">
