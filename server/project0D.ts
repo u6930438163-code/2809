@@ -40,8 +40,8 @@ export function sphere0D(a: Point, b: Point) {
 }
 
 // Reference implementation for geometric experiments only.
-export function project0D(history: readonly ContextTurn[], message: string) {
-  const { attraction, repulsion, followUp } = contextEvidence(history, message);
+export function project0D(history: readonly ContextTurn[], message: string, explicitFocus = false) {
+  const { attraction, repulsion, followUp } = contextEvidence(history, message, explicitFocus);
   // Encode topic by longitude, evidence balance by polar angle.
   // B lies on +Z at the maximum evidence strength. No evidence => no sphere.
   const strengths = attraction.map((p, i) => p + repulsion[i]);
