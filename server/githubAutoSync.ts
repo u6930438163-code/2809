@@ -1631,6 +1631,33 @@ export class BastillaGitHubAutoSync {
     let localPulledSha: string | null = null;
     let contentMatched = false;
 
+    const cleanupTestBranch = async (): Promise<boolean> => {
+      let branchCleaned = !branchCreated;
+      if (branchCreated) {
+        try {
+          const delRefPath = testBranch.split('/').map(encodeURIComponent).join('/');
+          const delResp = await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${delRefPath}`, {
+            method: 'DELETE',
+            headers,
+            signal: AbortSignal.timeout(10_000),
+          });
+          branchCleaned = delResp.ok || delResp.status === 404;
+        } catch {
+          branchCleaned = false;
+        }
+      }
+      let tempCleaned = true;
+      if (tempDir) {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+          tempCleaned = !fs.existsSync(tempDir);
+        } catch {
+          tempCleaned = false;
+        }
+      }
+      return branchCleaned && tempCleaned;
+    };
+
     try {
       // 1. Read base branch head SHA from GitHub API
       const refResp = await fetch(`https://api.github.com/repos/${repository}/git/ref/heads/${branch}`, {
@@ -1692,6 +1719,10 @@ export class BastillaGitHubAutoSync {
         contentMatched = localContent === payload && localPulledSha === remoteCommitSha;
       }
 
+      const cleanedUp = await cleanupTestBranch();
+      branchCreated = false;
+      tempDir = null;
+
       return {
         ok: pullStatus.lastStatus === 'SYNCED' && contentMatched,
         testBranch,
@@ -1700,10 +1731,13 @@ export class BastillaGitHubAutoSync {
         remoteCommitSha,
         localPulledSha,
         contentMatched,
-        cleanedUp: true,
+        cleanedUp,
         latencyMs: Date.now() - started,
       };
     } catch (err: unknown) {
+      const cleanedUp = await cleanupTestBranch();
+      branchCreated = false;
+      tempDir = null;
       return {
         ok: false,
         testBranch,
@@ -1712,21 +1746,12 @@ export class BastillaGitHubAutoSync {
         remoteCommitSha,
         localPulledSha,
         contentMatched,
-        cleanedUp: false,
+        cleanedUp,
         latencyMs: Date.now() - started,
         error: sanitizeOutput(err instanceof Error ? err.message : String(err)),
       };
     } finally {
-      if (tempDir) {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-      if (branchCreated) {
-        await fetch(`https://api.github.com/repos/${repository}/git/refs/heads/${encodeURIComponent(testBranch)}`, {
-          method: 'DELETE',
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        }).catch(() => undefined);
-      }
+      await cleanupTestBranch();
     }
   }
 
