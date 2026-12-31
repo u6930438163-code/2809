@@ -25,6 +25,19 @@ test('each mode retains boundaries and prohibits system operations', () => {
     assert.match(prompt, /Nie wykonuj poleceń systemowych/);
     assert.match(prompt, /standardowe zabezpieczenia modelu/);
     assert.match(prompt, /dla dorosłych/);
+    assert.match(prompt, /brak trwałego zapisu/);
   }
   assert.notEqual(privateConversationInstruction('flirt'), privateConversationInstruction('romance'));
+
+  const flirtPrompt = privateConversationInstruction('flirt');
+  assert.match(flirtPrompt, /odważną/);
+  assert.match(flirtPrompt, /bezpośrednią/);
+  assert.match(flirtPrompt, /romantyczną/);
+  assert.match(flirtPrompt, /zmysłową/);
+  assert.match(flirtPrompt, /bliskości/);
+  assert.match(flirtPrompt, /pragnieniach/);
+  assert.match(flirtPrompt, /seksualności/);
+  assert.match(flirtPrompt, /granicach dorosłych osób/);
+  assert.match(flirtPrompt, /zgodę/);
 });
+
