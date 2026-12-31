@@ -131,6 +131,8 @@ async function bootstrap() {
       message: prompt,
       history: recentHistory,
       allowTools: false,
+      readOnlyGmailStatusQuestion: question,
+      readOnlyNetworkQuestion: question,
     });
     saveChatMessage({
       id: `relay-a-${Date.now()}`,

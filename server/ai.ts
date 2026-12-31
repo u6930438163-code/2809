@@ -1,3 +1,4 @@
+import { diagnosePlusGmail, parseGmailDiagnostic } from './plusGmail';
 import {
   executePublicPing,
   fetchPublicWebPage,
@@ -844,9 +845,22 @@ export async function runAgentChatTurn(params: {
   operatorChat?: boolean;
   operatorRequestId?: string;
   readOnlyNetworkQuestion?: string;
+  readOnlyGmailStatusQuestion?: string;
   geminiClient?: ReturnType<typeof createGeminiClient>;
 }) {
   const cfg = loadServerConfig();
+  const gmailMode=parseGmailDiagnostic(params.readOnlyGmailStatusQuestion ?? (params.operatorChat===true?params.message:''), params.operatorChat===true);
+  if(gmailMode) {
+    const started=Date.now();
+    const result=await diagnosePlusGmail({},gmailMode);
+    const explanation=result.ok?'Autoryzacja Gmail potwierdzona przez Google API.': 'Gmail: '+result.code+(result.missing.length?' — wymagane Secrets: '+result.missing.join(', '):'');
+    const count='unreadFoundUpToFive' in result?'\nNieprzeczytane w skrzynce (maks. 5 wykrytych): '+result.unreadFoundUpToFive:'';
+    const name=gmailMode==='count'?'plus_gmail_unread_summary':'plus_gmail_connection';
+    return {content:explanation+count+'\nZakres: metadane tylko do odczytu. Wysyłanie wyłączone.',
+      provider:'Gmail OAuth diagnostic',modelId:'none (real API status)',requestedAgent:'Bastilla Mitek · Gmail',
+      fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:false,latencyMs:Date.now()-started,
+      executionDetails:[{tool:name,command:name,durationMs:Date.now()-started,hostId:'operator-local',exitCode:result.ok?0:1,output:JSON.stringify(result)}]};
+  }
   // The text relay stays without system tools. Only an explicit, bounded,
   // read-only diagnostic or public-page read from the current question is routed.
   const networkQuestion = params.readOnlyNetworkQuestion ?? (params.operatorChat === true ? params.message : '');
