@@ -353,3 +353,25 @@ test('Node MCP bearer scope is carried into both transports', async t=>{
     }
   }
 });
+
+test('hardened security headers are present on API and auth routes', async (t) => {
+  const app = express();
+  const token = randomBytes(32).toString('hex');
+  secureOperator(app, { OPERATOR_TOKEN: token }, { ephemeralStore: true, renderChallenge });
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  const res = await fetch(`${origin}/api/auth/captcha`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  assert.equal(res.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+  assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(res.headers.get('pragma'), 'no-cache');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+});
+
