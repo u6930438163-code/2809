@@ -354,6 +354,14 @@ export class System2810CoordinatorDO {
         delete j.claimCredential;
       }
     }
+    // At capacity, reclaim only terminal metadata past the result TTL.
+    // Execution markers above remain independent of the history buffer.
+    if (s.jobs.length >= MAX_JOBS) {
+      s.jobs = s.jobs.filter(j =>
+        j.state === 'queued' || j.state === 'claimed' ||
+        now - (j.finished ?? j.created) < CONTENT_TTL_MS
+      );
+    }
     return s;
   }
 
