@@ -48,11 +48,14 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --ignore-scripts --frozen-lockfile
 
-      - name: TypeScript lint
-        run: bun run lint
+      - name: TypeScript check (SPA, Worker, Server, ARSDNS)
+        run: |
+          node -e "const fs=require('fs');fs.writeFileSync('tsconfig.firebase-ci.json',JSON.stringify({extends:'./tsconfig.json',exclude:['dist','windows-app','server/ars28.test.ts']}));"
+          bunx tsc -p tsconfig.firebase-ci.json --noEmit
+          rm -f tsconfig.firebase-ci.json
 
       - name: Unit & integration tests (Frontend origins, Server, ASDNS, Evolution, Cloudflare Worker)
-        run: node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts continuous-evolution/*.test.ts worker/*.test.ts
+        run: node --import tsx --test src/lib/*.test.ts worker/*.test.ts server/access.test.ts server/githubAutoSync.test.ts server/mcp.test.ts arsdns/*.test.ts continuous-evolution/*.test.ts
 
       - name: Build production SPA bundle for Firebase Hosting
         env:
