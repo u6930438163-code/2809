@@ -1,0 +1,102 @@
+name: SYSTEM 2810 • Firebase Hosting Deploy (Spark)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_environment:
+        description: 'Docelowe środowisko Firebase Hosting (Spark)'
+        required: false
+        default: 'live'
+        type: choice
+        options:
+          - live
+          - preview
+
+permissions: {}
+
+concurrency:
+  group: system-2810-firebase-hosting-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-and-deploy:
+    name: Build, testy i deploy → Firebase Hosting (gen-lang-client-0695096289)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    permissions:
+      contents: read
+    env:
+      GITHUB_AUTO_SYNC: 'false'
+      RELAY_ENABLED: 'false'
+      BASTILLA_BACKGROUND_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --ignore-scripts --frozen-lockfile
+
+      - name: TypeScript lint
+        run: bun run lint
+
+      - name: Unit & integration tests (Frontend origins, Server, ASDNS, Evolution, Cloudflare Worker)
+        run: node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts continuous-evolution/*.test.ts worker/*.test.ts
+
+      - name: Build production SPA bundle for Firebase Hosting
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://system-2810.bastilla-u6930438163.workers.dev' }}
+          VITE_WS_BASE_URL: ${{ vars.VITE_WS_BASE_URL || '' }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0695096289' }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || 'gen-lang-client-0695096289.firebaseapp.com' }}
+          VITE_FIREBASE_DATABASE_ID: ${{ vars.VITE_FIREBASE_DATABASE_ID || 'ai-studio-bastillaossystem-87b9b83f-a0c7-481f-8f86-8db1f8ea163c' }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || vars.VITE_FIREBASE_API_KEY || '' }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID || vars.VITE_FIREBASE_APP_ID || '' }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || '' }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID || '' }}
+        run: bun run build
+
+      - name: Security CVE Audit
+        run: bun audit
+
+      - name: Check Firebase Hosting deployment authorization
+        id: fb_auth
+        env:
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0695096289 != '' }}
+          HAS_TOKEN: ${{ secrets.FIREBASE_TOKEN != '' }}
+        shell: bash
+        run: |
+          if [[ "$HAS_SA" == "true" ]]; then
+            echo "method=service_account" >> "$GITHUB_OUTPUT"
+          elif [[ "$HAS_TOKEN" == "true" ]]; then
+            echo "method=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "method=none" >> "$GITHUB_OUTPUT"
+            echo "::warning::Brak sekretu FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0695096289 lub FIREBASE_TOKEN w GitHub Actions — pominięto automatyczny deploy do Firebase Hosting."
+          fi
+
+      - name: Deploy static SPA to Firebase Hosting (Service Account)
+        if: steps.fb_auth.outputs.method == 'service_account'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0695096289 }}
+          projectId: gen-lang-client-0695096289
+          channelId: ${{ inputs.deploy_environment == 'preview' && 'pr-preview' || 'live' }}
+
+      - name: Deploy static SPA to Firebase Hosting (FIREBASE_TOKEN fallback)
+        if: steps.fb_auth.outputs.method == 'token' && inputs.deploy_environment != 'preview'
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: npx --yes firebase-tools deploy --only hosting --project gen-lang-client-0695096289 --non-interactive

@@ -375,3 +375,77 @@ test('hardened security headers are present on API and auth routes', async (t) =
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 });
 
+test('Firebase Hosting origin gets strict CORS/CORP allowlist while untrusted cross-origins and hijacked WS tickets are denied', async (t) => {
+  const app = express();
+  const token = randomBytes(32).toString('hex');
+  const authorizeSocket = secureOperator(app, { OPERATOR_TOKEN: token }, { ephemeralStore: true, renderChallenge });
+  app.get('/api/protected', (_req, res) => res.json({ ok: true }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const fbOrigin = 'https://gen-lang-client-0695096289.web.app';
+
+  // Preflight allowed for Firebase Hosting origin (no wildcard)
+  const okPreflight = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: { Origin: fbOrigin },
+  });
+  assert.equal(okPreflight.status, 204);
+  assert.equal(okPreflight.headers.get('access-control-allow-origin'), fbOrigin);
+  assert.equal(okPreflight.headers.get('cross-origin-resource-policy'), 'cross-origin');
+
+  // Preflight blocked for evil origin
+  const badPreflight = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(badPreflight.status, 403);
+  assert.equal(badPreflight.headers.get('access-control-allow-origin'), null);
+
+  // Login + Bearer API + WS ticket from Firebase Hosting origin
+  const loginResp = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'Bastilla-UI',
+      Origin: fbOrigin,
+    },
+    body: JSON.stringify({ ...await fields(baseUrl), token }),
+  });
+  assert.equal(loginResp.status, 200);
+  assert.equal(loginResp.headers.get('access-control-allow-origin'), fbOrigin);
+  const { sessionToken } = (await loginResp.json()) as { sessionToken: string };
+
+  const ticketResp = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${sessionToken}`,
+      'X-Requested-With': 'Bastilla-UI',
+      Origin: fbOrigin,
+    },
+  });
+  assert.equal(ticketResp.status, 200);
+  const { ticket } = (await ticketResp.json()) as { ticket: string };
+
+  // Evil origin cannot redeem WS ticket (and ticket isn't consumed by rejected origin)
+  const evilWsReq = {
+    url: `/ws/terminal?cols=100&rows=28&ticket=${ticket}`,
+    headers: { host: `127.0.0.1:${addr.port}`, origin: 'https://evil.example' },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('node:http').IncomingMessage;
+  assert.equal(authorizeSocket(evilWsReq), null);
+
+  // Allowlisted Firebase Hosting origin redeems single-use WS ticket cleanly
+  const okWsReq = {
+    url: `/ws/terminal?cols=100&rows=28&ticket=${ticket}`,
+    headers: { host: `127.0.0.1:${addr.port}`, origin: fbOrigin },
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as import('node:http').IncomingMessage;
+  const validator = authorizeSocket(okWsReq);
+  assert.ok(validator && validator());
+});
+
+
