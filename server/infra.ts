@@ -53,9 +53,21 @@ export async function execShellLocal(
   return safeExecLocal('/bin/bash', ['-lc', command], timeoutMs);
 }
 
-export function verifyVesselHost(key: Buffer): boolean {
-  const pin = process.env.VESSEL_SSH_HOST_SHA256?.trim();
+export interface SshTargetOverride {
+  host: string;
+  port?: number;
+  user: string;
+  privateKey: string;
+  hostSha256Pin?: string;
+}
+
+export function verifySshHostPin(key: Buffer, customPin?: string): boolean {
+  const pin = (customPin ?? process.env.VESSEL_SSH_HOST_SHA256 ?? '').trim();
   return !pin || pin === 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+}
+
+export function verifyVesselHost(key: Buffer): boolean {
+  return verifySshHostPin(key);
 }
 
 export function isSshConfigured(): boolean {
@@ -65,15 +77,22 @@ export function isSshConfigured(): boolean {
 
 export async function execSshCommand(
   command: string,
-  timeoutMs = 10000
+  timeoutMs = 10000,
+  target?: SshTargetOverride
 ): Promise<{ stdout: string; stderr: string; exitCode: number; durationMs: number }> {
   const cfg = loadServerConfig();
   const started = Date.now();
-  if (!cfg.vesselHost || !cfg.vesselSshUser || !cfg.vesselSshPrivateKey) {
+  const host = (target?.host ?? cfg.vesselHost).trim();
+  const port = target?.port ?? cfg.vesselSshPort;
+  const username = (target?.user ?? cfg.vesselSshUser).trim();
+  const privateKey = (target?.privateKey ?? cfg.vesselSshPrivateKey).trim();
+  const customPin = target?.hostSha256Pin;
+
+  if (!host || !username || !privateKey) {
     return {
       stdout: '',
       stderr:
-        'SSH credentials not configured (EBON_HAWK_28_HOST, EBON_HAWK_28_SSH_USER, EBON_HAWK_28_SSH_PRIVATE_KEY)',
+        'SSH credentials not configured (HOST, SSH_USER, SSH_PRIVATE_KEY)',
       exitCode: 126,
       durationMs: Date.now() - started,
     };
@@ -148,11 +167,11 @@ export async function execSshCommand(
         }
       })
       .connect({
-        host: cfg.vesselHost,
-        hostVerifier: verifyVesselHost,
-        port: cfg.vesselSshPort,
-        username: cfg.vesselSshUser,
-        privateKey: cfg.vesselSshPrivateKey,
+        host,
+        hostVerifier: (key: Buffer) => verifySshHostPin(key, customPin),
+        port,
+        username,
+        privateKey,
         readyTimeout: timeoutMs,
       });
   });
@@ -170,14 +189,21 @@ export async function execOnActiveHost(command: string, preferRemote = true) {
 export async function uploadBufferOverSsh(
   remotePath: string,
   content: Buffer,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  target?: SshTargetOverride
 ): Promise<{ ok: boolean; error?: string }> {
   const cfg = loadServerConfig();
-  if (!cfg.vesselHost || !cfg.vesselSshUser || !cfg.vesselSshPrivateKey) {
+  const host = (target?.host ?? cfg.vesselHost).trim();
+  const port = target?.port ?? cfg.vesselSshPort;
+  const username = (target?.user ?? cfg.vesselSshUser).trim();
+  const privateKey = (target?.privateKey ?? cfg.vesselSshPrivateKey).trim();
+  const customPin = target?.hostSha256Pin;
+
+  if (!host || !username || !privateKey) {
     return {
       ok: false,
       error:
-        'SSH credentials not configured (EBON_HAWK_28_HOST, EBON_HAWK_28_SSH_USER, EBON_HAWK_28_SSH_PRIVATE_KEY)',
+        'SSH credentials not configured (HOST, SSH_USER, SSH_PRIVATE_KEY)',
     };
   }
 
@@ -232,11 +258,11 @@ export async function uploadBufferOverSsh(
         }
       })
       .connect({
-        host: cfg.vesselHost,
-        hostVerifier: verifyVesselHost,
-        port: cfg.vesselSshPort,
-        username: cfg.vesselSshUser,
-        privateKey: cfg.vesselSshPrivateKey,
+        host,
+        hostVerifier: (key: Buffer) => verifySshHostPin(key, customPin),
+        port,
+        username,
+        privateKey,
         readyTimeout: timeoutMs,
       });
   });
