@@ -65,10 +65,10 @@
           "target": "portable",
           "arch": ["x64"]
         }
-      ],
-      "artifactName": "Bastilla-Desktop-2810-${version}-${arch}-${target}.${ext}"
+      ]
     },
     "nsis": {
+      "artifactName": "Bastilla-Mitek-Desktop-${version}-${arch}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
@@ -76,7 +76,7 @@
       "shortcutName": "Bastilla Mitek Desktop"
     },
     "portable": {
-      "artifactName": "Bastilla-Desktop-2810-${version}-${arch}-Portable.${ext}"
+      "artifactName": "Bastilla-Mitek-Desktop-${version}-${arch}-Portable.${ext}"
     }
   }
 }
