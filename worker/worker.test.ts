@@ -671,4 +671,90 @@ test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20
   assert.equal(auditResp.status, 200);
   const auditJson = (await auditResp.json()) as { rows: Array<{ tool_name: string }> };
   assert.ok(auditJson.rows.length >= 4);
+
+  // Preview-independent si2809_status / si2809_ask / si2809_result via MCP_AUTH_TOKEN + GPT-OSS 20B
+  const stResp = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'si2809-st',
+          method: 'tools/call',
+          params: { name: 'si2809_status', arguments: {} },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(stResp.result.isError, false);
+  const stOut = JSON.parse(stResp.result.content[0].text) as {
+    agentOnline: boolean;
+    previewIndependent: boolean;
+    agentName: string;
+    model: string;
+    mcpAuthTokenConfigured: boolean;
+  };
+  assert.equal(stOut.agentOnline, true);
+  assert.equal(stOut.previewIndependent, true);
+  assert.equal(stOut.agentName, 'Bastilla Mitek');
+  assert.equal(stOut.model, '@cf/openai/gpt-oss-20b');
+  assert.equal(stOut.mcpAuthTokenConfigured, true);
+
+  const askResp = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'si2809-ask',
+          method: 'tools/call',
+          params: { name: 'si2809_ask', arguments: { requestId: 'req_edge_gpt_2810', question: 'Zgłoś status Bastilla Mitek' } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(askResp.result.isError, false);
+  const askOut = JSON.parse(askResp.result.content[0].text) as {
+    ok: boolean;
+    requestId: string;
+    state: string;
+    previewIndependent: boolean;
+    result: { reply: string; model: string; provider: string };
+  };
+  assert.equal(askOut.ok, true);
+  assert.equal(askOut.requestId, 'req_edge_gpt_2810');
+  assert.equal(askOut.state, 'done');
+  assert.equal(askOut.previewIndependent, true);
+  assert.equal(askOut.result.model, '@cf/openai/gpt-oss-20b');
+  assert.match(askOut.result.reply, /operacyjny/i);
+
+  const resResp = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'si2809-res',
+          method: 'tools/call',
+          params: { name: 'si2809_result', arguments: { requestId: 'req_edge_gpt_2810' } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(resResp.result.isError, false);
+  const resOut = JSON.parse(resResp.result.content[0].text) as {
+    ok: boolean;
+    state: string;
+    result: { reply: string; model: string };
+  };
+  assert.equal(resOut.ok, true);
+  assert.equal(resOut.state, 'done');
+  assert.equal(resOut.result.model, '@cf/openai/gpt-oss-20b');
+  assert.match(resOut.result.reply, /operacyjny/i);
 });
