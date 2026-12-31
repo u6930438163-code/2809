@@ -298,7 +298,7 @@ test('probeVllmServer discovers models and reports health while Bastilla Mitek c
       new AbortController().signal,
       stubGeminiClient
     );
-    assert.deepEqual(continuation, { delta: ' Rozdział drugi.', needsContinuation: false });
+    assert.deepEqual(continuation, { delta: 'Rozdział drugi.', needsContinuation: false });
 
     // Every single chat call used gemini-3.5-flash-lite exclusively
     assert.ok(modelsRequested.length >= 4);

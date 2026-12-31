@@ -184,7 +184,7 @@ export async function verifyWorkerApiAuth(
   }
 
   if (scope === 'mcp') {
-    if (!request.headers.has('origin') && bearer) {
+    if (bearer) {
       if (mcpWriteSecret && (await constantTimeSecretEquals(bearer, mcpWriteSecret))) {
         return { authorized: true, status: 200, code: 'OK', principal: 'mcp-write-client' };
       }
