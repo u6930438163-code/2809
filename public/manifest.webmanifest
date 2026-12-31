@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "Bastilla Mitek — SYSTEM 2810",
+  "short_name": "Bastilla 2810",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#07090e",
+  "theme_color": "#07090e",
+  "icons": [
+    {
+      "src": "/bastilla-pwa.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -13,8 +13,9 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
-import { FIREBASE_PROJECT_INFO } from '../lib/firebase';
+import { type FormEvent, useEffect, useState } from 'react';
+import { FIREBASE_PROJECT_INFO, appCheckState } from '../lib/firebase';
+import { fetchFirebaseFeatures, initialFirebaseFeatures, initializeFirebasePerformance } from '../lib/firebaseFeatures';
 import {
   buildChatSnapshotSummary,
   buildSystemCheckpointSummary,
@@ -72,6 +73,14 @@ export function FirebaseCloudPanel({
     saveUserPreferences,
   } = useFirebase();
 
+  const [features, setFeatures] = useState(initialFirebaseFeatures);
+  const [performanceStatus, setPerformanceStatus] = useState('disabled');
+  useEffect(() => {
+    let active = true;
+    void fetchFirebaseFeatures().then(next => { if (active) setFeatures(next); });
+    void initializeFirebasePerformance().then(next => { if (active) setPerformanceStatus(next); });
+    return () => { active = false; };
+  }, []);
   const [testingConn, setTestingConn] = useState(false);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<CloudRecordCategory>('system_note');
@@ -139,7 +148,7 @@ export function FirebaseCloudPanel({
   };
 
   const handleQuickChatSnapshot = async () => {
-    if (!user) return;
+    if (!user || !features.quickSnapshots) return;
     setSubmitting(true);
     setLocalError(null);
     try {
@@ -158,7 +167,7 @@ export function FirebaseCloudPanel({
   };
 
   const handleQuickSystemCheckpoint = async () => {
-    if (!user) return;
+    if (!user || !features.quickSnapshots) return;
     setSubmitting(true);
     setLocalError(null);
     try {
@@ -289,6 +298,11 @@ export function FirebaseCloudPanel({
           </div>
         </div>
 
+        <div className="rounded-md border border-slate-800 p-3 text-xs text-slate-300 space-y-2">
+          <div>App Check: {appCheckState} · Remote Config: {features.status} · Performance: {performanceStatus}</div>
+          {!features.quickSnapshots && <p>Szybkie migawki wyłączone w Remote Config.</p>}
+          {features.notice && <p className="whitespace-pre-wrap break-words">{features.notice}</p>}
+        </div>
         {(authError || firestoreError || localError) && (
           <div
             role="alert"
@@ -438,7 +452,7 @@ export function FirebaseCloudPanel({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !features.quickSnapshots}
                 onClick={() => void handleQuickChatSnapshot()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-700/70 text-cyan-200 cursor-pointer disabled:opacity-50"
               >
@@ -447,7 +461,7 @@ export function FirebaseCloudPanel({
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !features.quickSnapshots}
                 onClick={() => void handleQuickSystemCheckpoint()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-emerald-950/50 hover:bg-emerald-900/50 border border-emerald-700/70 text-emerald-200 cursor-pointer disabled:opacity-50"
               >

@@ -64,8 +64,12 @@ jobs:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || vars.VITE_FIREBASE_API_KEY || '' }}
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID || vars.VITE_FIREBASE_APP_ID || '' }}
           VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET || '' }}
+          VITE_FIREBASE_APP_CHECK_SITE_KEY: ${{ vars.VITE_FIREBASE_APP_CHECK_SITE_KEY || '' }}
+          VITE_FIREBASE_PERFORMANCE_ENABLED: ${{ vars.VITE_FIREBASE_PERFORMANCE_ENABLED || 'false' }}
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID || '' }}
-        run: bun run build
+        run: |
+          bun run build
+          node scripts/firebase-prepare-hosting.mjs
 
       - name: Security CVE Audit
         run: bun audit

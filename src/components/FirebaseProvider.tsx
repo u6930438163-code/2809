@@ -55,7 +55,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [connection, setConnection] = useState<ConnectionTestResult>({
-    status: 'connected',
+    status: 'offline',
     detail: 'Inicjalizacja testu połączenia Firestore...',
     checkedAt: '',
   });
@@ -73,11 +73,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
-        setProfile(null);
-        setRecords([]);
-        setRecordsLoading(false);
-      }
+      // Clear previous account's records on every auth transition, including account switching.
+      setProfile(null);
+      setRecords([]);
+      setRecordsLoading(Boolean(nextUser));
     });
     return unsubscribe;
   }, []);

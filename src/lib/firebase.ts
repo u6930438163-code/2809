@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import {
   GoogleAuthProvider,
   getAuth,
@@ -52,6 +53,21 @@ export const firebaseApp = initializeApp(
         authDomain: 'unconfigured.firebaseapp.com',
       }
 );
+// A public reCAPTCHA v3 site key specifically registered for Firebase App Check.
+// Enforcement is enabled separately in the Firebase console after monitoring.
+const appCheckSiteKey = String(import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || '').trim();
+export const appCheckState: 'configured' | 'disabled' | 'error' = (() => {
+  if (!firebaseConfigured || !appCheckSiteKey || typeof window === 'undefined') return 'disabled';
+  try {
+    initializeAppCheck(firebaseApp, {
+      provider: new ReCaptchaV3Provider(appCheckSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+    return 'configured';
+  } catch {
+    return 'error';
+  }
+})();
 export const db = getFirestore(
   firebaseApp,
   firebaseConfig.firestoreDatabaseId || '(default)'
@@ -96,27 +112,13 @@ export interface FirestoreErrorInfo {
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  _path: string | null
 ): never {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  // Do not expose UID, address, provider info, document paths or raw SDK errors in logs/UI.
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unknown';
+  const safeCode = /^[a-zA-Z0-9_/-]{1,80}$/.test(code) ? code : 'unknown';
+  console.error('Firestore operation failed', operationType, safeCode);
+  throw new Error('Firestore: ' + operationType + ' (' + safeCode + ')');
 }
 
 export interface ConnectionTestResult {
@@ -127,6 +129,7 @@ export interface ConnectionTestResult {
 
 export async function testConnection(): Promise<ConnectionTestResult> {
   const checkedAt = new Date().toISOString();
+  if (!firebaseConfigured) return { status: 'error', detail: 'Firebase nie jest skonfigurowany.', checkedAt };
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return {
