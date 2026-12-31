@@ -1,0 +1,4 @@
+# Server utilities; remote access requires operator provisioning.
+openssh-server
+fail2ban
+logrotate

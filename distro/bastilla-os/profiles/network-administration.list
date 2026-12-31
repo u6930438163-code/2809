@@ -1,0 +1,8 @@
+# Diagnostics and network configuration; owner authorized systems only.
+iproute2
+ethtool
+dnsutils
+traceroute
+mtr-tiny
+nftables
+openssh-client

@@ -1,0 +1,2 @@
+#!/bin/sh
+printf '%s\n' 'Bastilla OS 2810 — Debian 13 (trixie), experimental build.'

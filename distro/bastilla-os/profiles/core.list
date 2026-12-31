@@ -1,0 +1,3 @@
+# Core / console development workstation.
+build-essential
+pkg-config

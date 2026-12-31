@@ -15,3 +15,16 @@ private/
 .playwright-cli/
 .aistudio/
 workspace_uploads/
+
+# Generated distribution artifacts and local credentials never belong in Git.
+bastilla-build-output/
+*.iso
+*.qcow2
+*.raw
+*.deb
+*.env
+__pycache__/
+*.pyc
+
+# Local Wrangler build caches and temporary deployment bundles.
+.wrangler/tmp/

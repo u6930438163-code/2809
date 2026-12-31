@@ -1,0 +1,4 @@
+# Aggregate selected infrastructure profiles; desktop alternatives remain separate.
+htop
+jq
+rsync

@@ -2,8 +2,8 @@ import { analyzePlusText } from '../lib/plusTextAnalysis';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/authClient';
 
-type Tool = 'vision'|'documents'|'memory'|'tasks'|'devops'|'gmail'|'codex'|'status'|'files';
-const tabs: Array<[Tool,string]> = [['vision','Real Vision'],['files','Analiza plików'],['documents','Dokumenty'],['memory','Pamięć'],['tasks','Automatyzacja'],['devops','GitHub / CVE'],['gmail','Gmail'],['codex','Codex'],['status','Status']];
+type Tool = 'vision'|'documents'|'memory'|'tasks'|'devops'|'gmail'|'codex'|'status'|'files'|'distribution';
+const tabs: Array<[Tool,string]> = [['vision','Real Vision'],['files','Analiza plików'],['documents','Dokumenty'],['memory','Pamięć'],['tasks','Automatyzacja'],['devops','GitHub / CVE'],['gmail','Gmail'],['codex','Codex'],['status','Status'],['distribution','Debian 13']];
 const input = 'w-full rounded bg-[#0B0F17] border border-slate-700 px-3 py-2 text-sm text-slate-100';
 const button = 'rounded border border-cyan-800 text-cyan-200 hover:bg-cyan-950 px-3 py-2 text-xs disabled:opacity-50';
 function fileBase64(file: File): Promise<string> {
@@ -116,6 +116,10 @@ export function PlusToolsPanel({lastReply='',onUseText}:{lastReply?:string;onUse
           <p className="text-xs text-slate-400">Oficjalne logowanie Codex na prywatnym hoście. Nie udostępniamy sesji ChatGPT przez publiczne API i nie włączamy billingu.</p>
           <button className={button} onClick={()=>void run(()=>request('codex/status'))}>Sprawdź autoryzację lokalną</button>
           <a className="block text-cyan-300 underline" href="https://learn.chatgpt.com/docs/auth" target="_blank" rel="noreferrer">Instrukcja logowania Codex</a>
+        </>}
+        {tool==='distribution'&&<>
+          <p className="text-xs text-slate-400">Rzeczywisty odczyt bieżącego hosta, pakietu Bastilla OS i usługi systemd. Nie potwierdza zdalnej maszyny, instalacji ISO ani dostępu root.</p>
+          <button className={button} onClick={()=>void run(async()=>{const r=await apiFetch('/api/distribution/status');if(!r.ok)throw Error('Odczyt hosta niedostępny');return r.json();})}>Sprawdź system i usługę autonomiczną</button>
         </>}
         {tool==='status'&&<>
           <button className={button} onClick={()=>void run(()=>request('status'))}>Status narzędzi</button>{' '}

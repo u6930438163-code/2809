@@ -1,3 +1,5 @@
+import { inspectEvolution, startEvolution, stopEvolution } from './server/evolutionTools';
+import { inspectDistribution } from './server/distributionStatus';
 import { relayBootEnv } from './server/relayBootEnv';
 import 'dotenv/config';
 import { analyzePlusVision } from './server/plusVision';
@@ -72,6 +74,7 @@ import { attachTerminalWebSocket } from './server/terminal';
 import { evaluateAcceptanceMatrix, runArs360Evaluation } from './src/lib/ars360';
 
 const PORT = Number(process.env.PORT || 3000);
+const BIND_HOST = process.env.BASTILLA_BIND_HOST === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0';
 
 async function bootstrap() {
   const app = express();
@@ -187,6 +190,8 @@ async function bootstrap() {
     background.setPaused(req.body.paused);
     res.json(background.status());
   });
+  app.get('/api/evolution/status', async (_req, res) => { res.json(await inspectEvolution()); });
+  app.get('/api/distribution/status', async (_req, res) => { res.json(await inspectDistribution()); });
   app.get('/api/subagent/background', (_req, res) => {
     res.json(background.status());
   });
@@ -1206,6 +1211,7 @@ async function bootstrap() {
   server.on('close', () => {
     plus.stop();
     background.stop();
+    stopEvolution();
     relayAutoProvision.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
@@ -1215,6 +1221,7 @@ async function bootstrap() {
   const stopRelayOnSignal = () => {
     plus.stop();
     background.stop();
+    stopEvolution();
     relayAutoProvision.stop();
     previewRelay.stop();
     bastillaGitHubAutoSync.stop();
@@ -1223,7 +1230,7 @@ async function bootstrap() {
   process.once('SIGINT', stopRelayOnSignal);
   process.once('SIGTERM', stopRelayOnSignal);
 
-  server.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, BIND_HOST, () => {
     const hasCfToken = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim());
     const hasCfAccount = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
     const cfDetail =
@@ -1241,6 +1248,7 @@ async function bootstrap() {
     void relayAutoProvision.start();
     bastillaGitHubAutoSync.start();
     background.start();
+    startEvolution();
     const ghStatus = bastillaGitHubAutoSync.getStatus();
     const ghSyncSummary = !ghStatus.enabled
       ? 'disabled'
@@ -1248,7 +1256,7 @@ async function bootstrap() {
       ? `bidirectional:${ghStatus.repository}:${ghStatus.branch}`
       : `read-only-pull:${ghStatus.repository}:${ghStatus.branch}`;
     console.log(
-      `Bastilla OS SYSTEM 2810 server listening on http://0.0.0.0:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghSyncSummary}, cloudflare-system-2810=${cfDetail})`
+      `Bastilla OS SYSTEM 2810 server listening on http://${BIND_HOST}:${PORT} (outbound-preview=${previewRelay.configured && previewRelay.enabled ? 'active' : 'unconfigured'}, github-sync=${ghSyncSummary}, cloudflare-system-2810=${cfDetail})`
     );
   });
 }

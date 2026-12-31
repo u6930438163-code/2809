@@ -1,0 +1,12 @@
+PRETTY_NAME="Bastilla OS 2810 (Debian GNU/Linux 13 trixie)"
+NAME="Bastilla OS"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+VERSION_CODENAME=trixie
+ID=debian
+ID_LIKE=debian
+VARIANT="Bastilla OS 2810 experimental"
+VARIANT_ID=bastilla
+HOME_URL="https://github.com/u6930438163-code/2809"
+SUPPORT_URL="https://github.com/u6930438163-code/2809/issues"
+BUG_REPORT_URL="https://github.com/u6930438163-code/2809/issues"

@@ -25,6 +25,9 @@ export function requestedPlusTools(message:string) {
   const text=norm(message);
   const names=new Set<string>();
   const add=(...n:string[])=>n.forEach(x=>names.add(x));
+  if(/(?:status|sprawdz|pokaz|wynik).{0,60}(?:ewolucj|continuous evolution|benchmark|samooptymalizacj)/.test(text))add('evolution_status');
+  if(/(?:uruchom|wykonaj|przetestuj).{0,60}(?:benchmark|eksperyment ewolucji).{0,60}(?:ars360|ars-360|asdns|arsdns)/.test(text))add('evolution_run','evolution_status');
+  if(/(?:status|sprawdz|pokaz|diagnoza|zweryfikuj).{0,70}(?:dystrybucj|debian 13|bastilla os|daemon|demon systemd)/.test(text))add('distribution_status');
   if(/\b(zapamietaj|zapisz w pamieci|dodaj notatke)\b/.test(text))add('plus_memory_save_note');
   if(/(?:przypomnij|wyszukaj|szukaj|odczytaj|sprawdz|pokaz).{0,70}(?:pamiec|pamieci|notatk)|(?:co|czy) (?:pamietasz|zapamietales)|(?:pamiec|pamieci).{0,50}(?:znajdz|szukaj|pokaz)/.test(text))add('plus_memory_find_notes');
   if(/(?:zaplanuj|ustaw|dodaj).{0,45}(?:zadanie|przypomnienie|przeglad pamieci)|przypomnij mi.{0,50}(?:jutro|godzin|minut|o \d|\d{4}-\d{2})/.test(text))add('plus_task_schedule');

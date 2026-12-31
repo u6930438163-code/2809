@@ -1,0 +1,143 @@
+name: Bastilla Debian distribution
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'distro/bastilla-os/**'
+      - 'deploy/daemon/**'
+      - 'deploy/systemd/bastilla-autonomous.service'
+      - 'deploy/debian13/**'
+      - 'command-engine/**'
+      - 'continuous-evolution/**'
+      - 'backup/**'
+      - 'migration/**'
+      - 'knowledge-engine/**'
+      - 'kernel/**'
+      - '.github/workflows/bastilla-distro.yml'
+  pull_request:
+    paths:
+      - 'distro/bastilla-os/**'
+      - 'deploy/daemon/**'
+      - 'deploy/systemd/bastilla-autonomous.service'
+      - 'command-engine/**'
+      - 'continuous-evolution/**'
+      - 'backup/**'
+      - 'migration/**'
+      - 'knowledge-engine/**'
+      - 'kernel/**'
+      - 'deploy/debian13/**'
+      - '.github/workflows/bastilla-distro.yml'
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full current main commit SHA to build
+        required: true
+        type: string
+      upload_iso:
+        description: Upload ISO artifact only after owner verifies storage allowance
+        default: false
+        type: boolean
+      build_iso:
+        description: Build an experimental ISO (public repositories only)
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bastilla-distro-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Confirm exact git source
+        env:
+          FIXED_SHA: ${{ github.sha }}
+          REQUESTED_SHA: ${{ inputs.expected_sha }}
+          TRIGGER: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FIXED_SHA"
+          if [[ "$TRIGGER" == workflow_dispatch ]]; then
+            [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$REQUESTED_SHA" = "$FIXED_SHA"
+            test "$GITHUB_REF" = refs/heads/main
+          fi
+      - run: |
+          bash distro/bastilla-os/build.sh check
+          export PYTHONDONTWRITEBYTECODE=1
+          for component in distro/bastilla-os/ci deploy/daemon command-engine backup knowledge-engine kernel; do
+            python3 -m unittest discover -s "$component" -p 'test*.py' -v
+          done
+          bash distro/bastilla-os/test-build.sh
+          bash -n migration/check_debian_host.sh
+
+  build_iso:
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_iso)) && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Build core ISO on disposable Debian 13
+        env:
+          FIXED_SHA: ${{ github.sha }}
+          DEBIAN_IMAGE: debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FIXED_SHA"
+          test "$(df --output=avail -BG . | tail -1 | tr -dc '0-9')" -ge 10
+          mkdir "$RUNNER_TEMP/bastilla-out" "$RUNNER_TEMP/bastilla-src"
+          git archive "$FIXED_SHA" distro/bastilla-os deploy/daemon/bastilla-autonomous.py deploy/systemd/bastilla-autonomous.service | tar -xf - -C "$RUNNER_TEMP/bastilla-src"
+          timeout 43m docker run --rm --privileged --platform linux/amd64 \
+            -v "$RUNNER_TEMP/bastilla-src:/source:ro" \
+            -v "$RUNNER_TEMP/bastilla-out:/output" "$DEBIAN_IMAGE" bash -euc '
+              apt-get -o Acquire::Retries=2 update
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                live-build debootstrap xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin \
+                isolinux syslinux-common debian-archive-keyring ca-certificates
+              cp -a /source /work
+              cd /work
+              bash distro/bastilla-os/build.sh iso --profile core --output /output --confirm-disposable-host
+            '
+          printf '%s\n' "$FIXED_SHA" > "$RUNNER_TEMP/bastilla-out/git-revision.txt"
+      - name: Generate ISO SBOM and audit Debian CVEs
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/bastilla-out"
+          iso=bastilla-os-2810-amd64.iso
+          test -s "$root/$iso"
+          test -s "$root/$iso.packages.tsv"
+          curl --fail --silent --show-error --retry 2 --max-time 120 \
+            https://security-tracker.debian.org/tracker/data/json -o "$RUNNER_TEMP/debian-tracker.json"
+          sha256sum "$RUNNER_TEMP/debian-tracker.json" | cut -d' ' -f1 > "$root/debian-tracker.sha256"
+          trap 'cd "$root"; sha256sum "$iso" "$iso.packages.tsv" sbom.cdx.json debian-cve.json git-revision.txt debian-tracker.sha256 > SHA256SUMS; sha256sum -c SHA256SUMS' EXIT
+          python3 distro/bastilla-os/ci/inventory.py "$root/$iso.packages.tsv" "$RUNNER_TEMP/debian-tracker.json" "$root"
+      - name: Record auditable output hashes
+        if: always()
+        run: |
+          root="$RUNNER_TEMP/bastilla-out"
+          if [[ -f "$root/SHA256SUMS" ]]; then cat "$root/SHA256SUMS" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_iso }}
+        with:
+          name: experimental-bastilla-iso-${{ github.sha }}
+          path: ${{ runner.temp }}/bastilla-out/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,7 @@
+# Defensive auditing and host integrity tools.
+auditd
+lynis
+apparmor-utils
+nftables
+fail2ban
+clamav
