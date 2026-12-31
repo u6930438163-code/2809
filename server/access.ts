@@ -224,7 +224,10 @@ export function secureOperator(
     transport: 'bearer' | 'cookie' | null;
   } {
     const bearer = extractBearerToken(req);
-    if (bearer && isValidSessionToken(bearer)) {
+    if (
+      bearer &&
+      (isValidSessionToken(bearer) || (envKey.length >= 32 && matchesSecret(bearer, envKey)))
+    ) {
       return { token: bearer, transport: 'bearer' };
     }
     const cookies = parseCookies(req);
