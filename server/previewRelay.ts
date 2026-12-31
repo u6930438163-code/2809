@@ -323,7 +323,7 @@ export function createPreviewRelayAgent(
           ) {
             const clean = scrubEnvSecrets(answer.reply, env);
             const marker = '\n\n[Odpowiedź skrócona przez limit mostu 2809; poproś o dalszą część.]';
-            let limit = Math.min(clean.length, 12_000);
+            let limit = Math.min(clean.length, 48_000);
             const clipped = () =>
               limit < clean.length
                 ? clean
@@ -348,8 +348,8 @@ export function createPreviewRelayAgent(
               toolsInvoked,
             };
 
-            // Reserve headroom under worker's 64 KB completion limit.
-            while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 60 * 1024 && limit > marker.length) {
+            // Reserve headroom under worker's 128 KB completion limit.
+            while (Buffer.byteLength(JSON.stringify(result), 'utf8') > 120 * 1024 && limit > marker.length) {
               limit = Math.floor(limit * 0.8);
               result.reply = clipped();
             }

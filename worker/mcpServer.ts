@@ -11,8 +11,9 @@ import {
 import type { System2810Env } from './types';
 import { validateRelayImage } from '../src/lib/relayMedia';
 import { relayHostConfiguration } from '../src/lib/relayHosts';
+import { getResearchCatalog, RESEARCH_PROJECT_IDS, runResearchExperiment } from '../src/lib/researchEngine';
 
-export const WORKER_SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2024-11-05'] as const;
+export const WORKER_SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2024-11-05'] as const;
 
 export interface WorkerMcpToolDefinition {
   name: string;
@@ -173,6 +174,64 @@ export const WORKER_MCP_TOOLS: WorkerMcpToolDefinition[] = [
     },
     requiresRole: 'bastilla-agent',
   },
+  {
+    name: 'si2809_history',
+    description: 'Odczytuje ostatnią zanonimizowaną historię zadań relay z Durable Object (ID, stan, host, model, provider, długość odpowiedzi; bez treści promptów i sekretów).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_catalog',
+    description: 'Zwraca katalog wszystkich 9 projektów badawczych Bastilla Mitek (ARS-360, Algebra 97, AURA-SYNAPSE, ASDNS, Lambda SI, AEGIS, Silnik temporalny, Sfera i antysfera, Step-Zero Elimination).',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_run',
+    description: 'Uruchamia deterministyczny eksperyment matematyczno-cyfrowy dla jednego z 9 projektów Bastilla Mitek i zapisuje wynik z SHA-256 w Durable Object.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: {
+          type: 'string',
+          enum: [
+            'ars360',
+            'algebra97',
+            'aura-synapse',
+            'asdns',
+            'lambda-si',
+            'aegis',
+            'temporal-engine',
+            'sphere-antisphere',
+            'step-zero',
+          ],
+        },
+        params: { type: 'object' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
+  {
+    name: 'research_results',
+    description: 'Odczytuje trwale zapisane wyniki eksperymentów badawczych Bastilla Mitek z Durable Object.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', maxLength: 40 },
+        limit: { type: 'number', minimum: 1, maximum: 50 },
+      },
+      additionalProperties: false,
+    },
+    requiresRole: 'bastilla-agent',
+  },
 ];
 
 export const WORKER_MCP_RESOURCES = [
@@ -181,7 +240,26 @@ export const WORKER_MCP_RESOURCES = [
   { uri: 'system2810://arsdns/state', name: 'ASDNS Deterministic State Mesh & WAL Ledger', mimeType: 'application/json' },
   { uri: 'system2810://sync/status', name: 'SYSTEM 2810 GitHub -> Cloudflare Auto-Sync Metadata', mimeType: 'application/json' },
   { uri: 'system2810://mcp/endpoints', name: 'SYSTEM 2810 MCP & Legacy Bridge Endpoints', mimeType: 'application/json' },
+  { uri: 'system2810://research/catalog', name: 'Bastilla Mitek Research Catalog (9 Projects)', mimeType: 'application/json' },
 ];
+
+export const WORKER_MCP_PROMPTS = [
+  {
+    name: 'bastilla_status_check',
+    description: 'Uczciwy przegląd stanu SYSTEM 2810 (MCP, relay, model, ASDNS, WAL, synchronizacja).',
+    arguments: [],
+  },
+  {
+    name: 'bastilla_research_experiment',
+    description: 'Przygotowuje uruchomienie i weryfikację deterministycznego eksperymentu w jednym z 9 projektów Bastilla Mitek.',
+    arguments: [{ name: 'projectId', description: 'Identyfikator projektu badawczego (np. algebra97, asdns, ars360).', required: true }],
+  },
+  {
+    name: 'bastilla_sync_audit',
+    description: 'Instrukcja weryfikacji integralności synchronizacji GitHub <-> AI Studio <-> Cloudflare bez nadpisywania zmian.',
+    arguments: [],
+  },
+] as const;
 
 interface EdgeMcpSession {
   version: string;
@@ -210,6 +288,26 @@ async function signMcpSessionId(version: string, expiresAtMs: number, env: Syste
 
 async function verifyMcpSessionId(sid: string, env: System2810Env): Promise<EdgeMcpSession | null> {
   if (!sid || revokedSessionIds.has(sid)) return null;
+  const stub = getDoStub(env);
+  if (stub) {
+    try {
+      const sessionHash = await sha256Hex(sid);
+      const res = (await stub
+        .fetch('https://do.internal/do/mcp/is-revoked', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionHash }),
+        })
+        .then((r) => r.json())) as { revoked?: boolean };
+      if (res?.revoked) {
+        revokedSessionIds.add(sid);
+        isolateSessions.delete(sid);
+        return null;
+      }
+    } catch {
+      // Best-effort check across isolates
+    }
+  }
   const cached = isolateSessions.get(sid);
   if (cached && Date.now() - cached.lastSeenAt <= SESSION_TTL_MS) {
     return cached;
@@ -507,13 +605,29 @@ function toolFailure(code: string, hostId = 'system-2810'): WorkerToolResult {
   return { ok: false, output: { ok: false, code }, hostId, exitCode: 1 };
 }
 
-function truthfulTextResponse(reply: unknown, model: unknown, provider: unknown): { reply: string; model: string; provider: string; agent: string } | null {
+function truthfulTextResponse(
+  reply: unknown,
+  model: unknown,
+  provider: unknown
+): { reply: string; model: string; provider: string; agent: string; truncated?: boolean; originalLength?: number } | null {
   const label = providerLabel(provider, 100);
   const modelId = providerLabel(model, 200);
   if (typeof reply !== 'string' || !reply.trim() || !label || !modelId ||
       /cloudflare[ _-]*workers[ _-]*ai|workers[ _-]*ai/i.test(label) || modelId.startsWith('@cf/')) return null;
   const text = reply.trim();
-  return { reply: text.length > 12000 ? text.slice(0, 11960) + '\n[Odpowiedź skrócona przez relay.]' : text, model: modelId, provider: label, agent: 'Bastilla Mitek' };
+  const maxReplyChars = 48000;
+  if (text.length > maxReplyChars) {
+    const marker = '\n[Odpowiedź skrócona przez limit transportu 48000 znaków.]';
+    return {
+      reply: text.slice(0, maxReplyChars - marker.length) + marker,
+      model: modelId,
+      provider: label,
+      agent: 'Bastilla Mitek',
+      truncated: true,
+      originalLength: text.length,
+    };
+  }
+  return { reply: text, model: modelId, provider: label, agent: 'Bastilla Mitek' };
 }
 
 // Only external vLLM or an explicitly configured authenticated origin can perform inference.
@@ -1036,6 +1150,66 @@ export async function callWorkerMcpTool(
       };
     }
 
+    case 'si2809_history': {
+      if (!stub) return toolFailure('DO_MISSING');
+      const limit = Math.max(1, Math.min(50, Number(args.limit || 20) || 20));
+      const resp = await stub.fetch('https://do.internal/do/relay/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit }),
+      });
+      const data = asRecord(await resp.json().catch(() => null));
+      const ok = resp.ok && data?.ok === true;
+      return { ok, output: data || { ok: false, code: 'HISTORY_UNAVAILABLE' }, hostId: 'system-2810-do', exitCode: ok ? 0 : 1 };
+    }
+
+    case 'research_catalog': {
+      return { ok: true, output: getResearchCatalog(), hostId: 'system-2810', exitCode: 0 };
+    }
+
+    case 'research_run': {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim().toLowerCase() : '';
+      if (!RESEARCH_PROJECT_IDS.has(projectId)) {
+        return toolFailure('UNKNOWN_RESEARCH_PROJECT');
+      }
+      const params = asRecord(args.params) || {};
+      const result = await runResearchExperiment(projectId, params, 'cloudflare-worker');
+      let persisted = false;
+      if (stub) {
+        try {
+          const saveResp = await stub.fetch('https://do.internal/do/research/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              runId: result.runId,
+              projectId: result.projectId,
+              sha256: result.deterministicSha256,
+              executedAt: result.executedAt,
+              payload: result,
+            }),
+          });
+          persisted = saveResp.ok;
+        } catch {
+          persisted = false;
+        }
+      }
+      return { ok: true, output: { ...result, persisted }, hostId: 'system-2810-research', exitCode: 0 };
+    }
+
+    case 'research_results': {
+      if (!stub) return toolFailure('DO_MISSING');
+      const projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim().toLowerCase() : undefined;
+      const limit = Math.max(1, Math.min(50, Number(args.limit || 20) || 20));
+      const resp = await stub.fetch('https://do.internal/do/research/list', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, limit }),
+      });
+      const data = asRecord(await resp.json().catch(() => null));
+      const ok = resp.ok && data?.ok === true;
+      return { ok, output: data || { ok: false, code: 'RESEARCH_RESULTS_UNAVAILABLE' }, hostId: 'system-2810-do', exitCode: ok ? 0 : 1 };
+    }
+
     default:
       return {
         ok: false,
@@ -1094,6 +1268,7 @@ export async function handleWorkerMcpJsonRpc(
           capabilities: {
             tools: { listChanged: false },
             resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
           },
           workerName: env.CLOUDFLARE_WORKER_NAME || 'system-2810',
         },
@@ -1285,10 +1460,98 @@ export async function handleWorkerMcpJsonRpc(
           },
         };
       }
+      if (uri === 'system2810://research/catalog') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(getResearchCatalog(), null, 2) }],
+          },
+        };
+      }
       return {
         jsonrpc: '2.0',
         id,
         error: { code: -32602, message: `Nieznany zasób MCP: ${uri}` },
+      };
+    }
+
+    case 'prompts/list':
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { prompts: WORKER_MCP_PROMPTS },
+      };
+
+    case 'prompts/get': {
+      const promptName = typeof params.name === 'string' ? params.name.trim() : '';
+      const promptArgs = asRecord(params.arguments) || {};
+      if (promptName === 'bastilla_status_check') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: WORKER_MCP_PROMPTS[0].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: 'Sprawdź narzędziami system_2810_status, si2809_status oraz vllm_status aktualny stan MCP, relay i rzeczywisty model bez symulacji.',
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (promptName === 'bastilla_research_experiment') {
+        const pid = typeof promptArgs.projectId === 'string' ? promptArgs.projectId.trim().toLowerCase() : '';
+        if (!RESEARCH_PROJECT_IDS.has(pid)) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: `Nieprawidłowy projectId dla promptu bastilla_research_experiment: ${pid || '(brak)'}` },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: WORKER_MCP_PROMPTS[1].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: `Uruchom eksperyment badawczy "${pid}" przez research_run i zwróć dane wejściowe, metodologię, log wykonania, pomiary, SHA-256 oraz ograniczenia interpretacyjne.`,
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (promptName === 'bastilla_sync_audit') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            description: WORKER_MCP_PROMPTS[2].description,
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: 'Zweryfikuj stan ASDNS (arsdns_state), checkpoint WAL oraz zasób system2810://sync/status bez nadpisywania nowszych plików.',
+                },
+              },
+            ],
+          },
+        };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Nieznany prompt MCP: ${promptName || '(brak)'}` },
       };
     }
 
@@ -1373,6 +1636,16 @@ export async function handleWorkerMcpHttp(request: Request, env: System2810Env):
     }
     isolateSessions.delete(sessionId);
     revokedSessionIds.add(sessionId);
+    if (stub) {
+      const sessionHash = await sha256Hex(sessionId);
+      await stub
+        .fetch('https://do.internal/do/mcp/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionHash, expiresAtMs: Date.now() + SESSION_TTL_MS }),
+        })
+        .catch(() => undefined);
+    }
     return new Response(null, { status: 204, headers: cors });
   }
 
@@ -1457,6 +1730,8 @@ export async function handleWorkerMcpHttp(request: Request, env: System2810Env):
     isolateSessions.set(newSid, { version: ver, initialized: false, lastSeenAt: Date.now() });
     responseHeaders['Mcp-Session-Id'] = newSid;
     responseHeaders['Mcp-Protocol-Version'] = ver;
+  } else if (session) {
+    responseHeaders['Mcp-Protocol-Version'] = session.version;
   }
 
   const accept = (request.headers.get('Accept') || 'application/json').toLowerCase();
