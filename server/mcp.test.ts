@@ -205,3 +205,40 @@ test('read-only Node MCP cannot execute tools which modify state or invoke shell
     assert.equal(expectError(result).code,-32003);
   }
 });
+
+test('security policy blocks commands targeting sensitive files, tokens, or /proc environ', async () => {
+  const { BLOCKED_COMMAND_PATTERNS } = await import('./mcp');
+  const dangerous = [
+    'cat /proc/self/environ',
+    'cat /proc/1/environ',
+    'cat /etc/shadow',
+    'cat /etc/sudoers',
+    'echo $CLOUDFLARE_API_TOKEN',
+    'echo $OPERATOR_TOKEN',
+    'echo $GITHUB_TOKEN',
+    'printenv',
+    'env',
+    'rm -rf /',
+    'reboot',
+    'shutdown -h now',
+  ];
+
+  for (const cmd of dangerous) {
+    assert.ok(
+      BLOCKED_COMMAND_PATTERNS.some((p) => p.test(cmd)),
+      `Command should be blocked: ${cmd}`
+    );
+  }
+
+  const blockedTask = await callMcpTool('subagent_enqueue_task', {
+    name: 'security-test',
+    command: 'cat /proc/self/environ',
+  });
+  assert.equal(blockedTask.ok, false);
+  assert.equal(blockedTask.hostId, 'bastilla-policy');
+  assert.match(
+    (blockedTask.output as { error: string }).error,
+    /polityk[eę] bezpiecze[nń]stwa/i
+  );
+});
+
