@@ -319,6 +319,10 @@ test('0D blocks an obsolete workspace removing the supervisor, preserving both v
 
 test('BastillaGitHubAutoSync pulls newer remote main commits automatically even without GITHUB_TOKEN', async () => {
   const fx = createTempRepoFixture();
+  const prevAutoSync = process.env.GITHUB_AUTO_SYNC;
+  const prevToken = process.env.GITHUB_TOKEN;
+  delete process.env.GITHUB_AUTO_SYNC;
+  delete process.env.GITHUB_TOKEN;
   try {
     runGit(fx.root, ['clone', fx.bareDir, fx.peerDir]);
     runGit(fx.peerDir, ['checkout', '-b', 'main']);
@@ -370,6 +374,10 @@ test('BastillaGitHubAutoSync pulls newer remote main commits automatically even 
     assert.notEqual(localAhead.headSha, expectedRemoteSha);
     assert.equal(fs.readFileSync(path.join(fx.workspaceDir, 'local_note.txt'), 'utf8'), 'local kept\n');
   } finally {
+    if (prevAutoSync === undefined) delete process.env.GITHUB_AUTO_SYNC;
+    else process.env.GITHUB_AUTO_SYNC = prevAutoSync;
+    if (prevToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = prevToken;
     fx.cleanup();
   }
 });
