@@ -120,3 +120,17 @@ test('spherical scope gates remote and text, no provider probes or calls in cata
  },env,fixture);
  await withNative(async base=>{const catalog=(await tool(base,'spherical_mcp',{action:'catalog'})).value;assert.equal(catalog.nodes.find(n=>n.name==='bastilla_ask').available,false);const route=(await tool(base,'spherical_mcp',{action:'route',target:'bastilla_ask',scope:'text-inference'})).value;assert.equal(route.reason,'MODEL_NOT_CONFIGURED');},{...ENV,MCP_TEXT_CHAT_ENABLED:'true'},fixture);
 });
+
+test('lazy spherical registry reflects flag, provider and token changes on the next authenticated request',async()=>{
+ const env={...ENV};let networkCalls=0;const fixture=async()=>{networkCalls++;throw Error('catalog must not call provider');};
+ await withNative(async base=>{
+  const catalog=async(token=TOKEN)=>{const j=await data(await call(base,'tools/call',{name:'spherical_mcp',arguments:{action:'catalog'}},{Authorization:'Bearer '+token}));return JSON.parse(j.content[0].text);};
+  const initial=await catalog();assert.equal(initial.nodes.find(n=>n.name==='named_host_report').available,false);assert.ok(!initial.nodes.some(n=>n.name==='bastilla_ask'));
+  env.MCP_NAMED_REPORTS_ENABLED='true';env.MCP_TEXT_CHAT_ENABLED='true';env.GEMINI_API_KEY='test-configured-provider-identifier';
+  const configured=await catalog();assert.equal(configured.nodes.find(n=>n.name==='named_host_report').available,true);assert.equal(configured.nodes.find(n=>n.name==='bastilla_ask').availabilityEvidence,'configured-not-probed');assert.notEqual(initial.graphSha256,configured.graphSha256);assert.deepEqual(initial.nodes.find(n=>n.name==='host_inspect').vector,configured.nodes.find(n=>n.name==='host_inspect').vector);
+  delete env.GEMINI_API_KEY;const unavailable=await catalog();assert.equal(unavailable.nodes.find(n=>n.name==='bastilla_ask').reason,'MODEL_NOT_CONFIGURED');
+  delete env.MCP_TEXT_CHAT_ENABLED;delete env.MCP_NAMED_REPORTS_ENABLED;const reset=await catalog();assert.equal(reset.graphSha256,initial.graphSha256);
+  const nextToken='rotated-mcp-token-1234567890-abcdefghijklmnopqrstuvwxyz';env.MCP_AUTH_TOKEN=nextToken;
+  assert.equal((await call(base,'ping')).status,401);const fresh=await catalog(nextToken);assert.equal(fresh.graphSha256,initial.graphSha256);assert.equal(networkCalls,0);
+ },env,fixture);
+});

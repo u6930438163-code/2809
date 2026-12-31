@@ -34,7 +34,7 @@ if [ -z "${SERVER_BUNDLE:-}" ]; then
 fi
 SERVER_BUNDLE="$SERVER_BUNDLE" OUTPUT_DIR="$WORK_DIR/out" \
   "$PACKAGE_DIR/build-package.sh"
-DEB="$WORK_DIR/out/bastillaos-system_1.1.3_amd64.deb"
+DEB="$WORK_DIR/out/bastillaos-system_1.1.4_amd64.deb"
 [ -f "$DEB" ] || { echo "test-package: package was not built." >&2; exit 1; }
 
 PACKAGE_INFO=$(dpkg-deb -f "$DEB")

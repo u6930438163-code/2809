@@ -31,6 +31,10 @@ function localHostReport() {
 }
 const readonly={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const empty=z.object({}).strict();
+// Immutable schema definitions shared just as `empty` was; no request inputs or credentials cached.
+const namedReportInput=z.object({name:z.enum(['Mitek_1','ebon_hawk_28'])}).strict();
+const textChatInput=z.object({question:z.string().trim().min(1).max(4000)}).strict();
+type Availability={scope:Scope;available:boolean;reason?:string;reportTargets?:Record<string,{available:boolean;reason?:string}>};
 const cleanOutput=(payload:unknown,env:NodeJS.ProcessEnv)=>{
   const text=JSON.stringify(payload);
   const secrets=[env.MCP_AUTH_TOKEN,...otherCredentials.map(k=>env[k])].filter((x):x is string=>!!x&&x.length>=8);
@@ -38,11 +42,18 @@ const cleanOutput=(payload:unknown,env:NodeJS.ProcessEnv)=>{
 };
 function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
   const mcp=new McpServer({name:'bastilla-os-native-mcp',version:'1.0.0'});
-  const registry:Registry=new Map();
-  // Single registration path records exactly the SDK-registered tools with their actual schema.
-  function register<S extends z.ZodType>(name:string,config:{description:string;inputSchema:S;annotations:typeof readonly},meta:{scope:Scope;available:boolean;reason?:string;reportTargets?:Record<string,{available:boolean;reason?:string}>},callback:(args:z.infer<S>)=>Promise<{content:{type:'text';text:string}[];isError?:boolean}>) {
+  // Record only successful SDK registrations, but defer schema serialization, hashing and
+  // dynamic availability checks until the planner itself is called. Request-local closures
+  // neither share MCP transports nor cache auth or environment decisions between requests.
+  const describeRegistered:((registry:Registry)=>void)[]=[];
+  function register<S extends z.ZodType>(name:string,config:{description:string;inputSchema:S;annotations:typeof readonly},meta:Availability|(()=>Availability),callback:(args:z.infer<S>)=>Promise<{content:{type:'text';text:string}[];isError?:boolean}>) {
     mcp.registerTool(name,config,callback as any);
-    recordCapability(registry,name,{...meta,description:config.description,inputSchema:z.toJSONSchema(config.inputSchema,{target:'draft-07'}),annotations:config.annotations});
+    describeRegistered.push(registry=>recordCapability(registry,name,{...(typeof meta==='function'?meta():meta),description:config.description,inputSchema:z.toJSONSchema(config.inputSchema,{target:'draft-07'}),annotations:config.annotations}));
+  }
+  function describe(input:z.infer<typeof sphericalInput>) {
+    const registry:Registry=new Map();
+    for(const describeTool of describeRegistered)describeTool(registry);
+    return describeSphericalMcp(registry,input);
   }
   const status=()=>({ok:true,service:'bastilla-os-native-mcp',agent:BASTILLA_AGENT,localRuntime:true,auth:'dedicated-bearer',transport:'streamable-http',readOnly:env.MCP_TEXT_CHAT_ENABLED!=='true',textChatEnabled:env.MCP_TEXT_CHAT_ENABLED==='true',model:bastillaStatus(bastillaConfig(env)),checkedAt:new Date().toISOString()});
   const output=(payload:unknown)=>({content:[{type:'text' as const,text:cleanOutput(payload,env)}]});
@@ -52,21 +63,20 @@ function build(env:NodeJS.ProcessEnv,fetcher?:typeof fetch) {
   add('svl_ai_status','Konfiguracja Bastilla Mitek oraz dowód ostatniej odpowiedzi; nie oznacza aktywnej inferencji.',()=>bastillaStatus(bastillaConfig(env)));
   add('svl_agents','Jedyna skonfigurowana persona; nie deklaruje procesu modelu jako aktywnego.',()=>({agents:[{name:BASTILLA_AGENT,workerStatus:'unverified'}],liveWorkersVerified:false}));
   add('host_inspect','Odczyt rzeczywistych zasobów aktualnego lokalnego hosta procesu; bez powłoki, GPU lub zdalnych założeń.',localHostReport);
-  const reportTargets=namedReportCapabilities(env);
-  register('named_host_report',{description:'Odczyt wyłącznie określonej nazwy hosta z rejestru projektu. Wymaga jawnego włączenia raportów zewnętrznych. Bez powłoki i dowolnych URL.',inputSchema:z.object({name:z.enum(['Mitek_1','ebon_hawk_28'])}).strict(),annotations:{...readonly,openWorldHint:true}},{scope:'remote-report',available:env.MCP_NAMED_REPORTS_ENABLED==='true',...(env.MCP_NAMED_REPORTS_ENABLED!=='true'?{reason:'NAMED_REPORTS_DISABLED'}:{}),reportTargets},async({name})=>{
+  register('named_host_report',{description:'Odczyt wyłącznie określonej nazwy hosta z rejestru projektu. Wymaga jawnego włączenia raportów zewnętrznych. Bez powłoki i dowolnych URL.',inputSchema:namedReportInput,annotations:{...readonly,openWorldHint:true}},()=>({scope:'remote-report',available:env.MCP_NAMED_REPORTS_ENABLED==='true',...(env.MCP_NAMED_REPORTS_ENABLED!=='true'?{reason:'NAMED_REPORTS_DISABLED'}:{}),reportTargets:namedReportCapabilities(env)}),async({name})=>{
     if(env.MCP_NAMED_REPORTS_ENABLED!=='true')return { ...output({ok:false,code:'NAMED_REPORTS_DISABLED',name}),isError:true };
     try{return output(await collectNamedReports([name],{env,fetcher:fetcher||fetch}));}
     catch{return {...output({ok:false,code:'REPORT_UNAVAILABLE',name}),isError:true};}
   });
-  const provider=bastillaConfig(env);
   if(env.MCP_TEXT_CHAT_ENABLED==='true')register('bastilla_ask',{
     description:'Jawne, jednorazowe pytanie tekstowe do Bastilla Mitek. Bez wykonania poleceń, dostępu do plików, historii operatora, zmian i dowolnych narzędzi. Używa wyłącznie skonfigurowanego silnika; nie gwarantuje bezpłatnej kwoty dostawcy.',
-    inputSchema:z.object({question:z.string().trim().min(1).max(4000)}).strict(),annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},{scope:'text-inference',available:!!provider.geminiKey||!!provider.vllm,...(!provider.geminiKey&&!provider.vllm?{reason:'MODEL_NOT_CONFIGURED'}:{})},async({question})=>{
+    inputSchema:textChatInput,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:true}},()=>{const provider=bastillaConfig(env);const enabled=env.MCP_TEXT_CHAT_ENABLED==='true';const configured=!!provider.geminiKey||!!provider.vllm;return {scope:'text-inference',available:enabled&&configured,...(!enabled?{reason:'TEXT_CHAT_DISABLED'}:!configured?{reason:'MODEL_NOT_CONFIGURED'}:{})};},async({question})=>{
+      if(env.MCP_TEXT_CHAT_ENABLED!=='true')return {...output({ok:false,code:'TEXT_CHAT_DISABLED'}),isError:true};
       if(namedReportIntent(question).length&&env.MCP_NAMED_REPORTS_ENABLED!=='true')return {...output({ok:false,code:'NAMED_REPORTS_DISABLED'}),isError:true};
       try{const result=await runBastillaTurn({message:question,attachments:[],history:[]},{env,...(fetcher?{fetcher}:{})});return output({ok:true,agent:BASTILLA_AGENT,reply:result.text,evidence:result.evidence,fallbackReason:result.fallbackReason??null});}
       catch{return {...output({ok:false,code:'MODEL_UNAVAILABLE'}),isError:true};}
     });
-  register(SPHERICAL_TOOL,{description:'Centralny odczyt katalogu rzeczywiście zarejestrowanych narzędzi MCP, ich geometrii S², jawnych relacji i tras. Antysfera pokazuje blokady. Nie wykonuje narzędzi ani nie rozszerza uprawnień.',inputSchema:sphericalInput,annotations:readonly},{scope:'planner',available:true},async(input)=>output(describeSphericalMcp(registry,input)));
+  register(SPHERICAL_TOOL,{description:'Centralny odczyt katalogu rzeczywiście zarejestrowanych narzędzi MCP, ich geometrii S², jawnych relacji i tras. Antysfera pokazuje blokady. Nie wykonuje narzędzi ani nie rozszerza uprawnień.',inputSchema:sphericalInput,annotations:readonly},{scope:'planner',available:true},async(input)=>output(describe(input)));
   for(const [name,uri,description,read] of [
     ['status','bastilla://status','Status lokalnego MCP',status],
     ['host','bastilla://host','Telemetria środowiska procesu',localHostReport],
