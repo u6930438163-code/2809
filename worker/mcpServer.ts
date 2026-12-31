@@ -459,7 +459,8 @@ export async function callWorkerMcpTool(
   name: string,
   args: Record<string, unknown>,
   env: System2810Env,
-  requestUrl?: string
+  requestUrl?: string,
+  principal: 'operator' | 'mcp-read-client' | 'mcp-write-client' | null = 'operator'
 ): Promise<{ ok: boolean; output: unknown; hostId: string; exitCode: number }> {
   const stub = getDoStub(env);
 
@@ -916,6 +917,16 @@ export async function callWorkerMcpTool(
         }
         return { ok: true, output: { action: 'get', key, found: raw !== null && raw !== undefined, value: parsed ?? null }, hostId: 'system-2810-kv', exitCode: 0 };
       }
+      if (action === 'put' || action === 'delete') {
+        if (principal === 'mcp-read-client') {
+          return {
+            ok: false,
+            output: { code: 'INSUFFICIENT_MCP_SCOPE', error: 'Zapis/usuwanie w KV wymaga MCP_WRITE_TOKEN lub OPERATOR_TOKEN.' },
+            hostId: 'system-2810-kv',
+            exitCode: 1,
+          };
+        }
+      }
       if (action === 'put') {
         const serialized = typeof args.value === 'string' ? args.value : JSON.stringify(args.value ?? null);
         if (new TextEncoder().encode(serialized).length > 32 * 1024) {
@@ -972,7 +983,8 @@ export async function callWorkerMcpTool(
 export async function handleWorkerMcpJsonRpc(
   body: { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> },
   env: System2810Env,
-  requestUrl?: string
+  requestUrl?: string,
+  principal: 'operator' | 'mcp-read-client' | 'mcp-write-client' | null = 'operator'
 ) {
   const hasId = Boolean(body && typeof body === 'object' && Object.hasOwn(body, 'id'));
   const rawId = hasId ? body.id : null;
@@ -1082,7 +1094,8 @@ export async function handleWorkerMcpJsonRpc(
         params.name.trim(),
         (params.arguments as Record<string, unknown>) || {},
         env,
-        requestUrl
+        requestUrl,
+        principal
       );
       return {
         jsonrpc: '2.0',
@@ -1335,7 +1348,8 @@ export async function handleWorkerMcpHttp(request: Request, env: System2810Env):
   const rpcResp = await handleWorkerMcpJsonRpc(
     message as { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> },
     env,
-    request.url
+    request.url,
+    auth.principal
   );
 
   if (message.method === 'tools/call') {

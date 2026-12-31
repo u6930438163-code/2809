@@ -488,3 +488,187 @@ test('Cloudflare Worker enforces credential scope isolation, WebCrypto operator 
   assert.equal(spaResp.status, 200);
   assert.equal(spaResp.headers.get('X-Content-Type-Options'), 'nosniff');
 });
+
+test('Cloudflare Worker integrates KV, D1, and Workers AI (@cf/openai/gpt-oss-20b) with MCP scope isolation', async (t) => {
+  const kvStore = new Map<string, string>();
+  const d1Sqlite = new DatabaseSync(':memory:');
+  d1Sqlite.exec(`
+    CREATE TABLE service_registry (service_key TEXT PRIMARY KEY, status TEXT NOT NULL, detail_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE asdns_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, head_seq INTEGER NOT NULL, head_hash TEXT NOT NULL, valid INTEGER NOT NULL, sync_head_sha TEXT, recorded_at TEXT NOT NULL);
+    CREATE TABLE mcp_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, tool_name TEXT, principal TEXT NOT NULL, ok INTEGER NOT NULL, detail TEXT, ts TEXT NOT NULL);
+    CREATE TABLE wal_checkpoints (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, head_seq INTEGER NOT NULL, head_hash TEXT NOT NULL, sync_head_sha TEXT, ts TEXT NOT NULL);
+  `);
+
+  const { env, tokens, close } = makeEnv({
+    WORKERS_AI_MODEL: '@cf/openai/gpt-oss-20b',
+    SYSTEM_2810_KV: {
+      async get(key: string) {
+        return kvStore.has(key) ? kvStore.get(key) ?? null : null;
+      },
+      async put(key: string, value: string) {
+        kvStore.set(key, value);
+      },
+      async delete(key: string) {
+        kvStore.delete(key);
+      },
+      async list(opts?: { prefix?: string; limit?: number }) {
+        const prefix = opts?.prefix || '';
+        const keys = Array.from(kvStore.keys())
+          .filter((k) => k.startsWith(prefix))
+          .slice(0, opts?.limit || 50)
+          .map((name) => ({ name }));
+        return { keys };
+      },
+    },
+    SYSTEM_2810_DB: {
+      prepare(query: string) {
+        const stmt = d1Sqlite.prepare(query);
+        let args: unknown[] = [];
+        const bound = {
+          bind(...values: unknown[]) {
+            args = values;
+            return bound;
+          },
+          async all<T = Record<string, unknown>>() {
+            return { success: true, results: stmt.all(...(args as Array<string | number | null>)) as T[] };
+          },
+          async first<T = Record<string, unknown>>() {
+            const row = stmt.get(...(args as Array<string | number | null>)) as T | undefined;
+            return row ?? null;
+          },
+          async run() {
+            stmt.run(...(args as Array<string | number | null>));
+            return { success: true };
+          },
+        };
+        return bound;
+      },
+    },
+    AI: {
+      async run(model: string, input: Record<string, unknown>) {
+        assert.equal(model, '@cf/openai/gpt-oss-20b');
+        assert.ok(typeof input.input === 'string' && input.input.length > 0);
+        return { output_text: 'SYSTEM 2810 GPT-OSS-20B Edge operacyjny.' };
+      },
+    },
+  });
+  t.after(() => {
+    d1Sqlite.close();
+    close();
+  });
+
+  const base = 'https://system-2810.bastilla-u6930438163.workers.dev';
+
+  // Read-only MCP token is blocked from writing to KV
+  const deniedWrite = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.mcpRead}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'kv-deny',
+          method: 'tools/call',
+          params: { name: 'kv_state', arguments: { action: 'put', key: 'cfg:test', value: { ok: true } } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(deniedWrite.result.isError, true);
+  assert.match(deniedWrite.result.content[0].text, /INSUFFICIENT_MCP_SCOPE/);
+
+  // Write token can persist to KV and read back
+  const kvPut = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.mcpWrite}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'kv-put',
+          method: 'tools/call',
+          params: { name: 'kv_state', arguments: { action: 'put', key: 'cfg:test', value: { mode: 'system-2810' } } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean } };
+  assert.equal(kvPut.result.isError, false);
+
+  // si_ask falls back cleanly to Cloudflare Workers AI (@cf/openai/gpt-oss-20b) when external vLLM is unset
+  const aiResp = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.operator}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'ai-1',
+          method: 'tools/call',
+          params: { name: 'si_ask', arguments: { question: 'Potwierdź gotowość' } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(aiResp.result.isError, false);
+  const aiOut = JSON.parse(aiResp.result.content[0].text) as { provider: string; model: string; reply: string };
+  assert.equal(aiOut.provider, 'cloudflare-workers-ai');
+  assert.equal(aiOut.model, '@cf/openai/gpt-oss-20b');
+  assert.match(aiOut.reply, /operacyjny/i);
+
+  // arsdns_verify persists to DO + D1 + KV and audit log captures tool calls
+  const verifyResp = (await (
+    await handleWorkerFetch(
+      new Request(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens.operator}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'av-d1',
+          method: 'tools/call',
+          params: { name: 'arsdns_verify', arguments: { syncHeadSha: 'd211a7c' } },
+        }),
+      }),
+      env
+    )
+  ).json()) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(verifyResp.result.isError, false);
+  const verifyOut = JSON.parse(verifyResp.result.content[0].text) as { persistedTo: string[] };
+  assert.deepEqual(verifyOut.persistedTo, ['SYSTEM_2810_DO', 'SYSTEM_2810_DB', 'SYSTEM_2810_KV']);
+
+  const servicesResp = await handleWorkerFetch(
+    new Request(`${base}/api/cloudflare/services`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokens.operator}` },
+    }),
+    env
+  );
+  assert.equal(servicesResp.status, 200);
+  const servicesJson = (await servicesResp.json()) as {
+    services: {
+      durableObjectSqlite: { active: boolean };
+      workersKv: { active: boolean; keyCount: number };
+      d1Database: { active: boolean; tables: string[] };
+      workersAi: { active: boolean; model: string };
+    };
+  };
+  assert.equal(servicesJson.services.durableObjectSqlite.active, true);
+  assert.equal(servicesJson.services.workersKv.active, true);
+  assert.ok(servicesJson.services.workersKv.keyCount >= 2);
+  assert.equal(servicesJson.services.d1Database.active, true);
+  assert.ok(servicesJson.services.d1Database.tables.includes('mcp_audit_log'));
+  assert.equal(servicesJson.services.workersAi.active, true);
+
+  const auditResp = await handleWorkerFetch(
+    new Request(`${base}/api/d1/audit`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokens.operator}` },
+    }),
+    env
+  );
+  assert.equal(auditResp.status, 200);
+  const auditJson = (await auditResp.json()) as { rows: Array<{ tool_name: string }> };
+  assert.ok(auditJson.rows.length >= 4);
+});
