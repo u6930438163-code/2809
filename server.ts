@@ -486,20 +486,36 @@ async function bootstrap() {
   // Background Task Queue
   app.post('/api/tasks', async (req, res) => {
     const { name, command } = (req.body || {}) as { name?: string; command?: string };
-    if (!name || !command) {
+    if (!name || typeof name !== 'string' || !command || typeof command !== 'string') {
       res.status(400).json({ error: 'Wymagane pola: name oraz command' });
       return;
     }
-    const task = enqueueTask(name, command);
+    const trimmedName = name.trim();
+    const trimmedCommand = command.trim();
+    if (!trimmedName || trimmedName.length > 128 || !trimmedCommand || trimmedCommand.length > 4000) {
+      res.status(400).json({ error: 'Nieprawidłowa długość pola name (1-128) lub command (1-4000).' });
+      return;
+    }
+    const { BLOCKED_COMMAND_PATTERNS } = await import('./server/mcp');
+    if (BLOCKED_COMMAND_PATTERNS.some((p) => p.test(trimmedCommand))) {
+      res.status(403).json({
+        error:
+          'Polecenie zablokowane przez politykę bezpieczeństwa bastilla-agent (ochrona sekretów i operacji destrukcyjnych).',
+      });
+      return;
+    }
+    const task = enqueueTask(trimmedName, trimmedCommand);
     const { execOnActiveHost } = await import('./server/infra');
-    const result = await execOnActiveHost(command);
+    const result = await execOnActiveHost(trimmedCommand);
+    const cfg = loadServerConfig();
+    const cleanOutput = sanitizeOutput(result.stdout || result.stderr || '', cfg);
     updateTaskResult(
       task.id,
       result.exitCode === 0 ? 'completed' : 'failed',
-      result.stdout || result.stderr,
+      cleanOutput,
       result.exitCode === 0 ? 0 : 1
     );
-    res.json({ taskId: task.id, exitCode: result.exitCode, output: result.stdout || result.stderr });
+    res.json({ taskId: task.id, exitCode: result.exitCode, output: cleanOutput });
   });
 
   // Migration Export / Import & GitHub Audit
