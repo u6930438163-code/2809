@@ -1,4 +1,5 @@
 import type { System2810Env } from './types';
+import { rawRelayAgentSecrets } from '../src/lib/relayHosts';
 
 export function buildWorkerSecurityHeaders(isApi = true): Record<string, string> {
   const headers: Record<string, string> = {
