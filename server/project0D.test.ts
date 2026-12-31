@@ -63,3 +63,45 @@ test('0D: exclusion cannot become a positive hint', () => {
   assert.equal(ask('RAM i nie RAM').topic, null);
   assert.equal(ask('dysk i RAM').topic, null);
 });
+
+test('0D: 70 controlled Polish topic prompts, including indirect corrections', () => {
+  const names = ['dysk','RAM','model','sync','zegar'];
+  const labels = ['dysk','pamięć RAM','model AI','synchronizacja','zegar'];
+  const ask = (content: string) => project0D([{role:'user', content}], 'A teraz?').topic;
+  names.forEach((x, i) => {
+    assert.equal(ask(x), labels[i]);
+    assert.equal(ask('pomiń '+x), null);
+    names.forEach((y, j) => {
+      if (i === j) return;
+      assert.equal(ask(x+' i '+y), null);
+      assert.equal(ask('nie '+x+', tylko '+y), labels[j]);
+      assert.equal(ask('nie chodzi o '+x+', tylko o '+y), labels[j]);
+    });
+  });
+});
+
+test('0D: spherical vs linear scores on all 9330 histories of 1–5 turns', () => {
+  // Comparison of decisions, not a quality or accuracy benchmark.
+  const inputs = [
+    ['dysk',1,0], ['RAM',0,1], ['nie dysk',-1,0], ['nie RAM',0,-1],
+    ['nie dysk tylko RAM',-1,1], ['nie RAM tylko dysk',1,-1],
+  ] as const;
+  let total = 0, scores = 0, decisions = 0;
+  function walk(history: {role:string;content:string}[], disk: number, ram: number) {
+    if (history.length === 5) return;
+    for (const [content, x, y] of inputs) {
+      const next = history.concat({role:'user', content});
+      const a = disk/2 + x, b = ram/2 + y;
+      // The follow-up question itself halves both scores again.
+      const linear = a/2 - Math.max(0,b/2) >= 0.25 ? 'dysk'
+        : b/2 - Math.max(0,a/2) >= 0.25 ? 'pamięć RAM' : null;
+      const result = project0D(next, 'A teraz?');
+      total++;
+      if (Math.abs(result.vector[0]-a/2)>1e-10 || Math.abs(result.vector[1]-b/2)>1e-10) scores++;
+      if (result.topic !== linear) decisions++;
+      walk(next,a,b);
+    }
+  }
+  walk([],0,0);
+  assert.deepEqual({total,scores,decisions}, {total:9330,scores:8500,decisions:620});
+});
