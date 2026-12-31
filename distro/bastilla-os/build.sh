@@ -176,6 +176,7 @@ build_iso() {
     cp -- "$here/live-hardening.hook.chroot" config/hooks/live/0999-bastilla.hook.chroot
     chmod 0755 config/hooks/live/0999-bastilla.hook.chroot
     install -D -m 0755 "$here/ci/live-boot-proof.sh" config/includes.chroot/usr/libexec/bastilla-live-boot-proof
+    install -D -m 0644 "$here/ci/validate_boot_status.py" config/includes.chroot/usr/libexec/bastilla-validate-boot-status.py
     install -D -m 0644 "$here/ci/live-boot-proof.service" config/includes.chroot/etc/systemd/system/bastilla-live-boot-proof.service
     mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
     ln -s ../bastilla-live-boot-proof.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/bastilla-live-boot-proof.service

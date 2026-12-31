@@ -90,3 +90,13 @@ A valid marker must appear on the dedicated UART, with the Linux banner on
 the separate kernel serial log. Both transcripts are hashed after guest
 termination. This improves evidence capture; it does not convert the earlier
 failed run into a pass.
+
+The second BIOS attempt (job 163749314317) reached a clean dedicated proof
+channel and functioning daemon CLI, but correctly failed its status check:
+the daemon's authenticated IPC response is an envelope with the status under
+`result`, not at the top level. The proof now uses the same standalone strict
+validator exercised against real Handler/Control/Scheduler/SQLite output and,
+when Unix sockets are permitted, the actual daemon CLI. It requires the success
+envelope, a running scheduler with concurrency 2, SQLite WAL, no scheduler
+error, and unpaused fresh state. Invalid/missing fields, duplicate keys and
+malformed replies fail closed. No earlier VM run is retroactively passed.

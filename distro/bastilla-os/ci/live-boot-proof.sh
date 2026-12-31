@@ -19,7 +19,7 @@ while [ "$i" -lt 16 ]; do
     last=daemon-socket-unavailable
     if response=$(timeout -k 1s 5s /usr/bin/python3 /usr/libexec/bastilla-autonomous.py status 2>/dev/null); then
       last=daemon-status-invalid
-      if printf '%s' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is True and r["scheduler_running"] is True and r["concurrency_limit"] == 2' 2>/dev/null; then
+      if printf '%s' "$response" | /usr/bin/python3 /usr/libexec/bastilla-validate-boot-status.py 2>/dev/null; then
         mode=bios
         [ ! -d /sys/firmware/efi ] || mode=uefi
         printf 'BASTILLA_BOOT_PROOF_V1 mode=%s kernel=%s pid1=systemd daemon=ipc-ok boot_id=%s\n' \
