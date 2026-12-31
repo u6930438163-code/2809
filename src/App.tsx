@@ -5,7 +5,6 @@ import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
 import type { GitHubAuditStatus } from '../server/migration';
 import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
-import type { SubagentDispatchMode } from '../server/ebonHawkSubagentDispatcher';
 import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
@@ -37,7 +36,7 @@ type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | '
 const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
 
 const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
-  { id: 'chat', label: 'Mostek i Czat' },
+  { id: 'chat', label: 'Czat z Bastilla Mitek' },
   { id: 'ebon_hawk_28', label: 'Statek ebon_hawk_28' },
   { id: 'terminal', label: 'Terminal PTY' },
   { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
@@ -293,22 +292,6 @@ export default function App() {
       // Keep previous bridge snapshot
     } finally {
       setTestingBridge(false);
-    }
-  }, []);
-
-  const handleChangeDispatchMode = useCallback(async (mode: SubagentDispatchMode) => {
-    try {
-      const resp = await apiFetch('/api/subagent/dispatch/mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { subagent?: SubagentStatusSnapshot };
-        if (data.subagent) setSubagentStatus(data.subagent);
-      }
-    } catch {
-      // Keep previous subagent status
     }
   }, []);
 
@@ -771,7 +754,7 @@ export default function App() {
             onContinue={msg=>void extendReply(msg)}
             onStop={()=>continuing.current?.abort()}
             onSendMessage={(txt) => void handleSendMessage(txt)}
-            onChangeDispatchMode={(mode) => void handleChangeDispatchMode(mode)}
+            onVerificationUpdated={(v) => setVerification(v)}
             onClearHistory={() => void handleClearChat()}
           />
         )}

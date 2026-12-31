@@ -105,9 +105,9 @@ export function OverviewPanel({
                   Wykryto brakujące poświadczenia w Google AI Studio Secrets ({missingSecrets.length})
                 </p>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Główny subagent GPT-OSS 20B oraz zdalny statek ebon_hawk_28 oczekują na konfigurację poniższych
-                  zmiennych środowiskowych serwera. Do tego czasu działa zweryfikowany fallback Gemini oraz lokalny
-                  kontener sandboxa.
+                  Czat z Bastillą Mitek działa bezpośrednio na silniku Google Gemini 3.5 Flash-Lite
+                  (gemini-3.5-flash-lite). Poniższe opcjonalne poświadczenia dotyczą zewnętrznych
+                  integracji (np. zdalnego hosta ebon_hawk_28).
                 </p>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-xs font-mono text-amber-300">
                   {missingSecrets.map((s) => (
