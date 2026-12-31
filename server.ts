@@ -802,8 +802,12 @@ async function bootstrap() {
       return;
     }
 
+    if (req.method === 'OPTIONS') {
+      res.status(204).setHeader('Allow', 'POST, DELETE, OPTIONS').end();
+      return;
+    }
     if (req.method === 'GET') {
-      res.status(405).setHeader('Allow', 'POST, DELETE').end();
+      res.status(405).setHeader('Allow', 'POST, DELETE, OPTIONS').end();
       return;
     }
     if (req.method === 'DELETE') {
@@ -816,7 +820,7 @@ async function bootstrap() {
       return;
     }
     if (req.method !== 'POST') {
-      res.status(405).setHeader('Allow', 'POST, DELETE').end();
+      res.status(405).setHeader('Allow', 'POST, DELETE, OPTIONS').end();
       return;
     }
 
@@ -856,6 +860,9 @@ async function bootstrap() {
         }
         mcpSessions.set(newSid, { version: ver, initialized: false, lastSeenAt: now });
         res.setHeader('Mcp-Session-Id', newSid);
+        res.setHeader('Mcp-Protocol-Version', ver);
+      } else if (session) {
+        res.setHeader('Mcp-Protocol-Version', session.version);
       }
 
       const accept = String(req.get('Accept') || 'application/json').toLowerCase();
@@ -885,7 +892,15 @@ async function bootstrap() {
   });
 
   // ETAP 6 — Legacy /api/mcp JSON-RPC 2.0 Endpoint
-  app.post('/api/mcp', async (req, res) => {
+  app.all('/api/mcp', async (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.status(204).setHeader('Allow', 'POST, OPTIONS').end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.status(405).setHeader('Allow', 'POST, OPTIONS').end();
+      return;
+    }
     try {
       const message = req.body;
       if (message?.jsonrpc === '2.0' && !Object.hasOwn(message, 'id') &&
