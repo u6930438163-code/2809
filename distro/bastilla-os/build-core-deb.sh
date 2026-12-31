@@ -46,6 +46,9 @@ cat > "$pkg/DEBIAN/conffiles" <<'CONF'
 /etc/apt/apt.conf.d/99bastilla-security
 /etc/ssh/sshd_config.d/00-bastilla-security.conf
 /etc/update-motd.d/10-bastilla
+/etc/skel/.config/autostart/bastilla-meridian.desktop
+/etc/systemd/system/cockpit.socket.d/10-bastilla-loopback.conf
+/etc/cockpit/cockpit.conf
 CONF
 cat > "$pkg/DEBIAN/postinst" <<'POST'
 #!/bin/sh

@@ -42,6 +42,7 @@ on:
           - desktop
           - server
           - kde
+          - xfce
           - gnome
           - ai-workstation
           - scientific
@@ -125,7 +126,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$FIXED_SHA"
           case "$PROFILE" in
             core) minimum=10; build_timeout=43m ;;
-            desktop|server|kde|gnome|ai-workstation|scientific|software-development|cloud-infrastructure|virtualization|cybersecurity|multimedia|network-administration) minimum=16; build_timeout=65m ;;
+            desktop|server|kde|xfce|gnome|ai-workstation|scientific|software-development|cloud-infrastructure|virtualization|cybersecurity|multimedia|network-administration) minimum=16; build_timeout=65m ;;
             full-infrastructure) minimum=25; build_timeout=72m ;;
             *) echo "Unsupported profile" >&2; exit 1 ;;
           esac
@@ -172,13 +173,13 @@ jobs:
           cd "$root"
           sha256sum -c bastilla-os-2810-amd64.iso.sha256
           if [[ -f SHA256SUMS ]]; then sha256sum -c SHA256SUMS; fi
-          sha256sum boot-evidence/boot-report.json boot-evidence/*-serial.log > BOOT-SHA256SUMS
+          sha256sum boot-evidence/boot-report.json boot-evidence/*-serial.log boot-evidence/*-proof.log > BOOT-SHA256SUMS
       - name: Record boot result and serial diagnostics
         if: always()
         run: |
           root="$RUNNER_TEMP/bastilla-out/boot-evidence"
           if [[ -s "$root/boot-report.json" ]]; then cat "$root/boot-report.json" | tee -a "$GITHUB_STEP_SUMMARY"; fi
-          for log in "$root/"*-serial.log "$root/"*-qemu.log; do
+          for log in "$root/"*-serial.log "$root/"*-proof.log "$root/"*-qemu.log; do
             if [[ -f "$log" ]]; then echo "=== $(basename "$log") ==="; tail -c 8192 "$log" | tr -cd '\11\12\15\40-\176'; fi
           done
       - name: Record auditable output hashes

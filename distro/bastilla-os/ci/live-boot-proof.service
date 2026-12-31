@@ -2,12 +2,21 @@
 Description=Bastilla live VM boot proof (no jobs, read-only status)
 ConditionKernelCommandLine=boot=live
 ConditionVirtualization=qemu
-After=bastilla-autonomous.service
+After=bastilla-autonomous.service dbus.service
+ConditionPathExists=/dev/ttyS1
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/bastilla-live-boot-proof
 TimeoutStartSec=240
+User=bastilla-autonomous
+Group=bastilla-autonomous
+# Dedicated UART, not the serial console/getty. No terminal input.
+StandardInput=null
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/ttyS1
+TTYReset=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

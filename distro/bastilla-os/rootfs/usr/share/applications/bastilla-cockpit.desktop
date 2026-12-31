@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bastilla System Administration
+Comment=Open local Cockpit after an administrator explicitly enables it
+Exec=xdg-open https://127.0.0.1:9090/
+Icon=preferences-system
+Categories=System;Settings;
+Terminal=false

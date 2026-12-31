@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Bastilla Meridian appearance
+Comment=Apply the original Bastilla OS Plasma palette and wallpaper to this user
+Exec=/usr/libexec/bastilla-desktop-theme apply
+Icon=preferences-desktop-theme
+OnlyShowIn=KDE;
+Categories=Settings;DesktopUtility;
+Terminal=false

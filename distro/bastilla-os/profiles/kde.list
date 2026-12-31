@@ -1,7 +1,20 @@
-# Alternative KDE desktop; do not install all display managers together.
+# Native Debian 13 KDE Plasma 6 desktop. No competing display manager.
+build-essential
 xorg
 kde-plasma-desktop
+plasma-nm
 sddm
+kde-config-sddm
+konsole
+dolphin
+kate
 firefox-esr
 network-manager
 pipewire-audio
+fonts-dejavu
+fonts-noto-core
+# Local, opt-in Cockpit browser administration; never public by default.
+cockpit-ws
+cockpit-system
+cockpit-storaged
+cockpit-networkmanager

@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     *) die "Unrecognized option: $1" ;;
   esac
 done
-profiles=(core desktop server kde gnome ai-workstation scientific software-development cloud-infrastructure virtualization cybersecurity multimedia network-administration full-infrastructure)
+profiles=(core desktop server kde xfce gnome ai-workstation scientific software-development cloud-infrastructure virtualization cybersecurity multimedia network-administration full-infrastructure)
 [[ " ${profiles[*]} " == *" $profile "* ]] || die 'Unknown profile'
 [[ $base_sha =~ ^[0-9a-f]{128}$ ]] || die 'Base SHA-512 must be exactly 128 hexadecimal digits'
 need bash awk sort grep
@@ -207,7 +207,7 @@ build_cloud() {
   qemu-img check -f qcow2 "$base" >/dev/null
   root=$(guestfish --ro --format=qcow2 -a "$base" -i inspect-get-roots)
   [[ $root =~ ^/dev/sd[a-z][0-9]+$ ]] || die 'Unsupported cloud root layout; no disk modified'
-  size=12G; [[ $profile != desktop ]] || size=24G
+  size=12G; case $profile in desktop|kde|xfce|gnome) size=24G ;; full-infrastructure) size=48G ;; esac
   qemu-img create -f qcow2 "$disk" "$size" >/dev/null
   # Both operands are regular files in our private staging directory.
   virt-resize --format qcow2 --output-format qcow2 --unknown-filesystems error --expand "$root" "$base" "$disk"

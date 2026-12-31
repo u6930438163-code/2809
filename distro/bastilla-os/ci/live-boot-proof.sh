@@ -1,25 +1,35 @@
 #!/bin/sh
 # Read-only evidence from the running live VM, not the build chroot.
+# Output is the dedicated QEMU proof UART (systemd opens it before dropping UID).
 set -eu
-grep -qw 'boot=live' /proc/cmdline
-grep -Fxq 'BASTILLA_RELEASE="2810"' /etc/bastilla-os-release
-test "$(cat /proc/1/comm)" = systemd
-test -c /dev/ttyS0
+fail() { printf 'BASTILLA_BOOT_PROOF_FAILED stage=%s\n' "$1"; exit 1; }
+printf 'BASTILLA_BOOT_PROOF_STAGE start\n'
+grep -qw 'boot=live' /proc/cmdline || fail not-live
+grep -Fxq 'BASTILLA_RELEASE="2810"' /etc/bastilla-os-release || fail wrong-release
+test "$(cat /proc/1/comm)" = systemd || fail wrong-init
+test "$(id -un)" = bastilla-autonomous || fail wrong-uid
+test -c /dev/ttyS1 || fail missing-proof-uart
+printf 'BASTILLA_BOOT_PROOF_STAGE identity-ok\n'
 # Type=simple can be active before the server owns its socket; poll its real IPC.
+# Run under the daemon's exact account, without runuser/PAM or interactive login.
 i=0
-while [ "$i" -lt 45 ]; do
-  if systemctl is-active --quiet bastilla-autonomous.service &&
-    response=$(timeout 3 runuser -u bastilla-autonomous -- /usr/bin/python3 /usr/libexec/bastilla-autonomous.py status 2>/dev/null) &&
-    printf '%s' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is True and r["scheduler_running"] is True and r["concurrency_limit"] == 2'
-  then
-    mode=bios
-    [ ! -d /sys/firmware/efi ] || mode=uefi
-    printf 'BASTILLA_BOOT_PROOF_V1 mode=%s kernel=%s pid1=systemd daemon=ipc-ok boot_id=%s\n' \
-      "$mode" "$(uname -r)" "$(cat /proc/sys/kernel/random/boot_id)" > /dev/ttyS0
-    exit 0
+last=daemon-not-active
+while [ "$i" -lt 16 ]; do
+  if timeout -k 1s 5s systemctl is-active --quiet bastilla-autonomous.service; then
+    last=daemon-socket-unavailable
+    if response=$(timeout -k 1s 5s /usr/bin/python3 /usr/libexec/bastilla-autonomous.py status 2>/dev/null); then
+      last=daemon-status-invalid
+      if printf '%s' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is True and r["scheduler_running"] is True and r["concurrency_limit"] == 2' 2>/dev/null; then
+        mode=bios
+        [ ! -d /sys/firmware/efi ] || mode=uefi
+        printf 'BASTILLA_BOOT_PROOF_V1 mode=%s kernel=%s pid1=systemd daemon=ipc-ok boot_id=%s\n' \
+          "$mode" "$(uname -r)" "$(cat /proc/sys/kernel/random/boot_id)"
+        exit 0
+      fi
+    fi
   fi
   i=$((i + 1))
+  if [ "$((i % 5))" -eq 1 ]; then printf 'BASTILLA_BOOT_PROOF_STAGE attempt=%s status=%s\n' "$i" "$last"; fi
   sleep 2
 done
-echo 'Live boot proof failed: local daemon IPC not ready' >&2
-exit 1
+fail "$last"

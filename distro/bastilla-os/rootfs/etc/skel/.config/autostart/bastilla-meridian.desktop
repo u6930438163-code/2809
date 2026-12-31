@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bastilla Meridian first login
+Exec=/usr/libexec/bastilla-desktop-theme initial
+OnlyShowIn=KDE;
+NoDisplay=true
+Terminal=false

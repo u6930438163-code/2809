@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
+import { BastillaGlyph } from './CommandCenterShell';
 
 interface AgentChatPanelProps {
   messages: ChatMessage[];
@@ -23,9 +24,9 @@ interface AgentChatPanelProps {
 }
 
 const QUICK_PROMPTS = [
-  'Cześć Bastilla, jak się masz? Opowiedz krótko, na jakim silniku teraz działasz.',
-  'Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.',
-  'Uruchom diagnostykę ARS-360 Kobayashi Maru V4 i wskaż aktualny stan systemu.',
+  {label:'Stan silnika', text:'Cześć Bastilla, jak się masz? Opowiedz krótko, na jakim silniku teraz działasz.'},
+  {label:'Repo i testy', text:'Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.'},
+  {label:'Diagnostyka ARS-360', text:'Uruchom diagnostykę ARS-360 Kobayashi Maru V4 i wskaż aktualny stan systemu.'},
 ];
 
 function formatInlineMarkdown(text: string) {
@@ -110,10 +111,10 @@ export function AgentChatPanel({
       setProbe(
         v.API_CONNECTION_STATUS === 'CONNECTED'
           ? `${time} · ${v.ACTUAL_MODEL_ID} odpowiedział · ${v.REAL_RESPONSE_LATENCY}`
-          : `${time} · Błąd silnika gemini-3.5-flash-lite: ${v.primaryAgentError || v.API_CONNECTION_STATUS}`
+          : `${time} · Błąd silnika: ${v.primaryAgentError || v.API_CONNECTION_STATUS}`
       );
     } catch {
-      setProbe('Nie udało się odczytać statusu silnika Gemini 3.5 Flash-Lite.');
+      setProbe('Nie udało się odczytać statusu silnika.');
     } finally {
       setChecking(false);
     }
@@ -171,24 +172,24 @@ export function AgentChatPanel({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
+    <div className="bastilla-chat-panel flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
       {/* Chat Header — Sole Direct Chat with Bastilla Mitek on Gemini 3.5 Flash-Lite */}
-      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-800 bg-[#0a0e16]">
+      <div className="bastilla-chat-header flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-800 bg-[#0a0e16]">
         <div>
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base font-bold text-slate-100">
-              Bastilla Mitek — Czat (Gemini 3.5 Flash-Lite)
+              Bastilla Mitek · Czat
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-0.5 font-mono">
-            Jedyny silnik czatu ·{' '}
+            Ostatni pomiar silnika ·{' '}
             <span className="text-cyan-300">
               {verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
                 ? verification.ACTUAL_MODEL_ID
-                : 'gemini-3.5-flash-lite'}
+                : 'brak potwierdzenia'}
             </span>{' '}
-            · {verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}
+            · {verification?.ACTUAL_PROVIDER || 'dostawca niepotwierdzony'}
             {verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable'
               ? ` · ${verification.REAL_RESPONSE_LATENCY}`
               : ''}
@@ -199,7 +200,7 @@ export function AgentChatPanel({
               disabled={checking}
               onClick={checkEngine}
             >
-              {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
+              {checking ? 'Sprawdzam…' : 'Sprawdź silnik'}
             </button>
             {probe && (
               <span className="block text-sky-200" role="status">
@@ -217,7 +218,7 @@ export function AgentChatPanel({
           >
             <Database className="w-3.5 h-3.5" />
             <span>
-              Pamięć ({subagentStatus?.memoryCount ?? 0}) · Zadania ({subagentStatus?.tasksCount ?? 0})
+              Pamięć ({subagentStatus?.memoryCount ?? '—'}) · Zadania ({subagentStatus?.tasksCount ?? '—'})
             </span>
           </button>
           <button
@@ -253,7 +254,7 @@ export function AgentChatPanel({
           role="alert"
           className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs font-mono text-amber-200"
         >
-          Silnik Gemini 3.5 Flash-Lite wymaga poprawnego klucza GEMINI_API_KEY po stronie serwera.
+          Brak potwierdzonego połączenia z silnikiem SI.
           {verification.primaryAgentError ? ` Szczegóły: ${verification.primaryAgentError}` : ''}
         </div>
       )}
@@ -278,7 +279,7 @@ export function AgentChatPanel({
             )}
             <div className="text-cyan-400 font-semibold mb-1.5">Pamięć trwała Bastilla Mitek (SQLite)</div>
             {(subagentStatus?.recentMemory ?? []).length === 0 ? (
-              <div className="text-slate-500">Brak wpisów w pamięci SQLite.</div>
+              <div className="text-slate-500">{subagentStatus?'Brak wpisów w pamięci SQLite.':'Brak odczytu pamięci SQLite.'}</div>
             ) : (
               <ul className="space-y-1 text-slate-300">
                 {(subagentStatus?.recentMemory ?? []).map((m) => (
@@ -292,7 +293,7 @@ export function AgentChatPanel({
           <div>
             <div className="text-cyan-400 font-semibold mb-1.5">Kolejka zadań (task_queue)</div>
             {(subagentStatus?.recentTasks ?? []).length === 0 ? (
-              <div className="text-slate-500">Brak wykonanych zadań w kolejce.</div>
+              <div className="text-slate-500">{subagentStatus?'Brak wykonanych zadań w kolejce.':'Brak odczytu kolejki zadań.'}</div>
             ) : (
               <ul className="space-y-1 text-slate-300">
                 {(subagentStatus?.recentTasks ?? []).map((t) => (
@@ -316,29 +317,27 @@ export function AgentChatPanel({
         <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
         {QUICK_PROMPTS.map((q) => (
           <button
-            key={q}
+            key={q.label}
+            title={q.text}
             type="button"
             disabled={sending}
-            onClick={() => onSendMessage(q)}
+            onClick={() => onSendMessage(q.text)}
             className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-xs cursor-pointer"
           >
-            {q}
+            {q.label}
           </button>
         ))}
       </div>
 
       {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-5">
+      <div className="bastilla-chat-messages flex-1 overflow-y-auto p-5 space-y-5">
         {messages.length === 0 && !sending ? (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
-            <p className="text-sm font-medium text-slate-200">
-              Czat z Bastillą Mitek (Gemini 3.5 Flash-Lite)
-            </p>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              To jest jedyny czat aplikacji, działający wyłącznie na silniku{' '}
-              <code className="text-cyan-300 font-mono">gemini-3.5-flash-lite</code>. Możesz
-              porozmawiać ze mną swobodnie na dowolny temat albo wydać polecenie w SYSTEM 2810 —
-              narzędzia MCP i Studio PDF działają bezpośrednio w tej rozmowie.
+          <div className="bastilla-chat-empty h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
+            <BastillaGlyph className="bastilla-chat-mark w-16 h-16 text-cyan-300"/>
+            <p className="font-mono text-[10px] tracking-widest text-cyan-300">SYSTEM 2810 · MOSTEK</p>
+            <h3 className="text-xl font-display font-semibold text-slate-100">Witaj, Operatorze.</h3>
+            <p className="text-sm text-slate-400 leading-relaxed">
+              Napisz do Bastilli Mitek, zleć diagnostykę systemu lub skorzystaj z narzędzi SI+ i Studio PDF. Aktualny model i stan połączenia są raportowane przez backend.
             </p>
           </div>
         ) : (
@@ -348,7 +347,7 @@ export function AgentChatPanel({
               className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               <div
-                className={`max-w-3xl w-full rounded-lg p-4 border ${
+                className={`bastilla-chat-message max-w-3xl w-full rounded-lg p-4 border ${
                   msg.role === 'user'
                     ? 'bg-sky-950/30 border-sky-800/60 text-slate-100'
                     : 'bg-[#0B0F17] border-slate-800 text-slate-200'
@@ -358,7 +357,7 @@ export function AgentChatPanel({
                   <span>
                     {msg.role === 'user'
                       ? 'Ty (Operator)'
-                      : `Bastilla Mitek · ${msg.modelId || 'gemini-3.5-flash-lite'}`}
+                      : `Bastilla Mitek · ${msg.modelId || 'model niepodany'}${msg.provider ? ` · ${msg.provider}` : ''}`}
                   </span>
                   <span className="tabular-nums">
                     {new Date(msg.timestamp).toLocaleTimeString('pl-PL')}
@@ -465,7 +464,7 @@ export function AgentChatPanel({
       {/* Input Bar */}
       <form
         onSubmit={handleSubmit}
-        className="p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
+        className="bastilla-chat-composer p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
       >
         <label className="text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 cursor-pointer shrink-0" title="Załącz obraz do analizy Gemini 3.5 Flash Lite">
           Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending} onChange={event=>{
@@ -491,7 +490,7 @@ export function AgentChatPanel({
               submitDraft();
             }
           }}
-          placeholder="Napisz do Bastilli Mitek (Gemini 3.5 Flash-Lite · Enter wysyła, Shift+Enter nowa linia)..."
+          placeholder="Napisz do Bastilli Mitek… (Enter wysyła, Shift+Enter nowa linia)"
           className="flex-1 px-3.5 py-2.5 text-sm rounded-md bg-[#0B0F17] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none min-h-[42px] max-h-32 leading-snug"
         />
         {expanding ? (

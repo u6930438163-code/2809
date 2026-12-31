@@ -110,7 +110,7 @@ export function Alex1AuditPanel({
                   : 'border-amber-700 bg-amber-950/30 text-amber-300'
               }`}
             >
-              {vesselBridge?.effectiveState || 'AWAITING_SECRETS'}
+              {vesselBridge?.effectiveState || 'BRAK ODCZYTU'}
             </span>
             <button
               type="button"
@@ -138,7 +138,7 @@ export function Alex1AuditPanel({
                 { id: 'mcp', label: 'Tylko MCP' },
               ] as const
             ).map((opt) => {
-              const active = (vesselBridge?.preferredMode || 'hybrid') === opt.id;
+              const active = vesselBridge?.preferredMode === opt.id;
               return (
                 <button
                   key={opt.id}
@@ -175,14 +175,14 @@ export function Alex1AuditPanel({
               </span>
               <span className={vesselBridge?.ssh.connected ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
                 {vesselBridge?.ssh.connected
-                  ? `ONLINE · ${vesselBridge.ssh.latencyMs ?? 0}ms`
+                  ? `ONLINE · ${vesselBridge.ssh.latencyMs ?? '—'} ${vesselBridge.ssh.latencyMs === null?'':'ms'}`
                   : vesselBridge?.ssh.configured
                   ? 'NIEOSIĄGALNY'
                   : 'OCZEKUJE'}
               </span>
             </div>
             <div className="text-xs font-mono text-slate-200 truncate">
-              {vesselBridge?.ssh.endpoint || 'ssh://bastilla-agent@ebon_hawk_28:22'}
+              {vesselBridge?.ssh.endpoint || 'Brak odczytu adresu SSH'}
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
               {vesselBridge?.ssh.detail || 'Oczekuje na poświadczenia SSH w AI Studio Secrets.'}
@@ -210,7 +210,7 @@ export function Alex1AuditPanel({
               </span>
             </div>
             <div className="text-xs font-mono text-slate-200 truncate">
-              {vesselBridge?.mcp.endpoint || 'https://<ebon_hawk_28>/api/mcp (lub tunel SSH)'}
+              {vesselBridge?.mcp.endpoint || 'Brak odczytu adresu MCP'}
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
               {vesselBridge?.mcp.detail || 'Obsługuje bezpośredni endpoint MCP oraz tunelowany JSON-RPC przez SSH.'}
@@ -230,7 +230,7 @@ export function Alex1AuditPanel({
                 <span>KANAŁ 3 · HYBRYDA SSH+MCP</span>
               </span>
               <span className={vesselBridge?.hybrid.active ? 'text-emerald-400 font-semibold' : 'text-cyan-300'}>
-                {vesselBridge?.hybrid.active ? 'AKTYWNA' : 'GOTOWA'}
+                {vesselBridge?.hybrid.active ? 'AKTYWNA' : vesselBridge?'NIEAKTYWNA':'BRAK ODCZYTU'}
               </span>
             </div>
             <div className="text-xs font-mono text-slate-200">
@@ -327,12 +327,12 @@ export function Alex1AuditPanel({
               <span>BIEŻĄCE ŚRODOWISKO WYKONAWCZE</span>
             </div>
             <div className="text-sm font-semibold text-white">
-              {infra?.osName || 'Debian 12 (bookworm)'} · {infra?.environmentClass || 'CONTAINER_SANDBOX'}
+              {infra?.osName || 'Brak odczytu systemu'} · {infra?.environmentClass || 'brak pomiaru'}
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Jądro: <span className="font-mono text-slate-200">{infra?.kernel?.split(' ').slice(0, 3).join(' ') || '4.19.0-gvisor'}</span>{' '}
-              · systemd: <span className="font-mono text-rose-300">{infra?.systemdAvailable ? 'TAK' : 'NIE'}</span> · dysk
-              trwały: <span className="font-mono text-rose-300">{infra?.persistentStorage ? 'TAK' : 'NIE (efemeryczny)'}</span>.
+              Jądro: <span className="font-mono text-slate-200">{infra?.kernel?.split(' ').slice(0, 3).join(' ') || 'brak odczytu'}</span>{' '}
+              · systemd: <span className="font-mono text-rose-300">{infra?infra.systemdAvailable?'TAK':'NIE':'BRAK ODCZYTU'}</span> · dysk
+              trwały: <span className="font-mono text-rose-300">{infra?infra.persistentStorage?'TAK':'NIE (efemeryczny)':'BRAK ODCZYTU'}</span>.
             </p>
           </div>
 

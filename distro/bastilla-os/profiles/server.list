@@ -2,3 +2,7 @@
 openssh-server
 fail2ban
 logrotate
+# Local socket only, disabled until administrator enables it.
+cockpit-ws
+cockpit-system
+cockpit-storaged

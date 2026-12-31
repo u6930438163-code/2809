@@ -14,9 +14,9 @@ PROOF = re.compile(rb"^BASTILLA_BOOT_PROOF_V1 mode=(bios|uefi) kernel=([0-9][A-Z
 MAX_LOG = 32 * 1024 * 1024
 
 
-def proof(log, mode):
+def proof(log, mode, kernel_log):
     matches = list(PROOF.finditer(log))
-    if len(matches) != 1 or matches[0][1].decode() != mode or b"Linux version " not in log:
+    if len(matches) != 1 or matches[0][1].decode() != mode or b"Linux version " not in kernel_log:
         return None
     match = matches[0]
     return {"firmware": mode, "kernel": match[2].decode(), "pid1": "systemd",
@@ -31,9 +31,11 @@ def digest(path):
 def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
     serial = out / (mode + "-serial.log")
     monitor = out / (mode + "-qemu.log")
+    proof_serial = out / (mode + "-proof.log")
     command = ["qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=multi",
                "-cpu", "max", "-smp", "2", "-m", "2048", "-nic", "none",
-               "-display", "none", "-serial", f"file:{serial}", "-monitor", "stdio",
+               "-display", "none", "-serial", f"file:{serial}",
+               "-serial", f"file:{proof_serial}", "-monitor", "stdio",
                "-boot", "order=d,menu=off", "-no-reboot", "-no-shutdown",
                "-drive", f"file={iso},media=cdrom,format=raw,readonly=on"]
     with tempfile.TemporaryDirectory(prefix="bastilla-qemu-") as temp:
@@ -51,10 +53,13 @@ def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
                 while time.monotonic() - begin < timeout:
                     if proc.poll() is not None:
                         raise RuntimeError(f"{mode}: QEMU exited {proc.returncode}")
-                    if any(p.exists() and p.stat().st_size > MAX_LOG for p in (serial, monitor)):
+                    if any(p.exists() and p.stat().st_size > MAX_LOG for p in (serial, proof_serial, monitor)):
                         raise RuntimeError(f"{mode}: output exceeded safety cap")
                     content = serial.read_bytes() if serial.exists() else b""
-                    result = proof(content, mode)
+                    evidence = proof_serial.read_bytes() if proof_serial.exists() else b""
+                    if b"BASTILLA_BOOT_PROOF_FAILED stage=" in evidence:
+                        raise RuntimeError(f"{mode}: guest rejected live proof; see dedicated proof log")
+                    result = proof(evidence, mode, content)
                     if result:
                         result["elapsed_seconds"] = round(time.monotonic() - begin, 1)
                         break
@@ -75,6 +80,7 @@ def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
                     proc.kill()
                     proc.wait(5)
         result["serial_sha256"] = digest(serial)
+        result["proof_sha256"] = digest(proof_serial)
         return result
 
 

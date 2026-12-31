@@ -93,7 +93,7 @@ export function OverviewPanel({
             ))}
           </div>
         ) : (
-          <div className="py-8 text-sm text-slate-400">Ładowanie weryfikacji backendu...</div>
+          <div className="py-8 text-sm text-slate-400">{loadingVerification?'Ładowanie weryfikacji backendu…':'Brak aktualnego odczytu backendu. Odśwież stan i ponów test.'}</div>
         )}
 
         {missingSecrets.length > 0 && (

@@ -79,3 +79,14 @@ ISO size above 2 GiB prevents publication as a single GitHub release asset;
 the boot smoke script still accepts local regular ISO files under 16 GiB.
 QCOW2/RAW remain explicit local build commands on a suitably provisioned host;
 their actual creation and boot are not inferred from ISO CI.
+
+Following the first real BIOS run (job 163740550670), which reached the
+Debian login prompt but timed out awaiting proof, CI uses a separate ttyS1
+UART for proof and leaves kernel/getty output on ttyS0. The proof process runs
+directly as the daemon's dedicated user, removing the previous runuser/PAM
+startup race. Each IPC/status call has a bounded kill deadline. Proof-stage
+diagnostics and explicit failure messages contain no private daemon reply.
+A valid marker must appear on the dedicated UART, with the Linux banner on
+the separate kernel serial log. Both transcripts are hashed after guest
+termination. This improves evidence capture; it does not convert the earlier
+failed run into a pass.
