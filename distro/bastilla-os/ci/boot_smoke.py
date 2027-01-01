@@ -60,7 +60,10 @@ def boot(iso, out, mode, timeout, ovmf_code, ovmf_vars):
                     content = serial.read_bytes() if serial.exists() else b""
                     evidence = proof_serial.read_bytes() if proof_serial.exists() else b""
                     if b"BASTILLA_BOOT_PROOF_FAILED stage=" in evidence:
-                        raise RuntimeError(f"{mode}: guest rejected live proof; see dedicated proof log")
+                        # Only emit the bounded machine-readable stage, never arbitrary guest logs.
+                        stages = re.findall(rb"^BASTILLA_BOOT_PROOF_FAILED stage=([a-z0-9-]{1,48})\r?$", evidence, re.M)
+                        stage = stages[-1].decode("ascii") if stages else "unknown"
+                        raise RuntimeError(f"{mode}: guest rejected live proof at {stage}")
                     result = proof(evidence, mode, content)
                     if result:
                         result["elapsed_seconds"] = round(time.monotonic() - begin, 1)

@@ -1,4 +1,9 @@
 import unittest
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
 from boot_smoke import proof
 
 class BootProofTest(unittest.TestCase):
@@ -27,3 +32,22 @@ class BootProofTest(unittest.TestCase):
 
     def test_missing_ars28_socket(self):
         self.assertIsNone(proof(self.record().split(b"\r\n",1)[1],"bios",b"Linux version 6.12"))
+
+
+class DaemonStatusContract(unittest.TestCase):
+    def test_exact_live_script_checker(self):
+        # Exercise the actual inline verifier using the daemon's wire response envelope.
+        script = Path(__file__).with_name("live-boot-proof.sh").read_text()
+        checks = re.findall(r"python3 -c '([^']+)'", script)
+        self.assertEqual(len(checks), 1)
+        valid = {"ok": True, "result": {"scheduler_running": True, "concurrency_limit": 2}}
+        for value, expected in [
+            (valid, 0),
+            ({"ok": False, "result": valid["result"]}, 1),
+            ({"ok": True, "scheduler_running": True, "concurrency_limit": 2}, 1),
+            ({"ok": True, "result": {"scheduler_running": False, "concurrency_limit": 2}}, 1),
+            ({"ok": True, "result": {"scheduler_running": True, "concurrency_limit": 1}}, 1),
+        ]:
+            with self.subTest(value=value):
+                run = subprocess.run([sys.executable, "-c", checks[0]], input=json.dumps(value), text=True, capture_output=True)
+                self.assertEqual(run.returncode, expected)
