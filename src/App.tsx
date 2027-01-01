@@ -343,6 +343,10 @@ export default function App() {
     }
   }, [authenticated, loadInitialState]);
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [section]);
+
   const handleLogout = async () => {
     setConversationMode('main');
     continuing.current?.abort();
@@ -630,10 +634,6 @@ export default function App() {
       />
     );
   }
-
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [section]);
 
   return (
     <div
