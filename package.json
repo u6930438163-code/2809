@@ -10,11 +10,12 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts ars28/*.test.ts",
+    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts arsdns/*.test.ts worker/*.test.ts continuous-evolution/*.test.ts ars28/*.test.ts zero-weight-ai/*.test.ts",
     "deploy:cloudflare": "vite build && npx --yes wrangler@4 deploy --keep-vars",
     "deploy:firebase": "vite build && firebase deploy --only hosting --project gen-lang-client-0695096289 --non-interactive",
     "start:direct": "node --import tsx server.ts",
-    "ars28": "node --import tsx ars28/cli.ts"
+    "ars28": "node --import tsx ars28/cli.ts",
+    "bzw": "node --import tsx zero-weight-ai/cli.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
