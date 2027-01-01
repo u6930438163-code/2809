@@ -21,8 +21,8 @@ jobs:
       - name: Wait for exact approved build
         run: |
           set -euo pipefail
-          timeout 35m gh run watch 53067654242 --exit-status --interval 20
-          gh run view 53067654242 --json headSha,status,conclusion --jq 'select(.headSha == "6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0" and .status == "completed" and .conclusion == "success") | .headSha' | grep -Fx 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0
+          timeout 35m gh run watch 53069391545 --exit-status --interval 20
+          gh run view 53069391545 --json headSha,status,conclusion --jq 'select(.headSha == "1f4e9b13b1b1de3642e53e4769723757c6035080" and .status == "completed" and .conclusion == "success") | .headSha' | grep -Fx 1f4e9b13b1b1de3642e53e4769723757c6035080
   save_private_draft:
     needs: wait_for_verified_build
     runs-on: ubuntu-24.04
@@ -39,9 +39,9 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/verified-iso"
           mkdir "$dir"
-          gh run download 53067654242 --name experimental-bastilla-iso-6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0 --dir "$dir"
+          gh run download 53069391545 --name experimental-bastilla-iso-1f4e9b13b1b1de3642e53e4769723757c6035080 --dir "$dir"
           cd "$dir"
-          test "$(cat git-revision.txt)" = 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0
+          test "$(cat git-revision.txt)" = 1f4e9b13b1b1de3642e53e4769723757c6035080
           test "$(stat -c %s bastilla-os-2810-amd64.iso)" -lt 2147483648
           python3 - <<'PY'
           import hashlib, json, pathlib, re
@@ -76,8 +76,8 @@ jobs:
             echo "Release already exists; refusing overwrite"
             exit 1
           fi
-          gh release create "$tag" --draft --prerelease --target 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0 \
+          gh release create "$tag" --draft --prerelease --target 1f4e9b13b1b1de3642e53e4769723757c6035080 \
             --title "ARS28-OS 2810 Live Core — Debian 13 (experimental)" \
-            --notes "Owner test image only. BIOS and UEFI Live boot, systemd, daemon IPC, ARS28 and Debian package CVE gate verified in Actions run 53067654242. Installation, Secure Boot, graphical desktop and VirtualBox have not been verified. Not a stable public release. Use a disposable VM and verify SHA256SUMS." \
+            --notes "Owner test image only. BIOS and UEFI Live boot, systemd, daemon IPC, ARS28 and Debian package CVE gate verified in Actions run 53069391545. Installation, Secure Boot, graphical desktop and VirtualBox have not been verified. Not a stable public release. Use a disposable VM and verify SHA256SUMS." \
             bastilla-os-2810-amd64.iso SHA256SUMS bastilla-os-2810-amd64.iso.packages.tsv sbom.cdx.json debian-cve.json git-revision.txt debian-tracker.sha256 boot-proof/boot-report.json
           gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="ars28-os-2810-core-20270101") | {html_url,draft,prerelease,assets:[.assets[]|{name,size,state,digest}]}'
