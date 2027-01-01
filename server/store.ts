@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { ChatMessage } from '../src/lib/types';
+import type { ChatChannel, ChatMessage } from '../src/lib/types';
 
 export interface BackgroundTask {
   id: string;
@@ -32,6 +32,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     role TEXT NOT NULL,
     content TEXT NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'bastilla',
     provider TEXT,
     model_id TEXT,
     requested_agent TEXT,
@@ -68,6 +69,11 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+const chatMessageColumns = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name?: string }>;
+if (!chatMessageColumns.some((column) => column.name === 'channel')) {
+  db.exec("ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'bastilla'");
+}
 
 export function getDatabasePath(): string {
   return DB_PATH;
@@ -123,7 +129,7 @@ export function isInvalidChatStub(msg: Pick<ChatMessage, 'role' | 'content'>): b
 
 export function isRapidDuplicateMessage(
   candidate: Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp'>,
-  existing: Array<Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp'>>,
+  existing: Array<Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp' | 'channel'>>,
   windowMs = 15000
 ): boolean {
   const candidateText = String(candidate.content || '').trim();
@@ -132,6 +138,7 @@ export function isRapidDuplicateMessage(
   return existing.some((item) => {
     if (item.id === candidate.id) return true;
     if (item.role !== candidate.role) return false;
+    if ((item.channel ?? 'bastilla') !== (candidate.channel ?? 'bastilla')) return false;
     if (String(item.content || '').trim() !== candidateText) return false;
     const itemTime = Date.parse(item.timestamp);
     if (Number.isNaN(candidateTime) || Number.isNaN(itemTime)) return false;
@@ -152,7 +159,7 @@ export function deduplicateChatMessages(messages: ChatMessage[], windowMs = 1500
 export function listChatMessages(): ChatMessage[] {
   const rows = db
     .prepare(
-      `SELECT id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp
+      `SELECT id, role, content, channel, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp
        FROM chat_messages ORDER BY timestamp ASC, rowid ASC`
     )
     .all() as Array<Record<string, unknown>>;
@@ -161,6 +168,7 @@ export function listChatMessages(): ChatMessage[] {
     id: String(r.id),
     role: r.role === 'user' ? 'user' : 'assistant',
     content: String(r.content),
+    channel: r.channel === 'ars28' ? 'ars28' : 'bastilla',
     provider: r.provider ? String(r.provider) : undefined,
     modelId: r.model_id ? String(r.model_id) : undefined,
     requestedAgent: r.requested_agent ? String(r.requested_agent) : undefined,
@@ -180,12 +188,13 @@ export function saveChatMessage(msg: ChatMessage) {
   if (isInvalidChatStub(msg)) return;
   db.prepare(
     `INSERT OR REPLACE INTO chat_messages
-      (id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, role, content, channel, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     msg.id,
     msg.role,
     msg.content,
+    msg.channel ?? 'bastilla',
     msg.provider ?? null,
     msg.modelId ?? null,
     msg.requestedAgent ?? null,
@@ -206,8 +215,8 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
     const existing = listChatMessages();
     const stmt = db.prepare(
       `INSERT OR IGNORE INTO chat_messages
-        (id, role, content, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (id, role, content, channel, provider, model_id, requested_agent, fallback_used, fallback_reason, latency_ms, execution_details, timestamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const msg of clientMessages) {
       if (!msg || !msg.id || !msg.content || !msg.timestamp) continue;
@@ -218,6 +227,7 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
         msg.id,
         msg.role === 'user' ? 'user' : 'assistant',
         msg.content,
+        msg.channel ?? 'bastilla',
         msg.provider ?? null,
         msg.modelId ?? null,
         msg.requestedAgent ?? null,
@@ -252,7 +262,11 @@ export function checkpointDatabase() {
   };
 }
 
-export function clearChatMessages() {
+export function clearChatMessages(channel?: ChatChannel) {
+  if (channel) {
+    db.prepare('DELETE FROM chat_messages WHERE channel = ?').run(channel);
+    return;
+  }
   db.exec('DELETE FROM chat_messages');
 }
 

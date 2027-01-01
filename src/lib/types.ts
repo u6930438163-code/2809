@@ -177,10 +177,13 @@ export interface ExecutionDetail {
   output: string;
 }
 
+export type ChatChannel = 'bastilla' | 'ars28';
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  channel?: ChatChannel;
   provider?: string;
   modelId?: string;
   requestedAgent?: string;
