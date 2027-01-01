@@ -25,6 +25,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
 import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
+import type { ChatChannel } from './src/lib/types';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/subagentBridge';
 import { loadServerConfig, sanitizeOutput } from './server/config';
@@ -369,7 +370,7 @@ async function bootstrap() {
         res.status(400).json({ error: 'Kanał ARS28 obsługuje wyłącznie tekst.' });
         return;
       }
-      const channel = ars28Mode === true ? 'ars28' : 'bastilla';
+      const channel: ChatChannel = ars28Mode === true ? 'ars28' : 'bastilla';
       const safeClientId =
         typeof clientMessageId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(clientMessageId)
           ? clientMessageId
