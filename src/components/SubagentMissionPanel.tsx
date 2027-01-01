@@ -85,7 +85,7 @@ export function SubagentMissionPanel({
   const [newMemoryKey, setNewMemoryKey] = useState('');
   const [newMemoryValue, setNewMemoryValue] = useState('');
   const [savingMemory, setSavingMemory] = useState(false);
-  const [activeTab, setActiveTab] = useState<'console' | 'memory' | 'architecture'>('console');
+  const [activeTab, setActiveTab] = useState<'console' | 'memory' | 'architecture' | 'bzw'>('console');
 
   const profile = subagentStatus?.profile;
   const sovereignty = subagentStatus?.sovereignty;
@@ -375,7 +375,7 @@ export function SubagentMissionPanel({
       </div>
 
       {/* 3. Navigation Tabs within Mission Control */}
-      <div className="flex items-center gap-2 border-b border-slate-800">
+      <div className="flex items-center gap-2 border-b border-slate-800 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveTab('console')}
@@ -416,6 +416,20 @@ export function SubagentMissionPanel({
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>Suwerenność i Izolacja Sejfu</span>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('bzw')}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'bzw'
+              ? 'border-cyan-400 text-cyan-400'
+              : 'border-transparent text-slate-400 hover:text-white'
+          }`}
+        >
+          <div className="flex items-center gap-1.5">
+            <Cpu className="w-3.5 h-3.5" />
+            <span>Silnik Bez Wag (BZW-AI)</span>
           </div>
         </button>
       </div>
@@ -756,6 +770,9 @@ export function SubagentMissionPanel({
           </div>
         </div>
       )}
+
+      {/* TAB 4: Zero-Weight AI Lab */}
+      {activeTab === 'bzw' && <ZeroWeightAiLab />}
     </div>
   );
 }
