@@ -35,6 +35,16 @@ test('model can propose only ARS28, no unoffered tools and no forced migration p
  const r=await runAgentChatTurn({message:'ARS28 przeanalizuj abstrakcyjny graf, migrate oracle',history:[],operatorChat:true,geminiClient:stub});
  assert.equal(count,1);assert.equal(r.executionDetails.length,0);
 });
+test('ARS28 channel restricts every prompt to the bounded ARS28 tool family',async()=>{
+ let offered:string[]=[];
+ const stub={interactions:{create:async(req:{tools?:{name:string}[];system_instruction?:string})=>{
+  offered=req.tools?.map(tool=>tool.name)??[];
+  assert.match(req.system_instruction??'',/ARS28:/);
+  return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Podaj abstrakcyjny graf i cel.'};
+ }}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+ await runAgentChatTurn({message:'Sprawdź host i zaproponuj rozwiązanie.',history:[],operatorChat:true,ars28Mode:true,geminiClient:stub});
+ assert.deepEqual(offered,['ars28_verify','ars28_plan']);
+});
 test('MCP tool is real bounded local planner',async()=>{
  const r=await callMcpTool('ars28_plan',payload);
  assert.equal(r.ok,true);assert.equal((r.output as {bestScore:number}).bestScore,3);

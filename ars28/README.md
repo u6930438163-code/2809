@@ -35,6 +35,13 @@ bypassing the model. The authenticated text relay can use these explicit
 bounded data commands from the **current question**, not from attached context.
 The main backend must be restarted on the new commit before live use.
 
+The main chat also has a separate **ARS28** channel. It keeps its history apart
+from the standard operator chat and restricts every model-assisted request to
+`ars28_plan` and `ars28_verify`; supported exact status, plan, verification,
+and parameter requests run locally without a provider. Arbitrary text can be
+discussed or translated into the bounded ARS28 contract, but this channel does
+not expose host, shell, network, or deployment tools.
+
 ## Offline / CLI
 ```sh
 npm run ars28 -- inspect graph.json

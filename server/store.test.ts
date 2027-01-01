@@ -8,7 +8,7 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bastilla-store-test-'));
 process.env.BASTILLA_DATA_DIR = tempDir;
 
 test('syncClientChatMessages merges without duplicating and checkpointDatabase flushes WAL cleanly', async () => {
-  const { checkpointDatabase, saveChatMessage, syncClientChatMessages } = await import('./store');
+  const { checkpointDatabase, clearChatMessages, listChatMessages, saveChatMessage, syncClientChatMessages } = await import('./store');
 
   saveChatMessage({
     id: 'srv-1',
@@ -55,6 +55,21 @@ test('syncClientChatMessages merges without duplicating and checkpointDatabase f
 
   assert.equal(duplicateMerged.inserted, 0);
   assert.equal(duplicateMerged.messages.length, 2);
+
+  const channelMessage = syncClientChatMessages([
+    {
+      id: 'ars28-1',
+      role: 'user',
+      content: 'Existing server message',
+      channel: 'ars28',
+      timestamp: '2026-12-28T10:00:00.000Z',
+    },
+  ]);
+  assert.equal(channelMessage.inserted, 1);
+  assert.equal(channelMessage.messages.find((message) => message.id === 'ars28-1')?.channel, 'ars28');
+  clearChatMessages('ars28');
+  assert.equal(listChatMessages().some((message) => message.channel === 'ars28'), false);
+  assert.equal(listChatMessages().length, 2);
 
   const ck = checkpointDatabase();
   assert.equal(ck.walCheckpointed, true);
