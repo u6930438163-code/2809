@@ -128,7 +128,7 @@ export function isInvalidChatStub(msg: Pick<ChatMessage, 'role' | 'content'>): b
 }
 
 export function isRapidDuplicateMessage(
-  candidate: Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp'>,
+  candidate: Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp' | 'channel'>,
   existing: Array<Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp' | 'channel'>>,
   windowMs = 15000
 ): boolean {
