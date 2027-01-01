@@ -294,7 +294,7 @@ export function AgentChatPanel({
 
       {channel === 'ars28' && (
         <div role="note" className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs text-amber-200">
-          Dowolny tekst możesz opisać w tym kanale; dostępne są wyłącznie ograniczone narzędzia ARS28. Brak terminala, powłoki i działań na hoście. Naturalny język może wymagać modelu Gemini; polecenia `ARS28 status`, `ARS28 verify {...}` i `ARS28 {...}` są liczone lokalnie.
+          Dowolny tekst możesz opisać w tym kanale; dostępne są wyłącznie ograniczone narzędzia ARS28. Brak terminala, powłoki i działań na hoście. Naturalny język może wymagać modelu Gemini; polecenia `ARS28 status`, `ARS28 verify &#123;...&#125;` i `ARS28 &#123;...&#125;` są liczone lokalnie.
         </div>
       )}
 
