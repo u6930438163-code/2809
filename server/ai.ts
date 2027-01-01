@@ -1,3 +1,4 @@
+import {callArs28Socket} from '../ars28-os/socket-client';
 import { diagnosePlusGmail, parseGmailDiagnostic } from './plusGmail';
 import {
   executePublicPing,
@@ -859,14 +860,15 @@ export async function runAgentChatTurn(params: {
   const ars28Intent = params.operatorChat === true && params.allowTools !== false && ars28DigitalIntent(params.message);
   const ars28Started = Date.now();
   const parameterRequest = ars28ParameterQuestion(ars28Question);
+  const nativeArs28Result = await callArs28Socket(ars28Question);
   const ars28Result = parameterRequest
     ? { ok: true, ...(await inspectArs28Parameters({ configured: Boolean(cfg.geminiApiKey), verification: cachedVerification })) }
-    : explicitArs28Question(ars28Question);
+    : nativeArs28Result ?? explicitArs28Question(ars28Question);
   if (ars28Result !== null) {
     const content = JSON.stringify(ars28Result);
     return {
       content,
-      provider: 'Local ARS28 digital relation engine',
+      provider: nativeArs28Result ? 'ARS28-OS local systemd socket' : 'Local ARS28 digital relation engine',
       modelId: 'none (deterministic computation)',
       requestedAgent: 'Bastilla Mitek · ARS28',
       fallbackUsed: false,
@@ -878,7 +880,7 @@ export async function runAgentChatTurn(params: {
         {
           tool: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
           command: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
-          hostId: 'application-host',
+          hostId: nativeArs28Result ? 'ars28-os-local-socket' : 'application-host',
           exitCode: ars28Result.ok ? 0 : 1,
           durationMs: Date.now() - ars28Started,
           output: content,

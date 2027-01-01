@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reads one JSON request from stdin; no filesystem or network actions.
+exec /usr/bin/node /usr/libexec/ars28-os/daemon.cjs --stdio

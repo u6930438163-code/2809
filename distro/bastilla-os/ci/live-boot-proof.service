@@ -2,7 +2,8 @@
 Description=Bastilla live VM boot proof (no jobs, read-only status)
 ConditionKernelCommandLine=boot=live
 ConditionVirtualization=qemu
-After=bastilla-autonomous.service dbus.service
+After=bastilla-autonomous.service dbus.service ars28-os.socket
+Wants=ars28-os.socket
 ConditionPathExists=/dev/ttyS1
 
 [Service]
@@ -11,6 +12,7 @@ ExecStart=/usr/libexec/bastilla-live-boot-proof
 TimeoutStartSec=240
 User=bastilla-autonomous
 Group=bastilla-autonomous
+SupplementaryGroups=ars28-client
 # Dedicated UART, not the serial console/getty. No terminal input.
 StandardInput=null
 StandardOutput=tty

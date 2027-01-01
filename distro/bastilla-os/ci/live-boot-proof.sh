@@ -20,6 +20,26 @@ while [ "$i" -lt 16 ]; do
     if response=$(timeout -k 1s 5s /usr/bin/python3 /usr/libexec/bastilla-autonomous.py status 2>/dev/null); then
       last=daemon-status-invalid
       if printf '%s' "$response" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is True and r["scheduler_running"] is True and r["concurrency_limit"] == 2' 2>/dev/null; then
+        # Prove the actual socket-activated native reasoning service too.
+        if ! timeout -k 1s 5s /usr/bin/python3 - <<'PYARS'
+import socket,json
+with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+    s.settimeout(4)
+    q='ARS28 verify '+json.dumps({'tasks':[{'id':'boot','kind':'linear','input':{'a':3,'b':5,'c':2}}]})
+    s.connect('/run/ars28-os.sock')
+    s.sendall((json.dumps({'question':q})+'\n').encode())
+    data=b''
+    while not data.endswith(b'\n'):
+        chunk=s.recv(4096)
+        if not chunk: break
+        data+=chunk
+        assert len(data)<65536
+    r=json.loads(data)
+    assert r['ok'] is True and r['answers']['boot']=='-1'
+PYARS
+        then fail ars28-socket-proof;fi
+        systemctl is-active --quiet ars28-os.service || fail ars28-service-inactive
+        printf 'ARS28_NATIVE_PROOF_V1 socket=ok answer=-1\n'
         mode=bios
         [ ! -d /sys/firmware/efi ] || mode=uefi
         printf 'BASTILLA_BOOT_PROOF_V1 mode=%s kernel=%s pid1=systemd daemon=ipc-ok boot_id=%s\n' \

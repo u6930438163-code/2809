@@ -9,10 +9,15 @@ bash "$here/build.sh" check --output "$tmp/never-created" | grep -q '^CHECK_OK'
 if bash "$here/build.sh" check --profile bad >/dev/null 2>&1; then echo 'Invalid profile passed' >&2; exit 1; fi
 if bash "$here/build.sh" check --base-sha512 bad >/dev/null 2>&1; then echo 'Invalid digest passed' >&2; exit 1; fi
 bash "$here/build-core-deb.sh" --output "$tmp/deb" >/dev/null
-deb="$tmp/deb/bastilla-os-core_2810.0.1~exp1_all.deb"
+deb="$tmp/deb/bastilla-os-core_2810.0.2~ars28_all.deb"
 [[ $(dpkg-deb -f "$deb" Package) == bastilla-os-core ]]
 dpkg-deb -x "$deb" "$tmp/extracted"
 test -x "$tmp/extracted/usr/libexec/bastilla-autonomous.py"
+test -x "$tmp/extracted/usr/bin/ars28ctl"
+test -s "$tmp/extracted/usr/libexec/ars28-os/daemon.cjs"
+test -s "$tmp/extracted/usr/lib/systemd/system/ars28-os.service"
+printf '%s\n' '{"question":"ARS28 verify {\"tasks\":[{\"id\":\"a\",\"kind\":\"linear\",\"input\":{\"a\":3,\"b\":5,\"c\":2}}]}"}' | node "$tmp/extracted/usr/libexec/ars28-os/daemon.cjs" --stdio | grep -q '"a":"-1"'
+
 grep -Fq '/usr/libexec/bastilla-autonomous.py' "$tmp/extracted/usr/lib/systemd/system/bastilla-autonomous.service"
 grep -Fq 'PermitRootLogin no' "$tmp/extracted/etc/ssh/sshd_config.d/00-bastilla-security.conf"
 grep -Fxq 'ID=debian' "$tmp/extracted/usr/share/bastilla-os/os-release"

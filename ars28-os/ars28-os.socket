@@ -1,0 +1,10 @@
+[Unit]
+Description=ARS28-OS local reasoning socket
+[Socket]
+ListenStream=/run/ars28-os.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=ars28-client
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

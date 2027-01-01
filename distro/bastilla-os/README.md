@@ -1,4 +1,4 @@
-# Bastilla OS 2810 — experimental Debian 13 derivative
+# ARS28-OS / Bastilla OS 2810 — experimental Debian 13 derivative
 
 This directory builds actual Debian 13 (trixie) **amd64** operating-system artifacts.
 It is not a browser-based imitation of Linux. It uses Debian's signed package archives,
@@ -35,8 +35,8 @@ From the repository root on Debian:
 
     bash distro/bastilla-os/build.sh check
     bash distro/bastilla-os/build-core-deb.sh --output "$PWD/build/deb"
-    dpkg-deb --info 'build/deb/bastilla-os-core_2810.0.1~exp1_all.deb'
-    dpkg-deb --contents 'build/deb/bastilla-os-core_2810.0.1~exp1_all.deb'
+    dpkg-deb --info 'build/deb/bastilla-os-core_2810.0.2~ars28_all.deb'
+    dpkg-deb --contents 'build/deb/bastilla-os-core_2810.0.2~ars28_all.deb'
     bash distro/bastilla-os/test-build.sh
 
 The DEB requires the actual deploy/daemon/bastilla-autonomous.py and
@@ -159,3 +159,17 @@ References: [Debian trixie live-build config](https://manpages.debian.org/trixie
 [Debian Live Manual](https://live-team.pages.debian.net/live-manual/html/live-manual.en.html),
 [virt-resize](https://manpages.debian.org/trixie/guestfs-tools/virt-resize.1.en.html),
 [virt-customize](https://manpages.debian.org/trixie/guestfs-tools/virt-customize.1.en.html).
+
+
+## ARS28-OS stage 1
+The core DEB now also installs the actual compiled ARS28-VERIFIED engine, a
+local socket-activated process and AACS negative-evidence cache. The existing
+Debian base, original daemon, existing operator UI and rollback path remain.
+Install Debian esbuild and Node.js for a rootless package build (or use the
+repo's lockfile dependency). It is not a new kernel or a simulation of one.
+Run `ars28ctl` with a single JSON request on standard input, for example
+`printf '%s\n' '{"question":"ARS28 status"}' | ars28ctl`.
+On a real provisioned host the backend has access through the restricted
+Unix socket. Rootless managed environments may prohibit even socket binding;
+the GitHub test requires a real Unix socket and does not skip on EPERM.
+The ISO build must be observed separately; source checks do not prove boot.

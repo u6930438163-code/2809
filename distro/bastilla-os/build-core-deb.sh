@@ -15,13 +15,21 @@ unit="$repo/deploy/systemd/bastilla-autonomous.service"
 command -v dpkg-deb >/dev/null || { echo 'Install Debian dpkg-dev/dpkg.' >&2; exit 3; }
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-artifact="$out/bastilla-os-core_2810.0.1~exp1_all.deb"
+artifact="$out/bastilla-os-core_2810.0.2~ars28_all.deb"
 [[ ! -e $artifact && ! -L $artifact ]] || { echo "Refusing overwrite: $artifact" >&2; exit 4; }
 stage=$(mktemp -d -- "$out/.bastilla-core.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 pkg="$stage/pkg"
+if command -v esbuild >/dev/null; then bundler=$(command -v esbuild)
+elif [[ -x "$repo/node_modules/@esbuild/linux-x64/bin/esbuild" ]]; then bundler="$repo/node_modules/@esbuild/linux-x64/bin/esbuild"
+else echo 'Missing esbuild: install Debian esbuild or use the locked npm dependencies' >&2; exit 3; fi
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/libexec" "$pkg/usr/lib/systemd/system" "$pkg/usr/lib/sysusers.d" "$pkg/usr/share/doc/bastilla-os-core"
 cp -a -- "$here/rootfs/." "$pkg/"
+mkdir -p "$pkg/usr/libexec/ars28-os" "$pkg/usr/bin"
+"$bundler" "$repo/ars28-os/daemon.ts" --bundle --platform=node --format=cjs --target=node20 --outfile="$pkg/usr/libexec/ars28-os/daemon.cjs"
+install -m 0755 "$repo/ars28-os/ars28ctl" "$pkg/usr/bin/ars28ctl"
+install -m 0644 "$repo/ars28-os/ars28-os.service" "$repo/ars28-os/ars28-os.socket" "$pkg/usr/lib/systemd/system/"
+printf '%s\n' 'g ars28-client -' > "$pkg/usr/lib/sysusers.d/ars28-client.conf"
 install -m 0755 "$daemon" "$pkg/usr/libexec/bastilla-autonomous.py"
 sed 's@/usr/local/libexec/bastilla-autonomous.py@/usr/libexec/bastilla-autonomous.py@g' "$unit" > "$pkg/usr/lib/systemd/system/bastilla-autonomous.service"
 chmod 0644 "$pkg/usr/lib/systemd/system/bastilla-autonomous.service"
@@ -31,12 +39,12 @@ u bastilla-autonomous - "Bastilla OS local autonomous service" /var/lib/bastilla
 SYSUSER
 cat > "$pkg/DEBIAN/control" <<'CONTROL'
 Package: bastilla-os-core
-Version: 2810.0.1~exp1
+Version: 2810.0.2~ars28
 Section: admin
 Priority: optional
 Architecture: all
 Maintainer: Bastilla OS Project <u6930438163-code@users.noreply.github.com>
-Depends: python3 (>= 3.11), systemd, init-system-helpers, ca-certificates
+Depends: python3 (>= 3.11), nodejs (>= 20), systemd, init-system-helpers, ca-certificates
 Description: Bastilla OS 2810 local daemon and Debian 13 derivative identity
  Experimental identity, local-only autonomous service, and protective defaults.
  The package does not configure paid inference APIs or embed access credentials.
@@ -51,7 +59,7 @@ cat > "$pkg/DEBIAN/postinst" <<'POST'
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
-    systemd-sysusers /usr/lib/sysusers.d/bastilla-autonomous.conf
+    systemd-sysusers /usr/lib/sysusers.d/bastilla-autonomous.conf /usr/lib/sysusers.d/ars28-client.conf
     # Keep upstream ID=debian and VERSION_ID=13 for tooling compatibility.
     # An administrator's existing regular /etc/os-release is never overwritten.
     if [ ! -e /etc/os-release ] || [ -L /etc/os-release ]; then
@@ -63,6 +71,10 @@ if [ "$1" = configure ]; then
         deb-systemd-helper enable bastilla-autonomous.service >/dev/null
     fi
     deb-systemd-helper update-state bastilla-autonomous.service >/dev/null || true
+    if deb-systemd-helper was-enabled ars28-os.socket; then
+        deb-systemd-helper enable ars28-os.socket >/dev/null
+    fi
+    deb-systemd-helper update-state ars28-os.socket >/dev/null || true
     if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
 fi
 exit 0
@@ -71,7 +83,7 @@ cat > "$pkg/DEBIAN/prerm" <<'PRERM'
 #!/bin/sh
 set -e
 if [ "$1" = remove ]; then
-    if [ -d /run/systemd/system ]; then deb-systemd-invoke stop bastilla-autonomous.service >/dev/null || true; fi
+    if [ -d /run/systemd/system ]; then deb-systemd-invoke stop bastilla-autonomous.service ars28-os.service ars28-os.socket >/dev/null || true; fi
     # Restore a generated identity only if it is byte-identical; preserve user edits.
     if [ -f /etc/os-release ] && [ ! -L /etc/os-release ] &&
         cmp -s /etc/os-release /usr/share/bastilla-os/os-release &&
@@ -85,7 +97,7 @@ PRERM
 cat > "$pkg/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
 set -e
-if [ "$1" = purge ]; then deb-systemd-helper purge bastilla-autonomous.service >/dev/null || true; fi
+if [ "$1" = purge ]; then deb-systemd-helper purge bastilla-autonomous.service ars28-os.socket >/dev/null || true; fi
 if [ "$1" = remove ] || [ "$1" = purge ]; then
     if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
 fi

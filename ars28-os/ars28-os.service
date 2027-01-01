@@ -1,0 +1,25 @@
+[Unit]
+Description=ARS28-OS native verified reasoning daemon
+Requires=ars28-os.socket
+After=ars28-os.socket
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/node /usr/libexec/ars28-os/daemon.cjs
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=128M
+TasksMax=32
+UMask=0077

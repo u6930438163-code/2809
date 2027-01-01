@@ -16,11 +16,13 @@ MAX_LOG = 32 * 1024 * 1024
 
 def proof(log, mode, kernel_log):
     matches = list(PROOF.finditer(log))
+    if len(re.findall(rb"^ARS28_NATIVE_PROOF_V1 socket=ok answer=-1\r?$", log, re.M)) != 1:
+        return None
     if len(matches) != 1 or matches[0][1].decode() != mode or b"Linux version " not in kernel_log:
         return None
     match = matches[0]
     return {"firmware": mode, "kernel": match[2].decode(), "pid1": "systemd",
-            "daemon_ipc": "ok", "boot_id": match[3].decode()}
+            "daemon_ipc": "ok", "ars28_socket": "ok", "boot_id": match[3].decode()}
 
 
 def digest(path):

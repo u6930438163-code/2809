@@ -1,8 +1,10 @@
 name: Bastilla Debian distribution
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ars28-os-migration]
     paths:
+      - 'ars28-os/**'
+      - 'ars28/**'
       - 'distro/bastilla-os/**'
       - 'deploy/daemon/**'
       - 'deploy/systemd/bastilla-autonomous.service'
@@ -16,6 +18,8 @@ on:
       - '.github/workflows/bastilla-distro.yml'
   pull_request:
     paths:
+      - 'ars28-os/**'
+      - 'ars28/**'
       - 'distro/bastilla-os/**'
       - 'deploy/daemon/**'
       - 'deploy/systemd/bastilla-autonomous.service'
@@ -74,9 +78,15 @@ jobs:
           if [[ "$TRIGGER" == workflow_dispatch ]]; then
             [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
             test "$REQUESTED_SHA" = "$FIXED_SHA"
-            test "$GITHUB_REF" = refs/heads/main
+            [[ "$GITHUB_REF" = refs/heads/main || "$GITHUB_REF" = refs/heads/feature/ars28-os-migration ]]
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit
       - run: |
+          npm run lint
+          ARS28_SOCKET_TEST_REQUIRED=1 node --import tsx --test ars28/*.test.ts ars28-os/*.test.ts server/ars28.test.ts
           bash distro/bastilla-os/build.sh check
           export PYTHONDONTWRITEBYTECODE=1
           for component in distro/bastilla-os/ci deploy/daemon command-engine backup knowledge-engine kernel; do
@@ -86,10 +96,10 @@ jobs:
           bash -n migration/check_debian_host.sh
 
   build_iso:
-    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_iso)) && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
+    if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_iso)) && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/ars28-os-migration') && github.event.repository.private == false }}
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -104,19 +114,27 @@ jobs:
           test "$(git rev-parse HEAD)" = "$FIXED_SHA"
           test "$(df --output=avail -BG . | tail -1 | tr -dc '0-9')" -ge 10
           mkdir "$RUNNER_TEMP/bastilla-out" "$RUNNER_TEMP/bastilla-src"
-          git archive "$FIXED_SHA" distro/bastilla-os deploy/daemon/bastilla-autonomous.py deploy/systemd/bastilla-autonomous.service | tar -xf - -C "$RUNNER_TEMP/bastilla-src"
+          git archive "$FIXED_SHA" distro/bastilla-os ars28 ars28-os deploy/daemon/bastilla-autonomous.py deploy/systemd/bastilla-autonomous.service | tar -xf - -C "$RUNNER_TEMP/bastilla-src"
           timeout 43m docker run --rm --privileged --platform linux/amd64 \
             -v "$RUNNER_TEMP/bastilla-src:/source:ro" \
             -v "$RUNNER_TEMP/bastilla-out:/output" "$DEBIAN_IMAGE" bash -euc '
               apt-get -o Acquire::Retries=2 update
               apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
                 live-build debootstrap xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin \
-                isolinux syslinux-common debian-archive-keyring ca-certificates
+                isolinux syslinux-common debian-archive-keyring ca-certificates esbuild nodejs
               cp -a /source /work
               cd /work
               bash distro/bastilla-os/build.sh iso --profile core --output /output --confirm-disposable-host
             '
           printf '%s\n' "$FIXED_SHA" > "$RUNNER_TEMP/bastilla-out/git-revision.txt"
+      - name: Boot exact ISO in isolated BIOS and UEFI QEMU guests
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+          root="$RUNNER_TEMP/bastilla-out"
+          python3 distro/bastilla-os/ci/boot_smoke.py "$root/bastilla-os-2810-amd64.iso" "$root/boot-proof"
+          cat "$root/boot-proof/boot-report.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Generate ISO SBOM and audit Debian CVEs
         run: |
           set -euo pipefail

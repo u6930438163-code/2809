@@ -9,3 +9,20 @@ The distribution image/core package and the web application are separate deploya
 5. Keep the durable state in `/var/lib/bastilla-os`, use the dedicated backup/recovery utility before any upgrade, and verify the actual provider, model and relay separately. Revert the symlink to the previous verified release and restart if compatible with data schema; restore a separate verified snapshot if an incompatible schema migration occurred. No local code or CI result proves that a production host exists.
 
 The opt-in evolution supervisor performs only bounded local regression experiments and cannot install packages, change its permissions or publish code. The owner-controlled package/service administration engine is a separate local interface with explicit permission gates. No OpenAI API billing, Workers AI or Ollama are activated.
+
+## ARS28-OS migration stage
+Install the verified new core Debian package on a disposable Debian 13 first.
+The package installs a socket-activated `ars28-os.service` with an unprivileged,
+network-isolated process and `/run/ars28-os.sock` restricted to `ars28-client`.
+The backend service has the supplementary client group and the fixed socket path.
+When the socket is unavailable (such as AI Studio), explicit `ARS28 verify`
+falls back to the same in-process solver with the application-host receipt;
+it does not report systemd or Linux host capabilities falsely.
+The existing web UI is preserved and shows proof details for actual execution
+receipts. Ordinary natural language still uses the existing authorized pipeline.
+No cached HOLD status grants or denies authorization: AACS remembers only
+exact deterministic invalid inputs for 60 seconds, and reevaluates changes.
+Before migrating, export the authorized state and make a verified WAL-consistent
+backup; restore only to a separate disposable instance and compare counts.
+Keep the existing URL/host and previous release untouched until an actual owner
+VM and end-to-end migration test succeed.

@@ -26,6 +26,8 @@ const QUICK_PROMPTS = [
   'Cześć Bastilla, jak się masz? Opowiedz krótko, na jakim silniku teraz działasz.',
   'Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.',
   'Uruchom diagnostykę ARS-360 Kobayashi Maru V4 i wskaż aktualny stan systemu.',
+  'ARS28 status',
+  'ARS28 verify {"tasks":[{"id":"test","kind":"linear","input":{"a":3,"b":5,"c":2}}]}',
 ];
 
 function formatInlineMarkdown(text: string) {
@@ -50,6 +52,22 @@ function formatInlineMarkdown(text: string) {
     }
     return part;
   });
+}
+
+function Ars28ProofCard({message}:{message:ChatMessage}) {
+  if(message.role!=='assistant'||!message.executionDetails?.some(d=>d.tool==='ars28_verify'&&d.exitCode===0))return null;
+  try {
+    const x=JSON.parse(message.content);
+    if(x.ok!==true||x.engine!=='ARS28-VERIFIED'||!Array.isArray(x.records))return null;
+    return <section className="my-2 rounded border border-emerald-800/60 bg-emerald-950/20 p-3" aria-label="Weryfikacja ARS28">
+      <div className="text-xs font-mono text-emerald-300">ARS28 · Weryfikacja zadania</div>
+      {x.records.slice(0,7).map((r:any,i:number)=><details key={i} className="mt-2 text-xs">
+        <summary className="cursor-pointer text-slate-200">{String(r.id)}: <strong>{String(r.answer)}</strong></summary>
+        <p className="mt-1 text-slate-400">{Array.isArray(r.proofPath)?r.proofPath.map(String).join(' → '):'Brak ścieżki'} · {String(r.evidence)}</p>
+      </details>)}
+      <p className="mt-2 text-[11px] text-slate-400">Obliczenia deterministyczne na dostarczonych danych; bez zmian wag modelu.</p>
+    </section>;
+  }catch{return null;}
 }
 
 function FormattedMessage({ content }: { content: string }) {
@@ -366,6 +384,7 @@ export function AgentChatPanel({
                   </span>
                 </div>
 
+                <Ars28ProofCard message={msg} />
                 <FormattedMessage content={msg.content} />
                 {msg.role === 'assistant' && msg.content && <PdfStudio text={msg.content} />}
                 {lastReply?.id === msg.id &&
