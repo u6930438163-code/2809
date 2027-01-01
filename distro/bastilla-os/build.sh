@@ -150,7 +150,8 @@ publish() {
   ln -- "$file" "$output/$name"
   printf '%s\n' "BUILT (not boot-tested): $output/$name"
 }
-core_deb=$("$here/build-core-deb.sh" --output "$stage")
+# Scripts in source archives may have mode 0644; invoke the known build script through Bash.
+core_deb=$(bash "$here/build-core-deb.sh" --output "$stage")
 build_iso() {
   local build="$stage/live-build" iso inv name=bastilla-os-2810-amd64.iso
   mkdir -p "$build"
