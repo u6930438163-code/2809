@@ -19,6 +19,7 @@ import type { SubagentDispatchMode, SubagentDispatchStatus } from '../../server/
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
 import type { VesselBridgeStatus } from '../../server/vesselBridge';
 import type { Priorytet0Verification } from '../lib/types';
+import { ZeroWeightAiLab } from './ZeroWeightAiLab';
 
 interface SubagentMissionPanelProps {
   subagentStatus: SubagentStatusSnapshot | null;
