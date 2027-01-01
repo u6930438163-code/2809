@@ -1,0 +1,83 @@
+name: Save verified ARS28 ISO in repository Releases
+on:
+  push:
+    branches: [feature/ars28-os-migration]
+    paths: ['.github/workflows/ars28-owner-iso-release.yml']
+permissions: {}
+concurrency:
+  group: ars28-owner-iso-release-20270101
+  cancel-in-progress: false
+jobs:
+  wait_for_verified_build:
+    if: ${{ github.repository == 'u6930438163-code/2809' && github.event.repository.private == false && github.event.head_commit.message == 'Store owner-requested verified ISO in draft release' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: u6930438163-code/2809
+    steps:
+      - name: Wait for exact approved build
+        run: |
+          set -euo pipefail
+          timeout 35m gh run watch 53067654242 --exit-status --interval 20
+          gh run view 53067654242 --json headSha,status,conclusion --jq 'select(.headSha == "6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0" and .status == "completed" and .conclusion == "success") | .headSha' | grep -Fx 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0
+  save_private_draft:
+    needs: wait_for_verified_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: u6930438163-code/2809
+    steps:
+      - name: Download single verified artifact and check exact image
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/verified-iso"
+          mkdir "$dir"
+          gh run download 53067654242 --name experimental-bastilla-iso-6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0 --dir "$dir"
+          cd "$dir"
+          test "$(cat git-revision.txt)" = 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0
+          test "$(stat -c %s bastilla-os-2810-amd64.iso)" -lt 2147483648
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re
+          root=pathlib.Path('.')
+          expected={'bastilla-os-2810-amd64.iso','bastilla-os-2810-amd64.iso.packages.tsv','sbom.cdx.json','debian-cve.json','git-revision.txt','debian-tracker.sha256'}
+          rows={}
+          for line in (root/'SHA256SUMS').read_text().splitlines():
+              m=re.fullmatch(r'([0-9a-f]{64})  ([a-z0-9_.-]+)',line)
+              assert m and m[2] not in rows
+              rows[m[2]]=m[1]
+          assert set(rows)==expected
+          for name,digest in rows.items():
+              p=root/name
+              assert p.is_file() and not p.is_symlink()
+              with p.open('rb') as f:
+                  assert hashlib.file_digest(f,'sha256').hexdigest()==digest
+          proof=json.loads((root/'boot-proof/boot-report.json').read_text())
+          assert proof['status']=='EXPERIMENTAL_LIVE_BOOT_VERIFIED' and proof['boot_verified'] is True
+          assert proof['iso_sha256']==rows['bastilla-os-2810-amd64.iso']
+          assert {g['firmware'] for g in proof['guests']}=={'bios','uefi'}
+          assert all(g['ars28_socket']=='ok' and g['daemon_ipc']=='ok' for g in proof['guests'])
+          print('VERIFIED_ISO_SHA256',proof['iso_sha256'])
+          PY
+      - name: Save as owner-accessible draft release (not public or stable)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-iso"
+          tag=ars28-os-2810-core-20270101
+          # Never replace any release, including a previous draft.
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > "$RUNNER_TEMP/existing-tags"
+          if grep -Fxq "$tag" "$RUNNER_TEMP/existing-tags"; then
+            echo "Release already exists; refusing overwrite"
+            exit 1
+          fi
+          gh release create "$tag" --draft --prerelease --target 6e5efb302837e1c666ffe6bbbb7ce4220cfaa5c0 \
+            --title "ARS28-OS 2810 Live Core — Debian 13 (experimental)" \
+            --notes "Owner test image only. BIOS and UEFI Live boot, systemd, daemon IPC, ARS28 and Debian package CVE gate verified in Actions run 53067654242. Installation, Secure Boot, graphical desktop and VirtualBox have not been verified. Not a stable public release. Use a disposable VM and verify SHA256SUMS." \
+            bastilla-os-2810-amd64.iso SHA256SUMS bastilla-os-2810-amd64.iso.packages.tsv sbom.cdx.json debian-cve.json git-revision.txt debian-tracker.sha256 boot-proof/boot-report.json
+          gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="ars28-os-2810-core-20270101") | {html_url,draft,prerelease,assets:[.assets[]|{name,size,state,digest}]}'
