@@ -30,6 +30,7 @@ import type {
   AcceptanceSuiteResult,
   Ars360Report,
   Audit2809Report,
+  ChatChannel,
   ChatMessage,
   InfrastructureProfile,
   Priorytet0Verification,
@@ -58,6 +59,7 @@ export default function App() {
 
   // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
   const [section, setSection] = useState<ActiveSection>('chat');
+  const [chatChannel, setChatChannel] = useState<ChatChannel>('bastilla');
   const [conversationMode, setConversationMode] = useState<'main' | PrivateConversationMode>('main');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -407,7 +409,7 @@ export default function App() {
     } finally { continuing.current=null;setExpanding(false); }
   };
 
-  const handleSendMessage = async (text: string, image?:File) => {
+  const handleSendMessage = async (text: string, image?:File, channel: ChatChannel = chatChannel) => {
     const trimmed = text.trim();
     if (!trimmed || sendingChatRef.current || continuing.current) return;
     setContinuationNote('');
@@ -417,17 +419,19 @@ export default function App() {
       id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
       content: image?'[Obraz Vision] '+trimmed:trimmed,
+      channel,
       timestamp: new Date().toISOString(),
     };
     const cleanHistory = messages
       .filter(
         (m) =>
+          (m.channel ?? 'bastilla') === channel &&
           m.content.trim().length > 0 &&
           m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
           !m.content.trim().startsWith('Błąd wykonania:')
       )
       .slice(-14)
-      .map((m) => ({ role: m.role, content: m.content.slice(-16000) }));
+      .map((m) => ({ role: m.role, content: m.content.slice(-16000), channel }));
 
     setMessages((prev) => [...prev, userMsg]);
     setSendingChat(true);
@@ -448,6 +452,7 @@ export default function App() {
           message: trimmed,
           history: cleanHistory,
           clientMessageId: userMsg.id,
+          ars28Mode: channel === 'ars28',
           ...(vision?{vision}:{}),
         }),
       });
@@ -460,6 +465,7 @@ export default function App() {
         id: data.assistantMessage?.id || `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
         content: data.content,
+        channel,
         provider: data.provider,
         modelId: data.modelId,
         requestedAgent: data.requestedAgent,
@@ -501,6 +507,7 @@ export default function App() {
         id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
         content: `Błąd wykonania: ${err instanceof Error ? err.message : 'Nieznany błąd'}`,
+        channel: chatChannel,
         provider: 'System Error',
         modelId: 'none',
         timestamp: new Date().toISOString(),
@@ -513,10 +520,26 @@ export default function App() {
     }
   };
 
-  const handleClearChat = async () => {
+  const handleClearChat = async (channel: ChatChannel = chatChannel) => {
     continuing.current?.abort();
-    setMessages([]);
-    await apiFetch('/api/chat', { method: 'DELETE' }).catch(() => {});
+    try {
+      const response = await apiFetch(`/api/chat?channel=${channel}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error(`HTTP_${response.status}`);
+      setMessages((prev) => prev.filter((message) => (message.channel ?? 'bastilla') !== channel));
+    } catch (error) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          content: `Nie udało się wyczyścić historii kanału: ${error instanceof Error ? error.message : 'UNKNOWN_ERROR'}`,
+          channel,
+          provider: 'System Error',
+          modelId: 'none',
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    }
   };
 
   const handleExportMigrationState = async () => {
@@ -829,15 +852,17 @@ export default function App() {
         {section === 'chat' && conversationMode !== 'main' && <PrivateConversationPanel key={conversationMode} mode={conversationMode} />}
         {section === 'chat' && conversationMode === 'main' && (
           <AgentChatPanel
-            messages={messages}
+            messages={messages.filter((message) => (message.channel ?? 'bastilla') === chatChannel)}
             verification={verification}
             subagentStatus={subagentStatus}
+            channel={chatChannel}
+            onChannelChange={setChatChannel}
             sending={sendingChat || expanding}
             expanding={expanding}
             note={continuationNote}
             onContinue={msg=>void extendReply(msg)}
             onStop={()=>continuing.current?.abort()}
-            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
+            onSendMessage={(txt,image,channel) => void handleSendMessage(txt,image,channel)}
             onVerificationUpdated={(v) => setVerification(v)}
             onClearHistory={() => void handleClearChat()}
           />
