@@ -600,7 +600,7 @@ export async function callMcpTool(
     name !== 'pdf_generate' &&
     name !== 'system_2810_status' &&
     name !== 'distribution_status' &&
-    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' &&
+    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' && name !== 'ars28_verify' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
     name !== 'abarkus_query' &&
@@ -625,6 +625,10 @@ export async function callMcpTool(
   }
 
   switch (name) {
+    case 'ars28_verify': {
+      const output = verifyReasoning(args);
+      return { ok: output.ok, output, durationMs: Date.now() - started, hostId: 'application-host', exitCode: output.ok ? 0 : 1, command: name };
+    }
     case 'ars28_plan': {
       const output = planArs28(args);
       return { ok: output.ok, output, durationMs: Date.now() - started, hostId: 'application-host', exitCode: output.ok ? 0 : 1, command: name };
