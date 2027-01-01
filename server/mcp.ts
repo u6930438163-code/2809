@@ -1,3 +1,4 @@
+import { ARS28_VERIFY_SCHEMA, verifyReasoning } from '../ars28/verified';
 import { ARS28_SCHEMA, planArs28 } from '../ars28/chat';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
