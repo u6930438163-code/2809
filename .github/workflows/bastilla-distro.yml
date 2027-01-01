@@ -153,9 +153,21 @@ jobs:
           root="$RUNNER_TEMP/bastilla-out"
           if [[ -f "$root/SHA256SUMS" ]]; then cat "$root/SHA256SUMS" | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_iso }}
+        # Explicit owner-requested one-time push, or manual opt-in. No uploads on ordinary pushes.
+        if: ${{ success() && github.event.repository.private == false && ((github.event_name == 'workflow_dispatch' && inputs.upload_iso) || (github.event_name == 'push' && github.ref == 'refs/heads/feature/ars28-os-migration' && github.event.head_commit.message == 'Build one-time approved ARS28 Core ISO download')) }}
         with:
           name: experimental-bastilla-iso-${{ github.sha }}
-          path: ${{ runner.temp }}/bastilla-out/
+          path: |
+            ${{ runner.temp }}/bastilla-out/bastilla-os-2810-amd64.iso
+            ${{ runner.temp }}/bastilla-out/bastilla-os-2810-amd64.iso.sha256
+            ${{ runner.temp }}/bastilla-out/bastilla-os-2810-amd64.iso.packages.tsv
+            ${{ runner.temp }}/bastilla-out/bastilla-os-2810-amd64.iso.build-info.txt
+            ${{ runner.temp }}/bastilla-out/SHA256SUMS
+            ${{ runner.temp }}/bastilla-out/sbom.cdx.json
+            ${{ runner.temp }}/bastilla-out/debian-cve.json
+            ${{ runner.temp }}/bastilla-out/git-revision.txt
+            ${{ runner.temp }}/bastilla-out/debian-tracker.sha256
+            ${{ runner.temp }}/bastilla-out/boot-proof/boot-report.json
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
