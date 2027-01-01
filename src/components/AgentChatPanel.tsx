@@ -376,13 +376,12 @@ export function AgentChatPanel({
         {messages.length === 0 && !sending ? (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <p className="text-sm font-medium text-slate-200">
-              Czat z Bastillą Mitek (Gemini 3.5 Flash-Lite)
+              {channel === 'ars28' ? 'Osobny kanał ARS28' : 'Czat z Bastillą Mitek (Gemini 3.5 Flash-Lite)'}
             </p>
             <p className="text-xs text-slate-400 leading-relaxed">
-              To jest jedyny czat aplikacji, działający wyłącznie na silniku{' '}
-              <code className="text-cyan-300 font-mono">gemini-3.5-flash-lite</code>. Możesz
-              porozmawiać ze mną swobodnie na dowolny temat albo wydać polecenie w SYSTEM 2810 —
-              narzędzia MCP i Studio PDF działają bezpośrednio w tej rozmowie.
+              {channel === 'ars28'
+                ? 'Możesz wpisać polecenie zwykłym językiem. Model może pomóc przełożyć je na jawny, sprawdzalny plan ARS28; dostępne są tylko obliczenia i operacje na abstrakcyjnym grafie.'
+                : 'Możesz porozmawiać swobodnie albo wydać polecenie w SYSTEM 2810 — narzędzia operatora i Studio PDF działają bezpośrednio w tej rozmowie.'}
             </p>
           </div>
         ) : (
@@ -411,8 +410,9 @@ export function AgentChatPanel({
                 </div>
 
                 <FormattedMessage content={msg.content} />
-                {msg.role === 'assistant' && msg.content && <PdfStudio text={msg.content} />}
-                {lastReply?.id === msg.id &&
+                {channel === 'bastilla' && msg.role === 'assistant' && msg.content && <PdfStudio text={msg.content} />}
+                {channel === 'bastilla' &&
+                  lastReply?.id === msg.id &&
                   msg.id.startsWith('a-') &&
                   msg.modelId !== 'bez modelu' &&
                   !sending && (
@@ -471,7 +471,9 @@ export function AgentChatPanel({
                           ))
                         ) : (
                           <div className="text-slate-500">
-                            Bastilla Mitek odpowiedziała bezpośrednio na silniku gemini-3.5-flash-lite bez dodatkowych narzędzi powłoki.
+                            {channel === 'ars28'
+                              ? 'Odpowiedź bez wywołania narzędzia ARS28.'
+                              : 'Bastilla Mitek odpowiedziała bezpośrednio na silniku Gemini bez dodatkowych narzędzi powłoki.'}
                           </div>
                         )}
                       </div>
@@ -511,8 +513,8 @@ export function AgentChatPanel({
         onSubmit={handleSubmit}
         className="p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
       >
-        <label className="text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 cursor-pointer shrink-0" title="Załącz obraz do analizy Gemini 3.5 Flash Lite">
-          Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending} onChange={event=>{
+        <label className={`text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 shrink-0 ${channel === 'ars28' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={channel === 'ars28' ? 'Kanał ARS28 obsługuje wyłącznie tekst' : 'Załącz obraz do analizy Gemini 3.5 Flash Lite'}>
+          Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending || channel === 'ars28'} onChange={event=>{
             const file=event.target.files?.[0];event.target.value='';
             if(!file)return;
             if(file.size>2*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){
@@ -535,7 +537,7 @@ export function AgentChatPanel({
               submitDraft();
             }
           }}
-          placeholder="Napisz do Bastilli Mitek (Gemini 3.5 Flash-Lite · Enter wysyła, Shift+Enter nowa linia)..."
+          placeholder={channel === 'ars28' ? 'Wpisz dowolne polecenie lub zadanie dla kanału ARS28...' : 'Napisz do Bastilli Mitek (Gemini 3.5 Flash-Lite · Enter wysyła, Shift+Enter nowa linia)...'}
           className="flex-1 px-3.5 py-2.5 text-sm rounded-md bg-[#0B0F17] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none min-h-[42px] max-h-32 leading-snug"
         />
         {expanding ? (
