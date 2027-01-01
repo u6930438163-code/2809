@@ -59,25 +59,28 @@ export function OverviewPanel({
         </div>
 
         {verification ? (
-          <div className="mt-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="mt-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
             {[
-              { label: 'API_CONNECTION_STATUS', value: verification.API_CONNECTION_STATUS, isBadge: true },
-              { label: 'AUTHENTICATION_STATUS', value: verification.AUTHENTICATION_STATUS, isBadge: true },
-              { label: 'ACTUAL_PROVIDER', value: verification.ACTUAL_PROVIDER, isBadge: false },
-              { label: 'ACTUAL_MODEL_ID', value: verification.ACTUAL_MODEL_ID, isBadge: false },
-              { label: 'AGENT_CONNECTION_STATUS', value: verification.AGENT_CONNECTION_STATUS, isBadge: true },
-              { label: 'EBON_HAWK_28_CONNECTION_STATUS', value: verification.EBON_HAWK_28_CONNECTION_STATUS, isBadge: true },
-              { label: 'EXECUTION_ENVIRONMENT', value: verification.EXECUTION_ENVIRONMENT, isBadge: false },
-              { label: 'REAL_RESPONSE_LATENCY', value: verification.REAL_RESPONSE_LATENCY, isBadge: false },
+              { label: 'API_CONNECTION_STATUS', value: verification.API_CONNECTION_STATUS, isBadge: true, wide: false },
+              { label: 'AUTHENTICATION_STATUS', value: verification.AUTHENTICATION_STATUS, isBadge: true, wide: false },
+              { label: 'AGENT_CONNECTION_STATUS', value: verification.AGENT_CONNECTION_STATUS, isBadge: true, wide: false },
+              { label: 'EBON_HAWK_28_CONNECTION_STATUS', value: verification.EBON_HAWK_28_CONNECTION_STATUS, isBadge: true, wide: false },
+              { label: 'ACTUAL_PROVIDER', value: verification.ACTUAL_PROVIDER, isBadge: false, wide: false },
+              { label: 'ACTUAL_MODEL_ID', value: verification.ACTUAL_MODEL_ID, isBadge: false, wide: false },
+              { label: 'REAL_RESPONSE_LATENCY', value: verification.REAL_RESPONSE_LATENCY, isBadge: false, wide: false },
+              { label: 'EXECUTION_ENVIRONMENT', value: verification.EXECUTION_ENVIRONMENT, isBadge: false, wide: false },
               {
-                label: 'MCP_TOOLS_AVAILABLE',
-                value: `${verification.MCP_TOOLS_AVAILABLE.length} narzędzi (${verification.MCP_TOOLS_AVAILABLE.join(', ')})`,
+                label: `MCP_TOOLS_AVAILABLE (${verification.MCP_TOOLS_AVAILABLE.length})`,
+                value: verification.MCP_TOOLS_AVAILABLE.join(', '),
                 isBadge: false,
+                wide: true,
               },
-            ].map(({ label, value, isBadge }) => (
+            ].map(({ label, value, isBadge, wide }) => (
               <div
                 key={label}
-                className="flex flex-col justify-between gap-2 p-3.5 rounded-md bg-[#0B0F17] border border-slate-800/80"
+                className={`flex flex-col justify-between gap-2 p-3.5 rounded-md bg-[#0B0F17] border border-slate-800/80 ${
+                  wide ? 'md:col-span-2 xl:col-span-4' : ''
+                }`}
               >
                 <span className="text-xs font-mono text-slate-400">{label}</span>
                 {isBadge ? (

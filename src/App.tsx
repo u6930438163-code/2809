@@ -631,8 +631,16 @@ export default function App() {
     );
   }
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [section]);
+
   return (
-    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
+    <div
+      className={`${
+        section === 'chat' ? 'min-h-screen lg:h-dvh lg:overflow-hidden' : 'min-h-screen'
+      } bg-[#07090e] text-slate-100 flex flex-col`}
+    >
       {/* Bastilla OS 3-Zone Top Bar */}
       <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
@@ -741,9 +749,9 @@ export default function App() {
 
       {/* Compact Bastilla OS Status Strip (Honest Real Telemetry) */}
       <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className={vesselConnected || vesselBridge?.allOperational ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 min-w-0 lg:overflow-hidden">
+            <span className={`truncate ${vesselConnected || vesselBridge?.allOperational ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}`}>
               {vesselBridge?.effectiveState === 'HYBRID_DUAL_ACTIVE'
                 ? '● HYBRYDA SSH+MCP (DUAL-ACTIVE) · EBON_HAWK_28 POŁĄCZONY'
                 : vesselBridge?.effectiveState === 'HYBRID_SSH_TUNNEL_MCP'
@@ -752,15 +760,15 @@ export default function App() {
                 ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (SSH / MCP AKTYWNY)'
                 : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · MOST EBON_HAWK_28 (${(vesselBridge?.preferredMode || 'hybrid').toUpperCase()}): OCZEKUJE NA SEKRETY`}
             </span>
-            <span className="hidden sm:inline text-cyan-300">
+            <span className="hidden sm:inline shrink-0 text-cyan-300">
               {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
             </span>
-            <span className="hidden lg:inline text-slate-400">
+            <span className="hidden xl:inline truncate text-slate-400">
               Ostatni test: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 lg:shrink-0">
             {section !== 'firebase' && (
               <button
                 type="button"
@@ -801,9 +809,13 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
+      <main
+        className={`flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 ${
+          section === 'chat' ? 'py-3 flex flex-col min-h-0' : 'py-5'
+        }`}
+      >
         {section === 'chat' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80 mb-3" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80 mb-2.5 shrink-0" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-mono text-slate-400 mr-1">Wybór trybu:</span>
               <button

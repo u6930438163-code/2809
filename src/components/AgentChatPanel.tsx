@@ -159,10 +159,13 @@ export function AgentChatPanel({
   }, []);
 
   const [showSubagentMemory, setShowSubagentMemory] = useState(false);
-  const feedEndRef = useRef<HTMLDivElement>(null);
+  const feedContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const feed = feedContainerRef.current;
+    if (feed && (messages.length > 0 || sending)) {
+      feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+    }
   }, [messages.length, sending]);
 
   const toggleDetail = (id: string) => {
@@ -183,8 +186,8 @@ export function AgentChatPanel({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-800 bg-[#0a0e16]">
+    <div className="flex flex-col flex-1 min-h-[480px] lg:min-h-0 bg-[#0d1118] border border-slate-800 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#0a0e16] shrink-0">
         <div>
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -236,7 +239,7 @@ export function AgentChatPanel({
               setSelectedImage(null);
               setImageError('');
             }}
-            className="px-2.5 py-1.5 text-xs font-mono text-slate-200 bg-[#0b1018] border border-slate-700 rounded"
+            className="px-2.5 py-1.5 text-xs font-mono text-slate-200 bg-[#0b1018] border border-slate-700 rounded max-w-full min-w-0"
           >
             <option value="bastilla">Bastilla · narzędzia operatora</option>
             <option value="ars28">ARS28 · osobny kanał</option>
@@ -363,7 +366,7 @@ export function AgentChatPanel({
       )}
 
       {/* Quick Prompts */}
-      <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0F17]/60">
+      <div className="flex flex-wrap items-center gap-2 px-4 sm:px-5 py-2 border-b border-slate-800/80 bg-[#0B0F17]/60 shrink-0">
         <span className="text-xs text-slate-400 mr-1">Szybki start:</span>
         {channel === 'bastilla' && (
           <>
@@ -377,7 +380,7 @@ export function AgentChatPanel({
             type="button"
             disabled={sending}
             onClick={() => onSendMessage(q, undefined, channel)}
-            className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-xs cursor-pointer"
+            className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-full sm:max-w-xs cursor-pointer"
           >
             {q}
           </button>
@@ -385,7 +388,7 @@ export function AgentChatPanel({
       </div>
 
       {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-5">
+      <div ref={feedContainerRef} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
         {messages.length === 0 && !sending ? (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <p className="text-sm font-medium text-slate-200">
@@ -513,18 +516,17 @@ export function AgentChatPanel({
             </div>
           </div>
         )}
-        <div ref={feedEndRef} />
       </div>
 
       {/* Vision: the selected image is sent only with the explicit chat submission. */}
-      {(selectedImage||imageError)&&<div className="px-4 pt-2 text-xs text-cyan-300 flex items-center gap-2">
-        {selectedImage&&<><span>Vision: obraz gotowy do wysłania do Gemini ({Math.ceil(selectedImage.size/1024)} KiB)</span><button type="button" className="underline" onClick={()=>setSelectedImage(null)}>Usuń</button></>}
+      {(selectedImage||imageError)&&<div className="px-4 pt-2 text-xs text-cyan-300 flex items-center gap-2 shrink-0">
+        {selectedImage&&<><span>Vision: obraz gotowy do wysłania ({Math.ceil(selectedImage.size/1024)} KiB)</span><button type="button" className="underline" onClick={()=>setSelectedImage(null)}>Usuń</button></>}
         {imageError&&<span role="alert" className="text-rose-300">{imageError}</span>}
       </div>}
       {/* Input Bar */}
       <form
         onSubmit={handleSubmit}
-        className="p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
+        className="p-3 sm:p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-2 sm:gap-3 shrink-0"
       >
         <label className={`text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 shrink-0 ${channel === 'ars28' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`} title={channel === 'ars28' ? 'Kanał ARS28 obsługuje wyłącznie tekst' : 'Załącz obraz do analizy Gemini 3.5 Flash Lite'}>
           Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending || channel === 'ars28'} onChange={event=>{
