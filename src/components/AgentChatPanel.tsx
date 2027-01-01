@@ -192,7 +192,7 @@ export function AgentChatPanel({
       className={`flex flex-col bg-[#0d1118] border border-slate-800 overflow-hidden ${
         hasDrawerOpen
           ? 'min-h-[clamp(520px,calc(100dvh-11.2rem),900px)]'
-          : 'min-h-[560px] sm:h-[clamp(500px,calc(100dvh-11.2rem),900px)]'
+          : 'min-h-[560px] sm:h-[clamp(480px,calc(100dvh-13.5rem),900px)] lg:h-[clamp(500px,calc(100dvh-11.2rem),900px)]'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#0a0e16] shrink-0">
@@ -399,7 +399,7 @@ export function AgentChatPanel({
       <div
         ref={feedContainerRef}
         className={`flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 ${
-          hasDrawerOpen ? 'min-h-[280px] max-h-[60dvh]' : 'min-h-[200px]'
+          hasDrawerOpen ? 'min-h-[280px] max-h-[60dvh]' : 'min-h-[240px] max-h-[55dvh] sm:min-h-[200px] sm:max-h-none'
         }`}
       >
         {messages.length === 0 && !sending ? (

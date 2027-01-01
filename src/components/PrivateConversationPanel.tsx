@@ -192,7 +192,7 @@ export function PrivateConversationPanel({ mode }: { mode: PrivateConversationMo
   return (
     <section
       aria-label={`Prywatny czat Bastilla Mitek · ${modeConfig.label}`}
-      className="flex flex-col min-h-[560px] sm:h-[clamp(500px,calc(100dvh-11.2rem),900px)] bg-[#0d1118] border border-slate-800 overflow-hidden shadow-2xl"
+      className="flex flex-col min-h-[560px] sm:h-[clamp(480px,calc(100dvh-13.5rem),900px)] lg:h-[clamp(500px,calc(100dvh-11.2rem),900px)] bg-[#0d1118] border border-slate-800 overflow-hidden shadow-2xl"
     >
       {/* Panel Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#0a0e16] shrink-0">
@@ -313,7 +313,7 @@ export function PrivateConversationPanel({ mode }: { mode: PrivateConversationMo
           {/* Messages Feed */}
           <div
             ref={feedContainerRef}
-            className="flex-1 min-h-[200px] overflow-y-auto p-4 sm:p-5 space-y-4 font-sans text-sm"
+            className="flex-1 min-h-[240px] max-h-[55dvh] sm:min-h-[200px] sm:max-h-none overflow-y-auto p-4 sm:p-5 space-y-4 font-sans text-sm"
             role="log"
             aria-live="polite"
           >
