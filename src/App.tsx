@@ -664,7 +664,7 @@ export default function App() {
           </div>
 
           {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
-          <nav className="hidden xl:flex items-center gap-3.5" aria-label="Nawigacja główna">
+          <nav className="hidden xl:flex items-center gap-2.5 2xl:gap-3.5 min-w-0" aria-label="Nawigacja główna">
             {NAV_ITEMS.map((item) => {
               const active = section === item.id;
               return (
@@ -673,7 +673,7 @@ export default function App() {
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => setSection(item.id)}
-                  className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                  className={`py-1 text-xs 2xl:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
                     active
                       ? 'text-cyan-400 border-cyan-400'
                       : 'text-slate-300 border-transparent hover:text-white hover:border-slate-600'
