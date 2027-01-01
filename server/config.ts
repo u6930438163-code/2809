@@ -49,6 +49,9 @@ export interface ServerConfig {
   oracleSshUser: string;
   oracleSshPrivateKey: string;
   oracleSshHostSha256: string;
+  ollamaEnabled: boolean;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
 }
 
 function parseVllmExclusiveMode(raw: string | undefined): VllmExclusiveMode {
@@ -196,6 +199,9 @@ export function loadServerConfig(): ServerConfig {
     oracleSshUser: (process.env.ORACLE_SSH_USER || '').trim(),
     oracleSshPrivateKey: (process.env.ORACLE_SSH_PRIVATE_KEY || '').trim(),
     oracleSshHostSha256: (process.env.ORACLE_SSH_HOST_SHA256 || '').trim(),
+    ollamaEnabled: process.env.OLLAMA_ENABLED?.trim() === 'true' || process.env.OLLAMA_ENABLED?.trim() === '1',
+    ollamaBaseUrl: (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
+    ollamaModel: (process.env.OLLAMA_MODEL || 'qwen2.5:14b').trim(),
   };
 }
 
