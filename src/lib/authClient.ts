@@ -52,6 +52,7 @@ function isPublicAuthPath(rawUrl: string): boolean {
     const resolved = new URL(resolveApiRequestUrl(rawUrl, getRuntimeBackendOptions()), window.location.origin);
     return (
       resolved.pathname === '/api/auth/status' ||
+      resolved.pathname === '/api/auth/captcha' ||
       resolved.pathname === '/api/auth/login' ||
       resolved.pathname === '/api/auth/setup' ||
       resolved.pathname === '/api/auth/logout' ||

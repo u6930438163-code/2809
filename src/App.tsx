@@ -636,11 +636,7 @@ export default function App() {
   }
 
   return (
-    <div
-      className={`${
-        section === 'chat' ? 'min-h-screen lg:h-dvh lg:overflow-hidden' : 'min-h-screen'
-      } bg-[#07090e] text-slate-100 flex flex-col`}
-    >
+    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
       {/* Bastilla OS 3-Zone Top Bar */}
       <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
@@ -811,7 +807,7 @@ export default function App() {
       {/* Main Content */}
       <main
         className={`flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 ${
-          section === 'chat' ? 'py-3 flex flex-col min-h-0' : 'py-5'
+          section === 'chat' ? 'py-3 flex flex-col' : 'py-5'
         }`}
       >
         {section === 'chat' && (

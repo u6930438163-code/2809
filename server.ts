@@ -1260,6 +1260,8 @@ async function bootstrap() {
       server: {
         middlewareMode: true,
         cors: false,
+        hmr: process.env.DISABLE_HMR !== 'true',
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
         allowedHosts: Array.from(viteAllowedHosts),
         fs: {
           deny: [

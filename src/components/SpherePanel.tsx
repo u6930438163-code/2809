@@ -32,7 +32,7 @@ export function SpherePanel({state,update}:{state:Snapshot;update:(s:Snapshot)=>
     finally {setBusy(false);}
   }
   const point=state.points.find(p=>p.id===selected);
-  return <section className="bg-[#07141e] border-b border-cyan-800/60 p-4 text-xs text-slate-200 max-h-[48vh] overflow-y-auto">
+  return <section className="bg-[#07141e] border-b border-cyan-800/60 p-4 text-xs text-slate-200 max-h-[48vh] overflow-y-auto shrink-0">
     <div className="flex flex-wrap justify-between items-center gap-2">
       <h3 className="font-mono tracking-widest text-cyan-200">ARS-360 · NULL NODE 0D</h3>
       <button type="button" disabled={busy||!state.running} onClick={toggle} className="rounded border border-cyan-700 px-3 py-1 hover:bg-cyan-950">{state.paused?'Wznów konserwację':'Wstrzymaj konserwację'}</button>

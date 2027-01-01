@@ -185,8 +185,16 @@ export function AgentChatPanel({
     submitDraft();
   };
 
+  const hasDrawerOpen = showSphere || showSubagentMemory;
+
   return (
-    <div className="flex flex-col flex-1 min-h-[480px] lg:min-h-0 bg-[#0d1118] border border-slate-800 overflow-hidden">
+    <div
+      className={`flex flex-col bg-[#0d1118] border border-slate-800 overflow-hidden ${
+        hasDrawerOpen
+          ? 'min-h-[clamp(520px,calc(100dvh-11.2rem),900px)]'
+          : 'h-[clamp(480px,calc(100dvh-11.2rem),900px)]'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#0a0e16] shrink-0">
         <div>
           <div className="flex items-center gap-2">
@@ -301,7 +309,7 @@ export function AgentChatPanel({
       {channel === 'bastilla' && verification && verification.API_CONNECTION_STATUS !== 'CONNECTED' && (
         <div
           role="alert"
-          className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs font-mono text-amber-200"
+          className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs font-mono text-amber-200 shrink-0"
         >
           Silnik GPT-OSS 20B wymaga skonfigurowanego VLLM_BASE_URL (+ VLLM_API_KEY) lub CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN po stronie serwera.
           {verification.primaryAgentError ? ` Szczegóły: ${verification.primaryAgentError}` : ''}
@@ -309,7 +317,7 @@ export function AgentChatPanel({
       )}
 
       {channel === 'ars28' && (
-        <div role="note" className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs text-amber-200">
+        <div role="note" className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs text-amber-200 shrink-0">
           Dowolny tekst możesz opisać w tym kanale; dostępne są wyłącznie ograniczone narzędzia ARS28. Brak terminala, powłoki i działań na hoście. Naturalny język może wymagać modelu Gemini; polecenia `ARS28 status`, `ARS28 verify &#123;...&#125;` i `ARS28 &#123;...&#125;` są liczone lokalnie.
         </div>
       )}
@@ -318,11 +326,11 @@ export function AgentChatPanel({
         (background?.points ? (
           <SpherePanel state={background} update={setBackground} />
         ) : (
-          <p className="p-3 text-amber-300">Brak aktualnego odczytu 0D.</p>
+          <p className="p-3 text-amber-300 shrink-0 border-b border-slate-800">Brak aktualnego odczytu 0D.</p>
         ))}
 
       {showSubagentMemory && (
-        <div className="border-b border-cyan-900/60 bg-[#080d16] px-5 py-3 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono max-h-48 overflow-y-auto">
+        <div className="border-b border-cyan-900/60 bg-[#080d16] px-5 py-3 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono max-h-56 overflow-y-auto shrink-0">
           <div>
             {background && (
               <div className="mb-2 text-slate-300">
@@ -388,7 +396,12 @@ export function AgentChatPanel({
       </div>
 
       {/* Messages Feed */}
-      <div ref={feedContainerRef} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+      <div
+        ref={feedContainerRef}
+        className={`flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 ${
+          hasDrawerOpen ? 'min-h-[280px] max-h-[60dvh]' : 'min-h-[200px]'
+        }`}
+      >
         {messages.length === 0 && !sending ? (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <p className="text-sm font-medium text-slate-200">

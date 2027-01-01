@@ -67,6 +67,10 @@ export default defineConfig(() => {
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
+        '@xterm/xterm',
+        '@xterm/addon-fit',
+        'pdfmake/build/pdfmake',
+        'pdfmake/build/vfs_fonts',
       ],
     },
     resolve: {
