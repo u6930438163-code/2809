@@ -70,9 +70,10 @@ db.exec(`
   );
 `);
 
-const chatMessageColumns = db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name?: string }>;
-if (!chatMessageColumns.some((column) => column.name === 'channel')) {
-  db.exec("ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'bastilla'");
+try {
+  db.exec(`ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'bastilla'`);
+} catch {
+  // Column already exists
 }
 
 export function getDatabasePath(): string {
@@ -127,6 +128,10 @@ export function isInvalidChatStub(msg: Pick<ChatMessage, 'role' | 'content'>): b
   return msg.role === 'assistant' && INVALID_CHAT_STUBS.has(trimmed);
 }
 
+function normalizeChatChannel(raw: unknown): ChatChannel {
+  return raw === 'ars28' ? 'ars28' : 'bastilla';
+}
+
 export function isRapidDuplicateMessage(
   candidate: Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp' | 'channel'>,
   existing: Array<Pick<ChatMessage, 'id' | 'role' | 'content' | 'timestamp' | 'channel'>>,
@@ -134,11 +139,12 @@ export function isRapidDuplicateMessage(
 ): boolean {
   const candidateText = String(candidate.content || '').trim();
   const candidateTime = Date.parse(candidate.timestamp);
+  const candidateChannel = normalizeChatChannel(candidate.channel);
 
   return existing.some((item) => {
     if (item.id === candidate.id) return true;
+    if (normalizeChatChannel(item.channel) !== candidateChannel) return false;
     if (item.role !== candidate.role) return false;
-    if ((item.channel ?? 'bastilla') !== (candidate.channel ?? 'bastilla')) return false;
     if (String(item.content || '').trim() !== candidateText) return false;
     const itemTime = Date.parse(item.timestamp);
     if (Number.isNaN(candidateTime) || Number.isNaN(itemTime)) return false;
@@ -168,7 +174,7 @@ export function listChatMessages(): ChatMessage[] {
     id: String(r.id),
     role: r.role === 'user' ? 'user' : 'assistant',
     content: String(r.content),
-    channel: r.channel === 'ars28' ? 'ars28' : 'bastilla',
+    channel: normalizeChatChannel(r.channel),
     provider: r.provider ? String(r.provider) : undefined,
     modelId: r.model_id ? String(r.model_id) : undefined,
     requestedAgent: r.requested_agent ? String(r.requested_agent) : undefined,
@@ -194,7 +200,7 @@ export function saveChatMessage(msg: ChatMessage) {
     msg.id,
     msg.role,
     msg.content,
-    msg.channel ?? 'bastilla',
+    normalizeChatChannel(msg.channel),
     msg.provider ?? null,
     msg.modelId ?? null,
     msg.requestedAgent ?? null,
@@ -223,11 +229,12 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
       if (isInvalidChatStub(msg)) continue;
       if (isRapidDuplicateMessage(msg, existing)) continue;
 
+      const channel = normalizeChatChannel(msg.channel);
       const res = stmt.run(
         msg.id,
         msg.role === 'user' ? 'user' : 'assistant',
         msg.content,
-        msg.channel ?? 'bastilla',
+        channel,
         msg.provider ?? null,
         msg.modelId ?? null,
         msg.requestedAgent ?? null,
@@ -239,7 +246,7 @@ export function syncClientChatMessages(clientMessages: ChatMessage[]): {
       );
       if (res.changes > 0) {
         inserted++;
-        existing.push(msg);
+        existing.push({ ...msg, channel });
       }
     }
   }
@@ -264,7 +271,7 @@ export function checkpointDatabase() {
 
 export function clearChatMessages(channel?: ChatChannel) {
   if (channel) {
-    db.prepare('DELETE FROM chat_messages WHERE channel = ?').run(channel);
+    db.prepare('DELETE FROM chat_messages WHERE channel = ?').run(normalizeChatChannel(channel));
     return;
   }
   db.exec('DELETE FROM chat_messages');

@@ -27,8 +27,8 @@ automatically changes the production application.
 In the authenticated Bastilla operator chat, start a natural-language request
 with **ARS28**, e.g. “ARS28, znajdź najtańszą ścieżkę A→C przez te węzły…”.
 Supply graph, goal and candidate constraints; if missing, the model should
-request them rather than claim a change. The only model-callable tools for this
-turn are `ars28_plan` and `ars28_verify`, and the forced host-operation preflight is disabled.
+request them rather than claim a change. The only model-callable tool for this
+turn is `ars28_plan`, and the forced host-operation preflight is disabled.
 `ARS28 status` is a deterministic diagnostic (no provider call).
 `ARS28 { ... }` directly accepts the same JSON schema as `optimize` below,
 bypassing the model. The authenticated text relay can use these explicit

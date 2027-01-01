@@ -25,7 +25,6 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
 import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
-import type { ChatChannel } from './src/lib/types';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/subagentBridge';
 import { loadServerConfig, sanitizeOutput } from './server/config';
@@ -337,7 +336,7 @@ async function bootstrap() {
     try {
       res.json(await runPrivateConversationTurn(input));
     } catch (err: unknown) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Rzeczywista odpowiedź Gemini jest niedostępna.' });
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Rzeczywista odpowiedź GPT-OSS 20B jest niedostępna.' });
     }
   });
 
@@ -370,7 +369,7 @@ async function bootstrap() {
         res.status(400).json({ error: 'Kanał ARS28 obsługuje wyłącznie tekst.' });
         return;
       }
-      const channel: ChatChannel = ars28Mode === true ? 'ars28' : 'bastilla';
+      const channel = (ars28Mode === true ? 'ars28' : 'bastilla') as 'ars28' | 'bastilla';
       const safeClientId =
         typeof clientMessageId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(clientMessageId)
           ? clientMessageId
@@ -592,11 +591,6 @@ async function bootstrap() {
   });
 
   // Bidirectional GitHub Auto-Sync Status, Manual Run & Config
-  app.get('/api/github/sync/live', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ autoSync: bastillaGitHubAutoSync.getStatus() });
-  });
-
   app.get('/api/github/sync/status', async (_req, res) => {
     try {
       const [autoSync, audit] = await Promise.all([

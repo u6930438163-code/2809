@@ -147,8 +147,8 @@ export function loadServerConfig(): ServerConfig {
     githubBranch: ((process.env.GITHUB_REPO || 'u6930438163-code/2809').trim().toLowerCase() === 'u6930438163-code/2809' && process.env.GITHUB_BRANCH?.trim() === 'system-2810') ? 'main' : (process.env.GITHUB_BRANCH?.trim() || 'main'),
     githubAutoSync: process.env.GITHUB_AUTO_SYNC?.trim() !== 'false',
     githubAutoSyncIntervalMs: Math.max(
-      5_000,
-      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '5000') || 5_000)
+      15_000,
+      Math.min(3_600_000, Number(process.env.GITHUB_AUTO_SYNC_INTERVAL_MS || '15000') || 15_000)
     ),
     githubWebhookSecret: (process.env.GITHUB_WEBHOOK_SECRET || '').trim(),
     vesselHost: (process.env.EBON_HAWK_28_HOST || process.env.ALEX_1_HOST || '').trim(),

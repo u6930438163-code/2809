@@ -1,6 +1,6 @@
 import { PlusToolsPanel } from './PlusToolsPanel';
 import { PdfStudio } from './PdfStudio';
-import { Bot, ChevronDown, ChevronRight, Database, Send, Terminal, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, Database, Send, Shield, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
 import { SpherePanel, type Snapshot } from './SpherePanel';
 import { useEffect, useRef, useState } from 'react';
@@ -22,6 +22,7 @@ interface AgentChatPanelProps {
   onSendMessage: (text: string, image?: File, channel?: ChatChannel) => void;
   onVerificationUpdated?: (v: Priorytet0Verification) => void;
   onClearHistory: () => void;
+  onNavigateToMission?: () => void;
 }
 
 const QUICK_PROMPTS = [
@@ -101,6 +102,7 @@ export function AgentChatPanel({
   onSendMessage,
   onVerificationUpdated,
   onClearHistory,
+  onNavigateToMission,
 }: AgentChatPanelProps) {
   const quickPrompts = channel === 'ars28' ? ARS28_QUICK_PROMPTS : QUICK_PROMPTS;
   const lastReply = [...messages]
@@ -120,10 +122,10 @@ export function AgentChatPanel({
       setProbe(
         v.API_CONNECTION_STATUS === 'CONNECTED'
           ? `${time} · ${v.ACTUAL_MODEL_ID} odpowiedział · ${v.REAL_RESPONSE_LATENCY}`
-          : `${time} · Błąd silnika gemini-3.5-flash-lite: ${v.primaryAgentError || v.API_CONNECTION_STATUS}`
+          : `${time} · Błąd silnika GPT-OSS 20B: ${v.primaryAgentError || v.API_CONNECTION_STATUS}`
       );
     } catch {
-      setProbe('Nie udało się odczytać statusu silnika Gemini 3.5 Flash-Lite.');
+      setProbe('Nie udało się odczytać statusu silnika GPT-OSS 20B.');
     } finally {
       setChecking(false);
     }
@@ -187,18 +189,18 @@ export function AgentChatPanel({
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base font-bold text-slate-100">
-              {channel === 'ars28' ? 'Bastilla Mitek — Kanał ARS28' : 'Bastilla Mitek — Czat (Gemini 3.5 Flash-Lite)'}
+              {channel === 'ars28' ? 'Bastilla Mitek — Kanał ARS28' : 'Bastilla Mitek — Czat (GPT-OSS 20B)'}
             </h2>
           </div>
           {channel === 'bastilla' ? (
             <p className="text-xs text-slate-400 mt-0.5 font-mono">
-              Gemini ·{' '}
+              GPT-OSS 20B ·{' '}
               <span className="text-cyan-300">
                 {verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
                   ? verification.ACTUAL_MODEL_ID
-                  : 'gemini-3.5-flash-lite'}
+                  : 'openai/gpt-oss-20b'}
               </span>{' '}
-              · {verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}
+              · {verification?.ACTUAL_PROVIDER || 'GPT-OSS 20B (Bastilla Mitek)'}
               {verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable'
                 ? ` · ${verification.REAL_RESPONSE_LATENCY}`
                 : ''}
@@ -209,7 +211,7 @@ export function AgentChatPanel({
                 disabled={checking}
                 onClick={checkEngine}
               >
-                {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
+                {checking ? 'Sprawdzam…' : 'Sprawdź GPT-OSS 20B'}
               </button>
               {probe && (
                 <span className="block text-sky-200" role="status">
@@ -267,6 +269,17 @@ export function AgentChatPanel({
                     : 'wyłączona'
                   : 'bez danych'}
               </button>
+              {onNavigateToMission && (
+                <button
+                  type="button"
+                  onClick={onNavigateToMission}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-cyan-950/60 hover:bg-cyan-900/80 text-cyan-200 border border-cyan-700/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Przejdź do Centrum Dowodzenia Misją Subagenta"
+                >
+                  <Shield className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Misja Subagenta</span>
+                </button>
+              )}
               {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
             </>
           )}
@@ -287,7 +300,7 @@ export function AgentChatPanel({
           role="alert"
           className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs font-mono text-amber-200"
         >
-          Silnik Gemini 3.5 Flash-Lite wymaga poprawnego klucza GEMINI_API_KEY po stronie serwera.
+          Silnik GPT-OSS 20B wymaga skonfigurowanego VLLM_BASE_URL (+ VLLM_API_KEY) lub CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN po stronie serwera.
           {verification.primaryAgentError ? ` Szczegóły: ${verification.primaryAgentError}` : ''}
         </div>
       )}
@@ -376,7 +389,7 @@ export function AgentChatPanel({
         {messages.length === 0 && !sending ? (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <p className="text-sm font-medium text-slate-200">
-              {channel === 'ars28' ? 'Osobny kanał ARS28' : 'Czat z Bastillą Mitek (Gemini 3.5 Flash-Lite)'}
+              {channel === 'ars28' ? 'Osobny kanał ARS28' : 'Czat z Bastillą Mitek (GPT-OSS 20B)'}
             </p>
             <p className="text-xs text-slate-400 leading-relaxed">
               {channel === 'ars28'
@@ -401,7 +414,7 @@ export function AgentChatPanel({
                   <span>
                     {msg.role === 'user'
                       ? 'Ty (Operator)'
-                      : `Bastilla Mitek · ${msg.modelId || 'gemini-3.5-flash-lite'}`}
+                      : `Bastilla Mitek · ${msg.modelId || 'openai/gpt-oss-20b'}`}
                   </span>
                   <span className="tabular-nums">
                     {new Date(msg.timestamp).toLocaleTimeString('pl-PL')}
@@ -445,9 +458,9 @@ export function AgentChatPanel({
                     {expandedDetails[msg.id] && (
                       <div className="mt-2.5 space-y-2 rounded bg-[#121824] border border-slate-800 p-3 text-xs font-mono">
                         <div className="text-slate-400">
-                          Agent: {msg.requestedAgent || 'Bastilla Mitek · gemini-3.5-flash-lite'} ·
-                          Silnik: {msg.modelId || 'gemini-3.5-flash-lite'} (
-                          {msg.provider || 'Google Gemini API (Bastilla Mitek)'})
+                          Agent: {msg.requestedAgent || 'Bastilla Mitek · openai/gpt-oss-20b'} ·
+                          Silnik: {msg.modelId || 'openai/gpt-oss-20b'} (
+                          {msg.provider || 'GPT-OSS 20B (Bastilla Mitek)'})
                         </div>
                         {msg.executionDetails && msg.executionDetails.length > 0 ? (
                           msg.executionDetails.map((d, idx) => (
@@ -473,7 +486,7 @@ export function AgentChatPanel({
                           <div className="text-slate-500">
                             {channel === 'ars28'
                               ? 'Odpowiedź bez wywołania narzędzia ARS28.'
-                              : 'Bastilla Mitek odpowiedziała bezpośrednio na silniku Gemini bez dodatkowych narzędzi powłoki.'}
+                              : 'Bastilla Mitek odpowiedziała bezpośrednio na silniku GPT-OSS 20B bez dodatkowych narzędzi powłoki.'}
                           </div>
                         )}
                       </div>
@@ -537,7 +550,7 @@ export function AgentChatPanel({
               submitDraft();
             }
           }}
-          placeholder={channel === 'ars28' ? 'Wpisz dowolne polecenie lub zadanie dla kanału ARS28...' : 'Napisz do Bastilli Mitek (Gemini 3.5 Flash-Lite · Enter wysyła, Shift+Enter nowa linia)...'}
+          placeholder={channel === 'ars28' ? 'Wpisz dowolne polecenie lub zadanie dla kanału ARS28...' : 'Napisz do Bastilli Mitek (GPT-OSS 20B · Enter wysyła, Shift+Enter nowa linia)...'}
           className="flex-1 px-3.5 py-2.5 text-sm rounded-md bg-[#0B0F17] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none min-h-[42px] max-h-32 leading-snug"
         />
         {expanding ? (

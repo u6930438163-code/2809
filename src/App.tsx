@@ -17,6 +17,7 @@ import { McpProvisioningPanel } from './components/McpProvisioningPanel';
 import { type AuthMode, OperatorAuthGate } from './components/OperatorAuthGate';
 import { OverviewPanel } from './components/OverviewPanel';
 import { StatusBadge } from './components/StatusBadge';
+import { SubagentMissionPanel } from './components/SubagentMissionPanel';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { evaluateAcceptanceMatrix } from './lib/ars360';
 import {
@@ -36,12 +37,13 @@ import type {
   Priorytet0Verification,
 } from './lib/types';
 
-type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification' | 'firebase';
+type ActiveSection = 'chat' | 'mission' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification' | 'firebase';
 
 const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
 
 const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
   { id: 'chat', label: 'Czat z Bastilla Mitek' },
+  { id: 'mission', label: 'Misja Subagenta' },
   { id: 'ebon_hawk_28', label: 'Statek ebon_hawk_28' },
   { id: 'terminal', label: 'Terminal PTY' },
   { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
@@ -340,38 +342,6 @@ export default function App() {
       void loadInitialState(false);
     }
   }, [authenticated, loadInitialState]);
-
-  useEffect(() => {
-    if (!authenticated) return;
-    let active = true;
-    let requesting = false;
-    let loggedFailure = false;
-    const refreshSyncStatus = async () => {
-      if (requesting) return;
-      requesting = true;
-      try {
-        const response = await apiFetch('/api/github/sync/live');
-        if (!response.ok) throw new Error(`GitHub sync status returned HTTP ${response.status}`);
-        const data = await response.json();
-        if (active && data?.autoSync) setGithubAutoSync(data.autoSync);
-        loggedFailure = false;
-      } catch (err) {
-        if (!loggedFailure) {
-          console.error('Could not refresh GitHub auto-sync status.', err);
-          loggedFailure = true;
-        }
-      } finally {
-        requesting = false;
-      }
-    };
-
-    void refreshSyncStatus();
-    const timer = window.setInterval(() => void refreshSyncStatus(), 2_500);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, [authenticated]);
 
   const handleLogout = async () => {
     setConversationMode('main');
@@ -897,6 +867,17 @@ export default function App() {
             onSendMessage={(txt,image,channel) => void handleSendMessage(txt,image,channel)}
             onVerificationUpdated={(v) => setVerification(v)}
             onClearHistory={() => void handleClearChat()}
+            onNavigateToMission={() => setSection('mission')}
+          />
+        )}
+
+        {section === 'mission' && (
+          <SubagentMissionPanel
+            subagentStatus={subagentStatus}
+            verification={verification}
+            vesselBridge={vesselBridge}
+            onRefresh={() => void loadInitialState(true)}
+            onNavigateTab={(tab) => setSection(tab as ActiveSection)}
           />
         )}
 
