@@ -880,8 +880,8 @@ export async function runAgentChatTurn(params: {
       latencyMs: Date.now() - ars28Started,
       executionDetails: [
         {
-          tool: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
-          command: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
+          tool: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
+          command: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
           hostId: 'application-host',
           exitCode: ars28Result.ok ? 0 : 1,
           durationMs: Date.now() - ars28Started,
