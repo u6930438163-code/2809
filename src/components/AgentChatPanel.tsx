@@ -192,7 +192,7 @@ export function AgentChatPanel({
       className={`flex flex-col bg-[#0d1118] border border-slate-800 overflow-hidden ${
         hasDrawerOpen
           ? 'min-h-[clamp(520px,calc(100dvh-11.2rem),900px)]'
-          : 'h-[clamp(480px,calc(100dvh-11.2rem),900px)]'
+          : 'min-h-[560px] sm:h-[clamp(500px,calc(100dvh-11.2rem),900px)]'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#0a0e16] shrink-0">
