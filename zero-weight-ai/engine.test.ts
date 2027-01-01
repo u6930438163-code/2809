@@ -88,7 +88,7 @@ test('exact symbolic math uses BigInt rationals without floating-point drift', (
   const poly = ai.math('3x^3 - 2x + 5', 'x', 2).result;
   assert.equal(poly.evaluated?.exact, '25');
   assert.equal(poly.evaluated?.approx, 25);
-  assert.equal(poly.derivative, '9*x ^ 2 - 2');
+  assert.equal(poly.derivative, '9 * x ^ 2 - 2');
 
   const zeroRule = ai.math('x * 0 + (x - x) + 7').result;
   assert.equal(zeroRule.simplified, '7');
