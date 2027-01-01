@@ -191,8 +191,6 @@ export interface ChatMessage {
   executionDetails?: ExecutionDetail[];
 }
 
-export type ChatEngine = 'gemini' | 'ollama';
-
 export interface Ars360FaultNode {
   id: string;
   component: string;

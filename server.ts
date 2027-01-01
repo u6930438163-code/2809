@@ -25,7 +25,6 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { ArsdnsSwarmCoordinator, DeterministicStateMesh, StepZeroFilter } from './arsdns';
 import { getVllmEngineStatus, runAgentChatTurn, runPriorytet0Verification } from './server/ai';
-import { inspectOllama, runOllamaChatTurn } from './server/ollama';
 import { run2809ForensicAudit } from './server/audit2809';
 import { getSubagentStatusSnapshot } from './server/subagentBridge';
 import { loadServerConfig, sanitizeOutput } from './server/config';
@@ -203,7 +202,6 @@ async function bootstrap() {
   });
   app.get('/api/evolution/status', async (_req, res) => { res.json(await inspectEvolution()); });
   app.get('/api/distribution/status', async (_req, res) => { res.json(await inspectDistribution()); });
-  app.get('/api/ollama/status', async (_req, res) => { res.json(await inspectOllama()); });
   app.get('/api/subagent/background', (_req, res) => {
     res.json(background.status());
   });
@@ -345,13 +343,12 @@ async function bootstrap() {
   // ETAP 4 — AI Chat (GPT-OSS 20B primary + Gemini fallback + Execution Details + SQLite persistence)
   app.post('/api/chat', async (req, res) => {
     try {
-      const { message, history, preferPrimary, clientMessageId, vision, engine } = (req.body || {}) as {
+      const { message, history, preferPrimary, clientMessageId, vision } = (req.body || {}) as {
         message?: string;
         history?: Array<{ role: 'user' | 'assistant'; content: string }>;
         preferPrimary?: boolean;
         clientMessageId?: string;
         vision?: unknown;
-        engine?: unknown;
       };
       if (typeof message!=='string' || !message.trim()) {
         res.status(400).json({ error: 'Wiadomość nie może być pusta.' });
@@ -361,14 +358,6 @@ async function bootstrap() {
       const trimmed = message.trim();
       if (trimmed.length > 20000) {
         res.status(400).json({ error: 'Wiadomość przekracza limit 20000 znaków.' });
-        return;
-      }
-      if (engine !== undefined && engine !== 'gemini' && engine !== 'ollama') {
-        res.status(400).json({ error: 'Nieobsługiwany silnik czatu.' });
-        return;
-      }
-      if (engine === 'ollama' && vision !== undefined) {
-        res.status(400).json({ error: 'Lokalny czat Ollama obsługuje wyłącznie tekst.' });
         return;
       }
       const safeClientId =
@@ -405,8 +394,6 @@ async function bootstrap() {
               fallbackUsed:false,fallbackReason:null,needsContinuation:false,exclusiveEngine:true,latencyMs:result.latencyMs,
               executionDetails:[{tool:'plus_vision_analyze',command:'gemini-vision',hostId:'google-gemini',exitCode:0,durationMs:result.latencyMs,output:JSON.stringify({verifiedLive:result.verifiedLive,width:result.width,height:result.height,bytes:result.bytes})}]};
           })()
-        : engine === 'ollama'
-        ? await runOllamaChatTurn({ message: trimmed, history: safeHistory })
         : await runAgentChatTurn({
             message: trimmed,
             history: safeHistory,

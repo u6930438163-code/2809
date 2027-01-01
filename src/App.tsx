@@ -1,3 +1,4 @@
+import { LogOut, Menu, Orbit, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../server/subagentBridge';
 import type { GitHubAutoSyncStatus } from '../server/githubAutoSync';
@@ -6,15 +7,17 @@ import type { ProvisioningArtifact } from '../server/provisioning';
 import type { EbonHawk28ResourcePlan } from '../server/resourcePlanner';
 import type { VesselBridgeMode, VesselBridgeStatus } from '../server/vesselBridge';
 import { AgentChatPanel } from './components/AgentChatPanel';
-import { CommandCenterShell, type CommandSection } from './components/CommandCenterShell';
 import { PrivateConversationPanel } from './components/PrivateConversationPanel';
 import { PRIVATE_CONVERSATION_MODES, type PrivateConversationMode } from './lib/privateConversation';
 import { Alex1AuditPanel } from './components/Alex1AuditPanel';
 import { Ars360Panel } from './components/Ars360Panel';
 import { FirebaseCloudPanel } from './components/FirebaseCloudPanel';
+import { useFirebase } from './components/FirebaseProvider';
 import { McpProvisioningPanel } from './components/McpProvisioningPanel';
 import { type AuthMode, OperatorAuthGate } from './components/OperatorAuthGate';
 import { OverviewPanel } from './components/OverviewPanel';
+import { StatusBadge } from './components/StatusBadge';
+import { TerminalWorkspace } from './components/TerminalWorkspace';
 import { evaluateAcceptanceMatrix } from './lib/ars360';
 import {
   apiFetch,
@@ -28,24 +31,35 @@ import type {
   Ars360Report,
   Audit2809Report,
   ChatMessage,
-  ChatEngine,
   InfrastructureProfile,
   Priorytet0Verification,
 } from './lib/types';
-import './command-center.css';
+
+type ActiveSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification' | 'firebase';
 
 const CHAT_STORAGE_KEY = 'bastilla_system2810_chat_v1';
 
+const NAV_ITEMS: Array<{ id: ActiveSection; label: string }> = [
+  { id: 'chat', label: 'Czat z Bastilla Mitek' },
+  { id: 'ebon_hawk_28', label: 'Statek ebon_hawk_28' },
+  { id: 'terminal', label: 'Terminal PTY' },
+  { id: 'ars360', label: 'ARS-360 Kobayashi V4' },
+  { id: 'mcp', label: 'MCP i Provisioning' },
+  { id: 'verification', label: 'Weryfikacja i Stan' },
+  { id: 'firebase', label: 'Firebase Cloud' },
+];
+
 export default function App() {
+  const { user: firebaseUser, connection: firebaseConnection } = useFirebase();
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('env_token');
   const [authMinLength, setAuthMinLength] = useState(12);
 
   // Default view is the main Bastilla OS workspace ('Mostek i Czat'); Verification is a separate tab.
-  const [section, setSection] = useState<CommandSection>('chat');
-  const [chatEngine, setChatEngine] = useState<ChatEngine>('gemini');
+  const [section, setSection] = useState<ActiveSection>('chat');
   const [conversationMode, setConversationMode] = useState<'main' | PrivateConversationMode>('main');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [verification, setVerification] = useState<Priorytet0Verification | null>(null);
   const [subagentStatus, setSubagentStatus] = useState<SubagentStatusSnapshot | null>(null);
@@ -73,6 +87,7 @@ export default function App() {
   const [continuationNote,setContinuationNote]=useState('');
   useEffect(()=>()=>continuing.current?.abort(),[]);
 
+  const [terminalTested, setTerminalTested] = useState(false);
   const [mcpTested, setMcpTested] = useState(false);
 
   const parseStoredChatMessages = (raw: string | null): ChatMessage[] => {
@@ -344,7 +359,7 @@ export default function App() {
       const resp = await apiFetch('/api/acceptance/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ terminalTested: false, mcpTested }),
+        body: JSON.stringify({ terminalTested, mcpTested }),
       });
       if (resp.ok) {
         const data = (await resp.json()) as AcceptanceSuiteResult;
@@ -392,7 +407,7 @@ export default function App() {
     } finally { continuing.current=null;setExpanding(false); }
   };
 
-  const handleSendMessage = async (text: string, image?:File, engine: ChatEngine = chatEngine) => {
+  const handleSendMessage = async (text: string, image?:File) => {
     const trimmed = text.trim();
     if (!trimmed || sendingChatRef.current || continuing.current) return;
     setContinuationNote('');
@@ -409,8 +424,7 @@ export default function App() {
         (m) =>
           m.content.trim().length > 0 &&
           m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
-          !m.content.trim().startsWith('Błąd wykonania:') &&
-          (engine !== 'ollama' || m.role === 'user' || m.provider === 'Ollama lokalna')
+          !m.content.trim().startsWith('Błąd wykonania:')
       )
       .slice(-14)
       .map((m) => ({ role: m.role, content: m.content.slice(-16000) }));
@@ -434,7 +448,6 @@ export default function App() {
           message: trimmed,
           history: cleanHistory,
           clientMessageId: userMsg.id,
-          engine,
           ...(vision?{vision}:{}),
         }),
       });
@@ -561,7 +574,7 @@ export default function App() {
       ? evaluateAcceptanceMatrix({
           infra,
           verification,
-          terminalTested: false,
+          terminalTested,
           mcpTested,
           guiAvailable: Boolean(verification?.graphicsDesktopUrl || novncUrl),
           githubSynced: Boolean(
@@ -572,6 +585,12 @@ export default function App() {
           privateAccessUrl: verification?.graphicsDesktopUrl || null,
         })
       : []);
+
+  const vesselConnected =
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_MCP' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_SSH_AND_MCP' ||
+    verification?.EBON_HAWK_28_CONNECTION_STATUS === 'CONNECTED_LOCAL_VM';
 
   if (authChecking || !authenticated) {
     return (
@@ -588,18 +607,176 @@ export default function App() {
   }
 
   return (
-    <CommandCenterShell
-      section={section}
-      onNavigate={setSection}
-      onRefresh={() => void loadInitialState(true)}
-      onLogout={() => void handleLogout()}
-      loading={loadingVerification}
-      verification={verification}
-      infra={infra}
-      vesselBridge={vesselBridge}
-      githubAutoSync={githubAutoSync}
-      novncUrl={novncUrl}
-    >
+    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
+      {/* Bastilla OS 3-Zone Top Bar */}
+      <header className="border-b border-slate-800 bg-[#0a0e16] shrink-0">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          {/* Zone 1: SYSTEM 2810 wordmark */}
+          <div
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+            role="img"
+            aria-label="SYSTEM 2810 · Bastilla OS"
+          >
+            <span className="grid place-items-center w-9 h-9 border border-cyan-500/50 bg-cyan-500/10 text-cyan-300">
+              <Orbit className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="flex flex-col leading-none">
+              <span className="font-mono text-[9px] font-semibold tracking-[0.24em] text-cyan-400">
+                SYSTEM
+              </span>
+              <span className="font-display text-lg font-bold tracking-[0.08em] text-white">
+                2810
+              </span>
+            </span>
+          </div>
+
+          {/* Zone 2: Horizontal Navigation Tabs (Desktop) */}
+          <nav className="hidden xl:flex items-center gap-3.5" aria-label="Nawigacja główna">
+            {NAV_ITEMS.map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setSection(item.id)}
+                  className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    active
+                      ? 'text-cyan-400 border-cyan-400'
+                      : 'text-slate-300 border-transparent hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: CTAs + Mobile Menu */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden 2xl:flex items-center gap-2 text-xs font-mono text-slate-400">
+              {verification && <StatusBadge status={verification.EBON_HAWK_28_CONNECTION_STATUS} />}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadInitialState(true)}
+              disabled={loadingVerification}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-cyan-700/70 bg-cyan-950/30 text-cyan-200 hover:border-cyan-400 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingVerification ? 'animate-spin' : ''}`} />
+              <span>Odśwież stan</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              aria-label="Wyloguj operatora"
+              title="Wyloguj"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-700 bg-[#0d1118] text-slate-300 hover:border-rose-500/70 hover:text-rose-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Wyloguj</span>
+            </button>
+
+            <button
+              type="button"
+              aria-label={mobileMenuOpen ? 'Zamknij menu' : 'Otwórz menu'}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="xl:hidden p-2 border border-slate-800 text-slate-200 hover:text-white cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile / Tablet Navigation Bar */}
+        {mobileMenuOpen && (
+          <nav className="xl:hidden border-t border-slate-800 px-4 py-2.5 flex flex-wrap gap-2 bg-[#0a0e16]">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  section === item.id
+                    ? 'bg-cyan-500 text-slate-950 font-semibold'
+                    : 'text-slate-300 border border-slate-800 bg-[#0d1118]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
+      </header>
+
+      {/* Compact Bastilla OS Status Strip (Honest Real Telemetry) */}
+      <div className="border-b border-cyan-950/90 bg-[#080d16] shrink-0">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className={vesselConnected || vesselBridge?.allOperational ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+              {vesselBridge?.effectiveState === 'HYBRID_DUAL_ACTIVE'
+                ? '● HYBRYDA SSH+MCP (DUAL-ACTIVE) · EBON_HAWK_28 POŁĄCZONY'
+                : vesselBridge?.effectiveState === 'HYBRID_SSH_TUNNEL_MCP'
+                ? '● HYBRYDA SSH→MCP (TUNEL) · EBON_HAWK_28 POŁĄCZONY'
+                : vesselConnected || vesselBridge?.allOperational
+                ? '● ZEWNĘTRZNY WĘZEŁ EBON_HAWK_28 (SSH / MCP AKTYWNY)'
+                : `○ HOST: ${infra?.osName || 'Debian 12 (sandbox)'} · MOST EBON_HAWK_28 (${(vesselBridge?.preferredMode || 'hybrid').toUpperCase()}): OCZEKUJE NA SEKRETY`}
+            </span>
+            <span className="hidden sm:inline text-cyan-300">
+              {infra?.environmentClass || 'CONTAINER_SANDBOX'} · {infra?.hostname || 'localhost'}
+            </span>
+            <span className="hidden lg:inline text-slate-400">
+              Ostatni test: {verification?.ACTUAL_MODEL_ID || 'oczekiwanie'} ({verification?.ACTUAL_PROVIDER || '...'})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {section !== 'firebase' && (
+              <button
+                type="button"
+                onClick={() => setSection('firebase')}
+                className={`px-2 py-0.5 border cursor-pointer ${
+                  firebaseUser
+                    ? 'border-emerald-700/80 bg-emerald-950/30 text-emerald-300 hover:border-emerald-500'
+                    : firebaseConnection.status === 'offline'
+                    ? 'border-rose-700/80 bg-rose-950/30 text-rose-300'
+                    : 'border-slate-700 bg-[#0b1018] text-cyan-300 hover:border-cyan-500'
+                }`}
+              >
+                {firebaseUser
+                  ? `Firebase: ${firebaseUser.email || 'Połączono'}`
+                  : 'Firebase Cloud'}
+              </button>
+            )}
+            {section !== 'ebon_hawk_28' && (
+              <button
+                type="button"
+                onClick={() => setSection('ebon_hawk_28')}
+                className="px-2 py-0.5 border border-slate-700 bg-[#0b1018] text-slate-200 hover:border-cyan-500 cursor-pointer"
+              >
+                Mostek / Audyt ebon_hawk_28
+              </button>
+            )}
+            {section !== 'verification' && (
+              <button
+                type="button"
+                onClick={() => setSection('verification')}
+                className="px-2 py-0.5 bg-cyan-500/20 border border-cyan-600/80 text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
+              >
+                Panel Weryfikacji
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
         {section === 'chat' && (
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80 mb-3" role="group" aria-label="Tryb rozmowy Bastilla Mitek">
             <div className="flex flex-wrap items-center gap-2">
@@ -655,14 +832,12 @@ export default function App() {
             messages={messages}
             verification={verification}
             subagentStatus={subagentStatus}
-            engine={chatEngine}
-            onEngineChange={setChatEngine}
             sending={sendingChat || expanding}
             expanding={expanding}
             note={continuationNote}
             onContinue={msg=>void extendReply(msg)}
             onStop={()=>continuing.current?.abort()}
-            onSendMessage={(txt,image,engine) => void handleSendMessage(txt,image,engine)}
+            onSendMessage={(txt,image) => void handleSendMessage(txt,image)}
             onVerificationUpdated={(v) => setVerification(v)}
             onClearHistory={() => void handleClearChat()}
           />
@@ -691,6 +866,14 @@ export default function App() {
                 .catch(() => {});
             }}
             onNavigateTab={(tab) => setSection(tab)}
+          />
+        )}
+
+        {section === 'terminal' && (
+          <TerminalWorkspace
+            infra={infra}
+            novncUrl={novncUrl}
+            onTerminalVerified={() => setTerminalTested(true)}
           />
         )}
 
@@ -735,6 +918,7 @@ export default function App() {
             verification={verification}
           />
         )}
-    </CommandCenterShell>
+      </main>
+    </div>
   );
 }

@@ -3,16 +3,11 @@
     "rules": "firestore.rules"
   },
   "hosting": {
-    "public": "dist-firebase",
+    "public": "dist",
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**",
-      "assets/aistudio/**",
-      "src/assets/**",
-      "**/*.pdf",
-      "**/*.map",
-      "**/*.log"
+      "**/node_modules/**"
     ],
     "rewrites": [
       {

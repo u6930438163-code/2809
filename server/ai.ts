@@ -876,8 +876,8 @@ export async function runAgentChatTurn(params: {
       latencyMs: Date.now() - ars28Started,
       executionDetails: [
         {
-          tool: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
-          command: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
+          tool: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
+          command: parameterRequest ? 'ars28_parameters' : 'ars28_plan',
           hostId: 'application-host',
           exitCode: ars28Result.ok ? 0 : 1,
           durationMs: Date.now() - ars28Started,
@@ -1221,7 +1221,7 @@ export async function runAgentChatTurn(params: {
   // A specific SI+ request gets just the explicitly selected integration tools,
   // not remote SSH, shell, other external actions, or unrelated memory scopes.
   const offeredTools = ars28Intent
-    ? BASTILLA_MITEK_TOOLS.filter((t) => (t.name === 'ars28_plan'||t.name === 'ars28_verify'))
+    ? BASTILLA_MITEK_TOOLS.filter((t) => t.name === 'ars28_plan')
     : plusActive
     ? [...BASTILLA_MITEK_TOOLS.filter((t) => plusNames.has(t.name)), ...plusChatDeclarations(plusNames)]
     : BASTILLA_MITEK_TOOLS.filter((t) => t.name !== 'evolution_run');
@@ -1256,7 +1256,7 @@ export async function runAgentChatTurn(params: {
     }) +
     selfReflectionHint +
     (ars28Intent
-      ? '\nARS28: przełóż cel operatora na jawne, abstrakcyjne dane grafu i skończony katalog operacji. Jeśli brak grafu lub celu, poproś o potrzebne dane (nie twórz fałszywych obserwacji). Do obliczeń użyj wyłącznie ars28_plan lub ars28_verify. W przypadku jawnych zadań algebraicznych, podzbiorów, logiki CNF, kosztu DAG, wyboru pamięci, śladu add/mul i braku dowodów użyj ars28_verify. Zwracaj propozycję i dane pomiarowe; applied=false. Nie twierdź, że zmieniłeś fizyczną przestrzeń, zdolności modelu, stan świadomości lub host produkcyjny.'
+      ? '\nARS28: przełóż cel operatora na jawne, abstrakcyjne dane grafu i skończony katalog operacji. Jeśli brak grafu lub celu, poproś o potrzebne dane (nie twórz fałszywych obserwacji). Do obliczeń użyj wyłącznie ars28_plan. Zwracaj propozycję i dane pomiarowe; applied=false. Nie twierdź, że zmieniłeś fizyczną przestrzeń, zdolności modelu, stan świadomości lub host produkcyjny.'
       : '') +
     pdfHint +
     (abarkusHint ? `\n\n${abarkusHint}` : '') +

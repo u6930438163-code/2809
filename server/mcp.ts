@@ -1,4 +1,3 @@
-import {ARS28_VERIFY_SCHEMA,verifyReasoning} from '../ars28/verified';
 import { ARS28_SCHEMA, planArs28 } from '../ars28/chat';
 import { inspectEvolution, requestedEvolutionRun } from './evolutionTools';
 import { inspectDistribution } from './distributionStatus';
@@ -76,7 +75,6 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
-  {name:'ars28_verify',description:'Verify bounded typed reasoning tasks (linear, subset, logic, dag, memory, code_trace, unknown) using exact independent checks and ARS28 proof paths. No arbitrary code, network or changes.',inputSchema:ARS28_VERIFY_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'ars28_plan',description:'Evaluate bounded ARS28 digital graph transformations and objective. Supply explicit abstract graph, goal and candidate operations. Returns verified proposal, rejected alternatives and rollback snapshot; no changes, no physical manipulation, no shell or live model claims.',inputSchema:ARS28_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'evolution_status',description:'Read the bounded Bastilla evolution supervisor and actual existing local benchmark evidence. No changes applied.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'evolution_run',description:'Perform one reviewed local ARS-360 or ASDNS synthetic benchmark; no deployment, network, external model, arbitrary code or source changes. Requires explicit owner request and enabled host.',inputSchema:{type:'object',properties:{experiment:{type:'string',enum:['ars360-step-zero','asdns-step-zero']},samples:{type:'integer',minimum:5,maximum:9},size:{type:'integer',minimum:64,maximum:4096},iterations:{type:'integer',minimum:1,maximum:5}},additionalProperties:false},requiresRole:'bastilla-agent'},
@@ -600,7 +598,7 @@ export async function callMcpTool(
     name !== 'pdf_generate' &&
     name !== 'system_2810_status' &&
     name !== 'distribution_status' &&
-    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' && name !== 'ars28_verify' &&
+    name !== 'evolution_status' && name !== 'evolution_run' && name !== 'ars28_plan' &&
     name !== 'arsdns_sync_verify' &&
     name !== 'wal_checkpoint' &&
     name !== 'abarkus_query' &&
@@ -625,9 +623,6 @@ export async function callMcpTool(
   }
 
   switch (name) {
-    case 'ars28_verify': {
-      const output=verifyReasoning(args);return {ok:output.ok,output,durationMs:Date.now()-started,hostId:'application-host',exitCode:output.ok?0:1,command:name};
-    }
     case 'ars28_plan': {
       const output = planArs28(args);
       return { ok: output.ok, output, durationMs: Date.now() - started, hostId: 'application-host', exitCode: output.ok ? 0 : 1, command: name };
@@ -1881,7 +1876,7 @@ export const SUPPORTED_MCP_PROTOCOLS = ['2025-03-26', '2025-06-18', '2024-11-05'
 
 const READ_ONLY_MCP_TOOLS = new Set([
   'host_inspect','project_list_files','project_read_file','process_list','service_status',
-  'distribution_status','ars28_plan','ars28_verify','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
+  'distribution_status','ars28_plan','evolution_status','si2809_status','si2809_result','si2809_history','system_2810_status',
   'plus_github_status','plus_cve_audit','abarkus_query','web_search','web_fetch','network_ping',
   'research_catalog','research_results',
 ]);

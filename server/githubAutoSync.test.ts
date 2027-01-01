@@ -649,8 +649,7 @@ test('runBidirectionalReverseSelfTest cleans up ephemeral test branch correctly 
       }
       if (url.includes('/git/refs/heads/') && init?.method === 'DELETE') {
         deletedUrls.push(url);
-        // HTTP 204 forbids a body; a null body mirrors the GitHub DELETE response.
-        return new Response(null, { status: 204 });
+        return new Response('', { status: 204 });
       }
       return originalFetch(input, init);
     };

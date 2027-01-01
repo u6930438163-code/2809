@@ -915,7 +915,6 @@ export async function callWorkerMcpTool(
           relayHosts: relayData?.hosts ?? [],
           activeClaimHost: relayData?.activeClaimHost ?? null,
           routingConfigError: relayData?.configError ?? null,
-          relayCapacity: relayData?.capacity ?? null,
           previewIndependent,
           directModelReachable,
           originMcpReachable,
@@ -968,7 +967,6 @@ export async function callWorkerMcpTool(
       });
       const reservation = asRecord(await reserved.json().catch(() => null));
       if (!reserved.ok || reservation?.ok !== true || typeof reservation.claim !== 'string') {
-        if (reserved.status === 429 && reservation?.code === 'RELAY_LIMIT') return { ok:false, output:reservation, hostId:'system-2810-do', exitCode:1 };
         return toolFailure(typeof reservation?.code === 'string' ? reservation.code : 'RELAY_RESERVATION_FAILED', 'system-2810-do');
       }
       const infer = await runDirectInference(question, context, env).catch(() => null);

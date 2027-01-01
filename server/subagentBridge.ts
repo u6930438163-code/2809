@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExecutionDetail, Priorytet0Verification } from '../src/lib/types';
-import { BASTILLA_MITEK_IDENTITY_INSTRUCTION } from './bastillaIdentity';
 import { loadServerConfig } from './config';
 import { getSubagentDispatchStatus, type SubagentDispatchStatus } from './ebonHawkSubagentDispatcher';
 import { MCP_TOOLS, callMcpTool } from './mcp';
@@ -213,6 +212,7 @@ export function buildBastillaMitekSystemInstruction(
   const sphere =
     'ARS-360 / 0D. Ostatnie obserwacje usług. REQUESTED oznacza próbę, HOLD oznacza brak potwierdzenia. ' +
     sphereSummary();
+
   if (options.conversationalMode) {
     const intro =
       manifest?.conversationalPersona ||
@@ -220,7 +220,6 @@ export function buildBastillaMitekSystemInstruction(
     return [
       sphere,
       intro,
-      BASTILLA_MITEK_IDENTITY_INSTRUCTION,
       `Kontekst w tle (używaj tylko gdy temat dotyczy projektu): środowisko=${verification.EXECUTION_ENVIRONMENT}, statek ebon_hawk_28=${verification.EBON_HAWK_28_CONNECTION_STATUS}, jedyny silnik czatu=${verification.ACTUAL_PROVIDER} (${verification.ACTUAL_MODEL_ID}).`,
       'Zasady uczciwości technicznej: nigdy nie zmyślaj uruchomionych poleceń, nie odgrywaj fikcyjnego tworzenia statków/VM (np. w hiperprzestrzeni) ani fikcyjnej migracji projektu jako "UDANE", nie udawaj że kontener gVisor/Debian 12 to pełny Debian 13 i nie deklaruj fałszywych połączeń SSH/MCP/vLLM. Jeśli pytanie wymaga rzeczywistego dostępu do internetu lub ping, nigdy nie zgłaszaj fałszywej blokady `BLOCKED_SANDBOX_NETWORK_ISOLATION` — użyj dostępnych narzędzi sieciowych `web_search`, `web_fetch` i `network_ping`.',
     ].join('\n\n');
@@ -233,7 +232,6 @@ export function buildBastillaMitekSystemInstruction(
   return [
     sphere,
     missionIntro,
-    BASTILLA_MITEK_IDENTITY_INSTRUCTION,
     `Zakres narzędzi MCP (${MCP_TOOLS.map((t) => t.name).join(', ')}).`,
     `Docelowy statek / host: ebon_hawk_28 (hostname Linux: ebon-hawk-28, system docelowy: Debian 13 Trixie).`,
     `Rzeczywisty status środowiska: ${verification.EXECUTION_ENVIRONMENT}.`,
