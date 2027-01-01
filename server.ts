@@ -343,12 +343,13 @@ async function bootstrap() {
   // ETAP 4 — AI Chat (GPT-OSS 20B primary + Gemini fallback + Execution Details + SQLite persistence)
   app.post('/api/chat', async (req, res) => {
     try {
-      const { message, history, preferPrimary, clientMessageId, vision } = (req.body || {}) as {
+      const { message, history, preferPrimary, clientMessageId, vision, ars28Mode } = (req.body || {}) as {
         message?: string;
-        history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+        history?: Array<{ role: 'user' | 'assistant'; content: string; channel?: unknown }>;
         preferPrimary?: boolean;
         clientMessageId?: string;
         vision?: unknown;
+        ars28Mode?: unknown;
       };
       if (typeof message!=='string' || !message.trim()) {
         res.status(400).json({ error: 'Wiadomość nie może być pusta.' });
@@ -360,6 +361,15 @@ async function bootstrap() {
         res.status(400).json({ error: 'Wiadomość przekracza limit 20000 znaków.' });
         return;
       }
+      if (ars28Mode !== undefined && typeof ars28Mode !== 'boolean') {
+        res.status(400).json({ error: 'Nieprawidłowy kanał ARS28.' });
+        return;
+      }
+      if (ars28Mode === true && vision !== undefined) {
+        res.status(400).json({ error: 'Kanał ARS28 obsługuje wyłącznie tekst.' });
+        return;
+      }
+      const channel = ars28Mode === true ? 'ars28' : 'bastilla';
       const safeClientId =
         typeof clientMessageId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(clientMessageId)
           ? clientMessageId
@@ -369,6 +379,7 @@ async function bootstrap() {
         id: userId,
         role: 'user' as const,
         content: vision!==undefined?'[Obraz Vision] '+trimmed:trimmed,
+        channel,
         timestamp: new Date().toISOString(),
       };
       saveChatMessage(userMsg);
@@ -381,9 +392,11 @@ async function bootstrap() {
             (m.role === 'user' || m.role === 'assistant') &&
             typeof m.content === 'string' &&
             m.content.trim().length > 0 &&
+            (m.channel ?? 'bastilla') === channel &&
             m.content.trim() !== 'Brak odpowiedzi tekstowej z modelu Gemini.' &&
             !m.content.trim().startsWith('Błąd wykonania:')
-        );
+        )
+        .map(({ role, content }) => ({ role, content }));
 
       const reply = vision!==undefined
         ? await (async()=>{
@@ -400,12 +413,14 @@ async function bootstrap() {
             preferPrimary,
             operatorChat:true,
             operatorRequestId:userId,
+            ars28Mode: ars28Mode === true,
           });
 
       const aiMsg = {
         id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant' as const,
         content: reply.content,
+        channel,
         provider: reply.provider,
         modelId: reply.modelId,
         requestedAgent: reply.requestedAgent,
@@ -453,8 +468,21 @@ async function bootstrap() {
     } finally { continuing.delete(id); }
   });
 
-  app.delete('/api/chat', (_req, res) => {
-    clearChatMessages();
+  app.delete('/api/chat', (req, res) => {
+    const requestedChannel = req.query.channel;
+    if (
+      requestedChannel !== undefined &&
+      requestedChannel !== 'bastilla' &&
+      requestedChannel !== 'ars28'
+    ) {
+      res.status(400).json({ error: 'Nieobsługiwany kanał czatu.' });
+      return;
+    }
+    clearChatMessages(
+      requestedChannel === 'bastilla' || requestedChannel === 'ars28'
+        ? requestedChannel
+        : undefined
+    );
     res.json({ ok: true });
   });
 
