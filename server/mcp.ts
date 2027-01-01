@@ -76,6 +76,7 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
+  {name:'ars28_verify',description:'Verify bounded typed reasoning tasks (linear, subset, logic, dag, memory, code_trace, unknown) using exact independent checks and ARS28 proof paths. No arbitrary code, network or changes.',inputSchema:ARS28_VERIFY_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'ars28_plan',description:'Evaluate bounded ARS28 digital graph transformations and objective. Supply explicit abstract graph, goal and candidate operations. Returns verified proposal, rejected alternatives and rollback snapshot; no changes, no physical manipulation, no shell or live model claims.',inputSchema:ARS28_SCHEMA,requiresRole:'bastilla-agent'},
   {name:'evolution_status',description:'Read the bounded Bastilla evolution supervisor and actual existing local benchmark evidence. No changes applied.',inputSchema:{type:'object',properties:{},additionalProperties:false},requiresRole:'bastilla-agent'},
   {name:'evolution_run',description:'Perform one reviewed local ARS-360 or ASDNS synthetic benchmark; no deployment, network, external model, arbitrary code or source changes. Requires explicit owner request and enabled host.',inputSchema:{type:'object',properties:{experiment:{type:'string',enum:['ars360-step-zero','asdns-step-zero']},samples:{type:'integer',minimum:5,maximum:9},size:{type:'integer',minimum:64,maximum:4096},iterations:{type:'integer',minimum:1,maximum:5}},additionalProperties:false},requiresRole:'bastilla-agent'},
