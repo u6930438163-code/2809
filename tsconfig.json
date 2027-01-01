@@ -25,5 +25,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "windows-app"]
+  "exclude": ["dist", "windows-app", "data", "private", ".playwright-cli", ".aistudio"]
 }
