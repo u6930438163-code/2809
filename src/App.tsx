@@ -507,7 +507,7 @@ export default function App() {
         id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
         content: `Błąd wykonania: ${err instanceof Error ? err.message : 'Nieznany błąd'}`,
-        channel: chatChannel,
+        channel,
         provider: 'System Error',
         modelId: 'none',
         timestamp: new Date().toISOString(),
