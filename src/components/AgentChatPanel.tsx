@@ -5,21 +5,43 @@ import { apiFetch } from '../lib/authClient';
 import { SpherePanel, type Snapshot } from './SpherePanel';
 import { useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
-import type { ChatMessage, Priorytet0Verification } from '../lib/types';
+import type { ChatEngine, ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
 interface AgentChatPanelProps {
   messages: ChatMessage[];
   verification: Priorytet0Verification | null;
   subagentStatus?: SubagentStatusSnapshot | null;
+  engine: ChatEngine;
+  onEngineChange: (engine: ChatEngine) => void;
   sending: boolean;
   expanding: boolean;
   note: string;
   onContinue: (msg: ChatMessage) => void;
   onStop: () => void;
-  onSendMessage: (text: string, image?: File) => void;
+  onSendMessage: (text: string, image?: File, engine?: ChatEngine) => void;
   onVerificationUpdated?: (v: Priorytet0Verification) => void;
   onClearHistory: () => void;
+}
+
+interface OllamaStatus {
+  enabled: boolean;
+  reachable: boolean;
+  model: string;
+  modelAvailable: boolean;
+  errorCode: string | null;
+}
+
+function isOllamaStatus(value: unknown): value is OllamaStatus {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const status = value as Record<string, unknown>;
+  return (
+    typeof status.enabled === 'boolean' &&
+    typeof status.reachable === 'boolean' &&
+    typeof status.model === 'string' &&
+    typeof status.modelAvailable === 'boolean' &&
+    (typeof status.errorCode === 'string' || status.errorCode === null)
+  );
 }
 
 const QUICK_PROMPTS = [
@@ -84,6 +106,8 @@ export function AgentChatPanel({
   messages,
   verification,
   subagentStatus,
+  engine,
+  onEngineChange,
   sending,
   expanding,
   note,
@@ -98,6 +122,22 @@ export function AgentChatPanel({
     .find((m) => m.role === 'assistant' && m.provider && m.provider !== 'System Error');
   const [probe, setProbe] = useState('');
   const [checking, setChecking] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [ollamaStatusError, setOllamaStatusError] = useState('');
+
+  async function refreshOllamaStatus(signal?: AbortSignal) {
+    setOllamaStatusError('');
+    try {
+      const response = await apiFetch('/api/ollama/status', { signal, cache: 'no-store' });
+      if (!response.ok) throw Error(`HTTP_${response.status}`);
+      const value: unknown = await response.json();
+      if (!isOllamaStatus(value)) throw Error('INVALID_STATUS_RESPONSE');
+      setOllamaStatus(value);
+    } catch (error) {
+      if (signal?.aborted) return;
+      setOllamaStatusError(error instanceof Error ? error.message : 'STATUS_UNAVAILABLE');
+    }
+  }
 
   async function checkEngine() {
     setChecking(true);
@@ -146,6 +186,12 @@ export function AgentChatPanel({
     };
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void refreshOllamaStatus(controller.signal);
+    return () => controller.abort();
+  }, []);
+
   const [showSubagentMemory, setShowSubagentMemory] = useState(false);
   const feedEndRef = useRef<HTMLDivElement>(null);
 
@@ -159,7 +205,7 @@ export function AgentChatPanel({
 
   const submitDraft = () => {
     if ((!draft.trim()&&!selectedImage) || sending) return;
-    onSendMessage(draft.trim() || 'Opisz obraz i odczytaj widoczny tekst.',selectedImage??undefined);
+    onSendMessage(draft.trim() || 'Opisz obraz i odczytaj widoczny tekst.',selectedImage??undefined,engine);
     setDraft('');
     setSelectedImage(null);
     setImageError('');
@@ -171,36 +217,39 @@ export function AgentChatPanel({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
+    <div className="bastilla-chat-panel flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
       {/* Chat Header — Sole Direct Chat with Bastilla Mitek on Gemini 3.5 Flash-Lite */}
       <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-800 bg-[#0a0e16]">
         <div>
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base font-bold text-slate-100">
-              Bastilla Mitek — Czat (Gemini 3.5 Flash-Lite)
+              Bastilla Mitek — Asystentka AI Bastilla OS
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-0.5 font-mono">
-            Jedyny silnik czatu ·{' '}
+            {engine === 'ollama' ? 'Tryb lokalny · ' : 'Silnik czatu · '}
             <span className="text-cyan-300">
-              {verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
+              {engine === 'ollama'
+                ? ollamaStatus?.model || 'Ollama'
+                : verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
                 ? verification.ACTUAL_MODEL_ID
                 : 'gemini-3.5-flash-lite'}
             </span>{' '}
-            · {verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}
-            {verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable'
-              ? ` · ${verification.REAL_RESPONSE_LATENCY}`
-              : ''}
-            {' · '}
-            <button
-              type="button"
-              className="text-sky-300 underline cursor-pointer"
-              disabled={checking}
-              onClick={checkEngine}
-            >
-              {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
-            </button>
+            {engine === 'ollama' ? '· lokalny model tekstowy' : `· ${verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}${verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable' ? ` · ${verification.REAL_RESPONSE_LATENCY}` : ''}`}
+            {engine === 'gemini' && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  className="text-sky-300 underline cursor-pointer"
+                  disabled={checking}
+                  onClick={checkEngine}
+                >
+                  {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
+                </button>
+              </>
+            )}
             {probe && (
               <span className="block text-sky-200" role="status">
                 {probe}
@@ -209,6 +258,31 @@ export function AgentChatPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="chat-engine">Silnik czatu</label>
+          <select
+            id="chat-engine"
+            value={engine}
+            disabled={sending}
+            onChange={(event) => {
+              onEngineChange(event.target.value as ChatEngine);
+              setSelectedImage(null);
+              setImageError('');
+            }}
+            className="px-2.5 py-1.5 text-xs font-mono text-slate-200 bg-[#0b1018] border border-slate-700 rounded"
+          >
+            <option value="gemini">Gemini · narzędzia systemowe</option>
+            <option value="ollama" disabled={!ollamaStatus?.enabled || !ollamaStatus.modelAvailable}>
+              Ollama lokalna · {ollamaStatus?.model || '14B'}
+            </option>
+          </select>
+          <button
+            type="button"
+            onClick={() => void refreshOllamaStatus()}
+            className="px-2 py-1.5 text-xs text-slate-300 border border-slate-700 rounded hover:border-slate-500"
+            title="Sprawdź lokalny model Ollama"
+          >
+            {ollamaStatus?.modelAvailable ? 'Ollama gotowa' : 'Sprawdź Ollama'}
+          </button>
           <button
             type="button"
             aria-expanded={showSubagentMemory}
@@ -235,7 +309,7 @@ export function AgentChatPanel({
                 : 'wyłączona'
               : 'bez danych'}
           </button>
-          {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
+          {verification && engine === 'gemini' && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
           <button
             type="button"
             onClick={onClearHistory}
@@ -255,6 +329,27 @@ export function AgentChatPanel({
         >
           Silnik Gemini 3.5 Flash-Lite wymaga poprawnego klucza GEMINI_API_KEY po stronie serwera.
           {verification.primaryAgentError ? ` Szczegóły: ${verification.primaryAgentError}` : ''}
+        </div>
+      )}
+
+      {engine === 'ollama' && (
+        <div role="status" className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs text-amber-200">
+          Ollama działa lokalnie w trybie tekstowym — bez terminala i narzędzi systemowych. Do działań wymagających narzędzi wybierz Gemini; nadal obowiązują uprawnienia i zgody operatora.
+        </div>
+      )}
+      {ollamaStatusError && (
+        <div role="status" className="border-b border-amber-900/60 px-5 py-2 text-xs text-amber-200">
+          Nie udało się sprawdzić Ollama: {ollamaStatusError}
+        </div>
+      )}
+      {ollamaStatus && !ollamaStatus.enabled && (
+        <div role="status" className="border-b border-slate-800 px-5 py-2 text-xs text-slate-400">
+          Ollama jest wyłączona. Administrator może skonfigurować lokalny endpoint; czat Gemini pozostaje aktywny.
+        </div>
+      )}
+      {ollamaStatus?.enabled && !ollamaStatus.modelAvailable && (
+        <div role="status" className="border-b border-amber-900/60 px-5 py-2 text-xs text-amber-200">
+          Lokalny endpoint: {ollamaStatus.reachable ? `model ${ollamaStatus.model} nie jest pobrany` : ollamaStatus.errorCode || 'niedostępny'}.
         </div>
       )}
 
@@ -319,7 +414,7 @@ export function AgentChatPanel({
             key={q}
             type="button"
             disabled={sending}
-            onClick={() => onSendMessage(q)}
+            onClick={() => onSendMessage(q, undefined, engine)}
             className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-xs cursor-pointer"
           >
             {q}
@@ -332,13 +427,11 @@ export function AgentChatPanel({
         {messages.length === 0 && !sending ? (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-lg mx-auto space-y-2">
             <p className="text-sm font-medium text-slate-200">
-              Czat z Bastillą Mitek (Gemini 3.5 Flash-Lite)
+              Czat z Bastillą Mitek
             </p>
             <p className="text-xs text-slate-400 leading-relaxed">
-              To jest jedyny czat aplikacji, działający wyłącznie na silniku{' '}
-              <code className="text-cyan-300 font-mono">gemini-3.5-flash-lite</code>. Możesz
-              porozmawiać ze mną swobodnie na dowolny temat albo wydać polecenie w SYSTEM 2810 —
-              narzędzia MCP i Studio PDF działają bezpośrednio w tej rozmowie.
+              Gemini obsługuje rozmowę i dostępne narzędzia SYSTEM 2810. Opcjonalna lokalna Ollama
+              zapewnia prywatny czat tekstowy bez narzędzi; jej model i stan pokazuje selektor silnika.
             </p>
           </div>
         ) : (
@@ -371,6 +464,7 @@ export function AgentChatPanel({
                 {lastReply?.id === msg.id &&
                   msg.id.startsWith('a-') &&
                   msg.modelId !== 'bez modelu' &&
+                  msg.provider !== 'Ollama lokalna' &&
                   !sending && (
                     <button
                       type="button"
@@ -467,8 +561,8 @@ export function AgentChatPanel({
         onSubmit={handleSubmit}
         className="p-4 border-t border-slate-800 bg-[#0F1520] flex items-end gap-3"
       >
-        <label className="text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 cursor-pointer shrink-0" title="Załącz obraz do analizy Gemini 3.5 Flash Lite">
-          Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending} onChange={event=>{
+        <label className={`text-xs px-2 py-2.5 rounded border border-slate-700 text-cyan-300 cursor-pointer shrink-0 ${engine === 'ollama' ? 'opacity-50 cursor-not-allowed' : ''}`} title={engine === 'ollama' ? 'Ollama obsługuje tylko tekst' : 'Załącz obraz do analizy Gemini 3.5 Flash Lite'}>
+          Vision<input type="file" className="sr-only" aria-label="Załącz obraz do czatu" accept="image/png,image/jpeg,image/webp" disabled={sending||engine==='ollama'} onChange={event=>{
             const file=event.target.files?.[0];event.target.value='';
             if(!file)return;
             if(file.size>2*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){
@@ -491,7 +585,7 @@ export function AgentChatPanel({
               submitDraft();
             }
           }}
-          placeholder="Napisz do Bastilli Mitek (Gemini 3.5 Flash-Lite · Enter wysyła, Shift+Enter nowa linia)..."
+          placeholder={`Napisz do Bastilli Mitek (${engine === 'ollama' ? 'Ollama lokalna' : 'Gemini'} · Enter wysyła, Shift+Enter nowa linia)...`}
           className="flex-1 px-3.5 py-2.5 text-sm rounded-md bg-[#0B0F17] border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none min-h-[42px] max-h-32 leading-snug"
         />
         {expanding ? (

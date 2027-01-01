@@ -9,6 +9,7 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - BASTILLA_DATA_DIR=/var/lib/bastilla
+      - OLLAMA_BASE_URL=http://local-gpt-oss:11434
     volumes:
       - /var/lib/bastilla:/var/lib/bastilla
       - /var/log/bastilla:/var/log/bastilla
@@ -32,7 +33,7 @@ services:
       - ./nginx-bastilla.conf:/etc/nginx/conf.d/default.conf:ro
       - /etc/bastilla/certs:/etc/nginx/certs:ro
 
-  # Opcjonalny lokalny runtime GPT-OSS 20B (uruchamiany tylko gdy host ma >= 24 GB RAM / GPU)
+  # Opcjonalny lokalny runtime Ollama; model należy pobrać jawnie po sprawdzeniu wymagań zasobów.
   # Użycie: docker compose --profile local-llm up -d
   local-gpt-oss:
     image: ollama/ollama:latest

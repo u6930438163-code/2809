@@ -34,7 +34,7 @@ interface Alex1AuditPanelProps {
   onTestBridge: () => void;
   onChangeBridgeMode: (mode: VesselBridgeMode) => void;
   onRefreshAudit: () => void;
-  onNavigateTab: (tab: 'mcp' | 'verification' | 'terminal') => void;
+  onNavigateTab: (tab: 'mcp' | 'verification') => void;
 }
 
 const CLASSIFICATION_STYLES: Record<string, { label: string; className: string }> = {

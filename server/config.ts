@@ -8,6 +8,9 @@ export interface ServerConfig {
   gptOssApiKey: string;
   gptOssBaseUrl: string;
   gptOssModel: string;
+  ollamaEnabled: boolean;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
   vllmExclusiveMode: VllmExclusiveMode;
   cloudflareAccountId: string;
   cloudflareApiToken: string;
@@ -109,6 +112,9 @@ export function loadServerConfig(): ServerConfig {
     gptOssApiKey,
     gptOssBaseUrl,
     gptOssModel,
+    ollamaEnabled: process.env.OLLAMA_ENABLED?.trim().toLowerCase() === 'true',
+    ollamaBaseUrl: (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').trim().replace(/\/+$/, ''),
+    ollamaModel: (process.env.OLLAMA_MODEL || 'qwen2.5:14b').trim(),
     vllmExclusiveMode,
     cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || '').trim(),

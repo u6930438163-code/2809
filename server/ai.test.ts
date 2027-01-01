@@ -180,6 +180,7 @@ test('probeVllmServer discovers models and reports health while Bastilla Mitek c
         model: string;
         input: unknown;
         tools?: unknown[];
+        system_instruction?: string;
       }) => {
         modelsRequested.push(req.model);
         const inputStr = typeof req.input === 'string' ? req.input : JSON.stringify(req.input);
@@ -211,6 +212,8 @@ test('probeVllmServer discovers models and reports health while Bastilla Mitek c
         }
 
         if (Array.isArray(req.tools) && req.tools.length > 0) {
+          assert.match(req.system_instruction ?? '', /asystentką AI zintegrowaną z aplikacją Bastilla OS/);
+          assert.match(req.system_instruction ?? '', /wyłącznie z bieżącej weryfikacji/);
           return {
             model: BASTILLA_SOLE_CHAT_MODEL,
             status: 'completed',
@@ -226,6 +229,9 @@ test('probeVllmServer discovers models and reports health while Bastilla Mitek c
         }
 
         sawCasualWithoutTools = true;
+        assert.match(req.system_instruction ?? '', /asystentką AI zintegrowaną z aplikacją Bastilla OS/);
+        assert.match(req.system_instruction ?? '', /nie jesteś jądrem systemu, usługą systemd/);
+        assert.match(req.system_instruction ?? '', /Nie deklaruj świadomości/);
         return {
           model: BASTILLA_SOLE_CHAT_MODEL,
           status: 'completed',

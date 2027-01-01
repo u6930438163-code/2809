@@ -1,4 +1,4 @@
-import { Activity, ChevronRight, CircleDot, Cpu, GitBranch, ImageOff, ImagePlus, LayoutGrid, Link2, LogOut, Menu, MessageSquare, Monitor, Orbit, Palette, Plug, RefreshCw, Server, ShieldCheck, Terminal, X } from 'lucide-react';
+import { Activity, ChevronRight, CircleDot, Cloud, Cpu, GitBranch, ImageOff, ImagePlus, LayoutGrid, Link2, LogOut, Menu, MessageSquare, Monitor, Orbit, Plug, RefreshCw, Server, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GitHubAutoSyncStatus } from '../../server/githubAutoSync';
 import type { VesselBridgeStatus } from '../../server/vesselBridge';
@@ -6,14 +6,14 @@ import type { InfrastructureProfile, Priorytet0Verification } from '../lib/types
 import { apiFetch } from '../lib/authClient';
 import { isLocalWallpaperHeader, parseRelayObservation, type RelayObservation } from '../lib/commandCenterStatus';
 
-export type CommandSection = 'chat' | 'ebon_hawk_28' | 'terminal' | 'ars360' | 'mcp' | 'verification';
+export type CommandSection = 'chat' | 'ebon_hawk_28' | 'ars360' | 'mcp' | 'verification' | 'firebase';
 const sections = [
   { id: 'chat', label: 'Rozmowa', detail: 'Bastilla Mitek', title: 'Mostek operacyjny', description: 'Rozmowa, narzędzia i dokumenty w jednym miejscu.', icon: MessageSquare },
   { id: 'ebon_hawk_28', label: 'Infrastruktura', detail: 'ebon_hawk_28', title: 'Infrastruktura systemu', description: 'Rzeczywista diagnostyka hosta, SSH i transportu MCP.', icon: Server },
-  { id: 'terminal', label: 'Terminal i pulpit', detail: 'Linux · pliki · XFCE', title: 'Środowisko robocze', description: 'Terminal PTY, procesy, usługi, pliki i zdalny pulpit.', icon: Terminal },
   { id: 'ars360', label: 'ARS-360', detail: 'Analiza relacyjna', title: 'Laboratorium ARS-360', description: 'Silnik diagnostyczny i raporty oparte na pomiarach.', icon: Orbit },
   { id: 'mcp', label: 'Integracje', detail: 'MCP · GitHub', title: 'Centrum integracji', description: 'Konfiguracja usług, połączeń i synchronizacji repozytorium.', icon: Plug },
   { id: 'verification', label: 'Weryfikacja', detail: 'Dowody · stan systemu', title: 'Weryfikacja systemu', description: 'Sprawdź połączenia i wyniki testów akceptacyjnych.', icon: ShieldCheck },
+  { id: 'firebase', label: 'Firebase', detail: 'Konto i chmura', title: 'Firebase Cloud', description: 'Połączenie konta i stan usług Firebase.', icon: Cloud },
 ] as const;
 
 /** Original geometric emblem, drawn for this interface; not a game asset. */
@@ -38,7 +38,6 @@ interface Props {
   onNavigate: (section: CommandSection) => void;
   onRefresh: () => void;
   onLogout: () => void;
-  onClassic: () => void;
   loading: boolean;
   verification: Priorytet0Verification | null;
   infra: InfrastructureProfile | null;
@@ -47,7 +46,7 @@ interface Props {
   novncUrl: string | null;
   children: ReactNode;
 }
-export function CommandCenterShell({section,onNavigate,onRefresh,onLogout,onClassic,loading,verification,infra,vesselBridge,githubAutoSync,novncUrl,children}:Props){
+export function CommandCenterShell({section,onNavigate,onRefresh,onLogout,loading,verification,infra,vesselBridge,githubAutoSync,novncUrl,children}:Props){
   const [menuOpen,setMenuOpen]=useState(false);
   const [wallpaper,setWallpaper]=useState<string|null>(null);
   const [wallpaperError,setWallpaperError]=useState('');
@@ -90,7 +89,7 @@ export function CommandCenterShell({section,onNavigate,onRefresh,onLogout,onClas
     {label:'Most prywatny',value:relay?.online?'Połączony':relay?relay.configured?'Offline':'Nieskonfigurowany':relayLoading?'Sprawdzanie…':'Brak odczytu',detail:relay?`Ostatni kontakt ${time(relay.lastHeartbeatAt)}`:'Odczyt lokalnego agenta',tone:relay?.online?'good':relay?'warn':'muted',icon:Link2,section:'mcp'},
     {label:'Host',value:infra?[infra.osName,infra.osVersionId].filter(Boolean).join(' ')||'System niepodany':'Brak odczytu',detail:infra?`${infra.hostname} · ${time(infra.collectedAt)}`:'Profil infrastruktury',tone:infra?'good':'muted',icon:Server,section:'ebon_hawk_28'},
     {label:'GitHub',value:githubAutoSync?.lastStatus==='SYNCED'&&githubAutoSync.shaVerified?'Zsynchronizowano':githubAutoSync?.lastStatus==='SYNCED'?'SHA niepotwierdzone':githubAutoSync?.lastStatus||'Brak odczytu',detail:githubAutoSync?`${githubAutoSync.branch} · ${time(githubAutoSync.lastSyncedAt)}`:'Stan synchronizacji',tone:githubAutoSync?.lastStatus==='SYNCED'&&githubAutoSync.shaVerified?'good':githubAutoSync?'warn':'muted',icon:GitBranch,section:'mcp'},
-    {label:'Pulpit',value:novncUrl?'Adres ustawiony':'Brak adresu',detail:novncUrl?'Dostęp niezweryfikowany':infra?.displaySession?`Odczyt sesji hosta: ${infra.displaySession}`:'XFCE / noVNC',tone:novncUrl?'warn':'muted',icon:Monitor,section:'terminal'},
+    {label:'Pulpit',value:novncUrl?'Adres ustawiony':'Brak adresu',detail:novncUrl?'Dostęp niezweryfikowany':infra?.displaySession?`Odczyt sesji hosta: ${infra.displaySession}`:'XFCE / noVNC',tone:novncUrl?'warn':'muted',icon:Monitor,section:'ebon_hawk_28'},
   ];
   const active=sections.find(s=>s.id===section)??sections[0];
   return <div data-bastilla-theme="command" className="bastilla-command-shell">
@@ -108,7 +107,6 @@ export function CommandCenterShell({section,onNavigate,onRefresh,onLogout,onClas
       <input type="file" ref={wallpaperInput} className="sr-only" tabIndex={-1} aria-label="Wybierz lokalne tło" accept="image/png,image/jpeg,image/webp" onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void importWallpaper(file);}}/>
       <button className="bastilla-icon-button" type="button" aria-label="Wczytaj lokalną tapetę" title="Wczytaj lokalną tapetę (tylko ta sesja)" onClick={()=>wallpaperInput.current?.click()}><ImagePlus size={17}/></button>
       {wallpaper&&<button className="bastilla-icon-button" type="button" aria-label="Usuń lokalną tapetę" title="Usuń tapetę" onClick={()=>{wallpaperRequest.current++;setWallpaper(null);setWallpaperError('');}}><ImageOff size={17}/></button>}
-      <button className="bastilla-icon-button" type="button" aria-label="Przełącz na styl klasyczny" title="Przełącz na styl klasyczny" onClick={onClassic}><Palette size={17}/></button>
       <button className="bastilla-icon-button bastilla-logout" type="button" aria-label="Wyloguj operatora" title="Wyloguj" onClick={onLogout}><LogOut size={17}/></button>
     </header>
     <div className="bastilla-command-grid">
