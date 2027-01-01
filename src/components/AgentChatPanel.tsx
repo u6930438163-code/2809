@@ -5,19 +5,21 @@ import { apiFetch } from '../lib/authClient';
 import { SpherePanel, type Snapshot } from './SpherePanel';
 import { useEffect, useRef, useState } from 'react';
 import type { SubagentStatusSnapshot } from '../../server/subagentBridge';
-import type { ChatMessage, Priorytet0Verification } from '../lib/types';
+import type { ChatChannel, ChatMessage, Priorytet0Verification } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
 interface AgentChatPanelProps {
   messages: ChatMessage[];
   verification: Priorytet0Verification | null;
   subagentStatus?: SubagentStatusSnapshot | null;
+  channel: ChatChannel;
+  onChannelChange: (channel: ChatChannel) => void;
   sending: boolean;
   expanding: boolean;
   note: string;
   onContinue: (msg: ChatMessage) => void;
   onStop: () => void;
-  onSendMessage: (text: string, image?: File) => void;
+  onSendMessage: (text: string, image?: File, channel?: ChatChannel) => void;
   onVerificationUpdated?: (v: Priorytet0Verification) => void;
   onClearHistory: () => void;
 }
@@ -26,6 +28,11 @@ const QUICK_PROMPTS = [
   'Cześć Bastilla, jak się masz? Opowiedz krótko, na jakim silniku teraz działasz.',
   'Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.',
   'Uruchom diagnostykę ARS-360 Kobayashi Maru V4 i wskaż aktualny stan systemu.',
+];
+const ARS28_QUICK_PROMPTS = [
+  'ARS28 status',
+  'ARS28 verify {"tasks":[{"id":"linear","kind":"linear","input":{"a":3,"b":5,"c":2}}]}',
+  'ARS28, zaproponuj bezpieczny plan dla mojego celu i poproś o brakujące dane.',
 ];
 
 function formatInlineMarkdown(text: string) {
@@ -84,6 +91,8 @@ export function AgentChatPanel({
   messages,
   verification,
   subagentStatus,
+  channel,
+  onChannelChange,
   sending,
   expanding,
   note,
@@ -93,6 +102,7 @@ export function AgentChatPanel({
   onVerificationUpdated,
   onClearHistory,
 }: AgentChatPanelProps) {
+  const quickPrompts = channel === 'ars28' ? ARS28_QUICK_PROMPTS : QUICK_PROMPTS;
   const lastReply = [...messages]
     .reverse()
     .find((m) => m.role === 'assistant' && m.provider && m.provider !== 'System Error');
@@ -159,7 +169,7 @@ export function AgentChatPanel({
 
   const submitDraft = () => {
     if ((!draft.trim()&&!selectedImage) || sending) return;
-    onSendMessage(draft.trim() || 'Opisz obraz i odczytaj widoczny tekst.',selectedImage??undefined);
+    onSendMessage(draft.trim() || 'Opisz obraz i odczytaj widoczny tekst.',selectedImage??undefined,channel);
     setDraft('');
     setSelectedImage(null);
     setImageError('');
@@ -172,89 +182,119 @@ export function AgentChatPanel({
 
   return (
     <div className="flex flex-col h-[calc(100vh-9.5rem)] bg-[#0d1118] border border-slate-800 overflow-hidden">
-      {/* Chat Header — Sole Direct Chat with Bastilla Mitek on Gemini 3.5 Flash-Lite */}
       <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-800 bg-[#0a0e16]">
         <div>
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="font-display text-base font-bold text-slate-100">
-              Bastilla Mitek — Czat (Gemini 3.5 Flash-Lite)
+              {channel === 'ars28' ? 'Bastilla Mitek — Kanał ARS28' : 'Bastilla Mitek — Czat (Gemini 3.5 Flash-Lite)'}
             </h2>
           </div>
-          <p className="text-xs text-slate-400 mt-0.5 font-mono">
-            Jedyny silnik czatu ·{' '}
-            <span className="text-cyan-300">
-              {verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
-                ? verification.ACTUAL_MODEL_ID
-                : 'gemini-3.5-flash-lite'}
-            </span>{' '}
-            · {verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}
-            {verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable'
-              ? ` · ${verification.REAL_RESPONSE_LATENCY}`
-              : ''}
-            {' · '}
-            <button
-              type="button"
-              className="text-sky-300 underline cursor-pointer"
-              disabled={checking}
-              onClick={checkEngine}
-            >
-              {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
-            </button>
-            {probe && (
-              <span className="block text-sky-200" role="status">
-                {probe}
-              </span>
-            )}
-          </p>
+          {channel === 'bastilla' ? (
+            <p className="text-xs text-slate-400 mt-0.5 font-mono">
+              Gemini ·{' '}
+              <span className="text-cyan-300">
+                {verification?.ACTUAL_MODEL_ID && verification.ACTUAL_MODEL_ID !== 'none'
+                  ? verification.ACTUAL_MODEL_ID
+                  : 'gemini-3.5-flash-lite'}
+              </span>{' '}
+              · {verification?.ACTUAL_PROVIDER || 'Google Gemini API (Bastilla Mitek)'}
+              {verification?.REAL_RESPONSE_LATENCY && verification.REAL_RESPONSE_LATENCY !== 'unavailable'
+                ? ` · ${verification.REAL_RESPONSE_LATENCY}`
+                : ''}
+              {' · '}
+              <button
+                type="button"
+                className="text-sky-300 underline cursor-pointer"
+                disabled={checking}
+                onClick={checkEngine}
+              >
+                {checking ? 'Sprawdzam…' : 'Sprawdź Gemini 3.5 Flash-Lite'}
+              </button>
+              {probe && (
+                <span className="block text-sky-200" role="status">
+                  {probe}
+                </span>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-cyan-200 mt-0.5 font-mono">
+              ARS28 · planowanie grafu i weryfikowane obliczenia · kontekst kanału odseparowany
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            aria-expanded={showSubagentMemory}
-            onClick={() => setShowSubagentMemory((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono text-cyan-200 bg-[#0b1018] hover:bg-slate-800 border border-cyan-800/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          <label className="sr-only" htmlFor="chat-channel">Kanał czatu</label>
+          <select
+            id="chat-channel"
+            value={channel}
+            disabled={sending}
+            onChange={(event) => {
+              onChannelChange(event.target.value === 'ars28' ? 'ars28' : 'bastilla');
+              setSelectedImage(null);
+              setImageError('');
+            }}
+            className="px-2.5 py-1.5 text-xs font-mono text-slate-200 bg-[#0b1018] border border-slate-700 rounded"
           >
-            <Database className="w-3.5 h-3.5" />
-            <span>
-              Pamięć ({subagentStatus?.memoryCount ?? 0}) · Zadania ({subagentStatus?.tasksCount ?? 0})
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-expanded={showSphere}
-            onClick={() => setShowSphere((v) => !v)}
-            className="text-xs font-mono text-cyan-200 border border-cyan-800 px-2 py-1 rounded cursor-pointer"
-          >
-            Sfera 0D ·{' '}
-            {background
-              ? background.paused
-                ? 'pauza'
-                : background.running
-                ? 'aktywna'
-                : 'wyłączona'
-              : 'bez danych'}
-          </button>
-          {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
+            <option value="bastilla">Bastilla · narzędzia operatora</option>
+            <option value="ars28">ARS28 · osobny kanał</option>
+          </select>
+          {channel === 'bastilla' && (
+            <>
+              <button
+                type="button"
+                aria-expanded={showSubagentMemory}
+                onClick={() => setShowSubagentMemory((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono text-cyan-200 bg-[#0b1018] hover:bg-slate-800 border border-cyan-800/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>
+                  Pamięć ({subagentStatus?.memoryCount ?? 0}) · Zadania ({subagentStatus?.tasksCount ?? 0})
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-expanded={showSphere}
+                onClick={() => setShowSphere((v) => !v)}
+                className="text-xs font-mono text-cyan-200 border border-cyan-800 px-2 py-1 rounded cursor-pointer"
+              >
+                Sfera 0D ·{' '}
+                {background
+                  ? background.paused
+                    ? 'pauza'
+                    : background.running
+                    ? 'aktywna'
+                    : 'wyłączona'
+                  : 'bez danych'}
+              </button>
+              {verification && <StatusBadge status={verification.AGENT_CONNECTION_STATUS} />}
+            </>
+          )}
           <button
             type="button"
             onClick={onClearHistory}
-            aria-label="Wyczyść historię czatu"
+            aria-label={`Wyczyść historię kanału ${channel === 'ars28' ? 'ARS28' : 'Bastilla'}`}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-300 hover:text-white bg-[#0b1018] hover:bg-slate-800 border border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Wyczyść historię
+            Wyczyść kanał
           </button>
         </div>
       </div>
 
-      {verification && verification.API_CONNECTION_STATUS !== 'CONNECTED' && (
+      {channel === 'bastilla' && verification && verification.API_CONNECTION_STATUS !== 'CONNECTED' && (
         <div
           role="alert"
           className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs font-mono text-amber-200"
         >
           Silnik Gemini 3.5 Flash-Lite wymaga poprawnego klucza GEMINI_API_KEY po stronie serwera.
           {verification.primaryAgentError ? ` Szczegóły: ${verification.primaryAgentError}` : ''}
+        </div>
+      )}
+
+      {channel === 'ars28' && (
+        <div role="note" className="border-b border-amber-900/60 bg-amber-950/20 px-5 py-2 text-xs text-amber-200">
+          Dowolny tekst możesz opisać w tym kanale; dostępne są wyłącznie ograniczone narzędzia ARS28. Brak terminala, powłoki i działań na hoście. Naturalny język może wymagać modelu Gemini; polecenia `ARS28 status`, `ARS28 verify {...}` i `ARS28 {...}` są liczone lokalnie.
         </div>
       )}
 
@@ -312,14 +352,18 @@ export function AgentChatPanel({
       {/* Quick Prompts */}
       <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-800/80 bg-[#0B0F17]/60">
         <span className="text-xs text-slate-400 mr-1">Szybki start:</span>
-        <PdfStudio />
-        <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
-        {QUICK_PROMPTS.map((q) => (
+        {channel === 'bastilla' && (
+          <>
+            <PdfStudio />
+            <PlusToolsPanel lastReply={lastReply?.content} onUseText={setDraft} />
+          </>
+        )}
+        {quickPrompts.map((q) => (
           <button
             key={q}
             type="button"
             disabled={sending}
-            onClick={() => onSendMessage(q)}
+            onClick={() => onSendMessage(q, undefined, channel)}
             className="text-xs px-2.5 py-1 bg-[#0b1018] hover:bg-slate-800 text-slate-300 border border-slate-700/70 transition-colors text-left truncate max-w-xs cursor-pointer"
           >
             {q}
