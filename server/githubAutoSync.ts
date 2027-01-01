@@ -15,13 +15,13 @@ const MEMORY_KEY_LAST_STATUS = 'github_auto_sync_status';
 const MEMORY_KEY_PENDING_QUEUE = 'github.auto_sync.pending_queue';
 const MEMORY_KEY_HISTORY = 'github.auto_sync.history';
 
-const DEFAULT_INTERVAL_MS = 15_000;
-const MIN_INTERVAL_MS = 15_000;
+const DEFAULT_INTERVAL_MS = 5_000;
+const MIN_INTERVAL_MS = 5_000;
 const MAX_INTERVAL_MS = 3_600_000;
 const MAX_SYNC_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_BASE_BACKOFF_MS = 5_000;
 const DEFAULT_MAX_BACKOFF_MS = 300_000;
-const WORKSPACE_WATCH_DEBOUNCE_MS = 5_000;
+const WORKSPACE_WATCH_DEBOUNCE_MS = 1_000;
 const SELF_EVENT_SUPPRESS_MS = 2_500;
 const MAX_HISTORY_ENTRIES = 50;
 
@@ -251,6 +251,7 @@ export class BastillaGitHubAutoSync {
   private fsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private fsWatchers: Map<string, fs.FSWatcher> = new Map();
   private inFlight: Promise<GitHubAutoSyncStatus> | null = null;
+  private rerunRequested = false;
   private suppressWatchUntil = 0;
 
   private enabled: boolean;
@@ -269,6 +270,7 @@ export class BastillaGitHubAutoSync {
   private lastSyncLatencyMs: number | null = null;
   private filesSynchronized = 0;
   private pendingQueue: Set<string> = new Set();
+  private pendingQueueRevision = 0;
   private conflicts: SyncConflictRecord[] = [];
   private lastPulledCommits = 0;
   private lastPushedCommits = 0;
@@ -291,10 +293,10 @@ export class BastillaGitHubAutoSync {
 
     const persistedInterval = this.loadPersistedInterval();
     const cfgInterval = loadServerConfig().githubAutoSyncIntervalMs;
-    // Upgrade legacy 60s/30s defaults automatically to 15s unless operator chose a different custom value
+    // Upgrade legacy defaults automatically unless the operator chose a custom interval.
     const effectiveInterval =
       options?.intervalMs ??
-      (persistedInterval === 60_000 || persistedInterval === 30_000 ? cfgInterval : persistedInterval) ??
+      ([15_000, 30_000, 60_000].includes(persistedInterval ?? 0) ? cfgInterval : persistedInterval) ??
       cfgInterval;
     this.intervalMs = this.clampInterval(effectiveInterval);
     this.enabled = this.loadPersistedEnabled();
@@ -402,6 +404,12 @@ export class BastillaGitHubAutoSync {
     } catch {
       // Ignore persistence errors
     }
+  }
+
+  private clearPendingQueueIfUnchanged(revision: number): void {
+    if (this.pendingQueueRevision !== revision) return;
+    this.pendingQueue.clear();
+    this.persistQueueAndHistory();
   }
 
   private persistPreferences(): void {
@@ -733,7 +741,7 @@ export class BastillaGitHubAutoSync {
     cfg: ServerConfig,
     committedOnly: boolean
   ): Promise<{ committed: boolean; filesCount: number }> {
-    const rawStatus = await this.runGitRaw(['status', '--porcelain=v1', '-z', '--untracked-files=normal']);
+    const rawStatus = await this.runGitRaw(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     if (!rawStatus) return { committed: false, filesCount: 0 };
     if (committedOnly) {
       throw new Error('Zapisz lokalne zmiany przed synchronizacją wyzwalaną zmianą referencji.');
@@ -839,6 +847,7 @@ export class BastillaGitHubAutoSync {
   }
 
   private async executeBidirectionalGitSync(committedOnly: boolean, startedMs: number): Promise<void> {
+    const pendingQueueRevision = this.pendingQueueRevision;
     const cfg = loadServerConfig();
     const { repository, branch, remoteUrl, token, tokenConfigured } = this.resolveTarget();
 
@@ -913,7 +922,7 @@ export class BastillaGitHubAutoSync {
         this.lastSyncLatencyMs = latencyMs;
         this.lastDetail = `Brak lokalnych plików do wypchnięcia na ${repository}:${branch}.`;
         this.ticksCompleted += 1;
-        this.pendingQueue.clear();
+        this.clearPendingQueueIfUnchanged(pendingQueueRevision);
         this.persistQueueAndHistory();
         return;
       }
@@ -950,7 +959,7 @@ export class BastillaGitHubAutoSync {
       this.lastSyncedAt = new Date().toISOString();
       this.ticksCompleted += 1;
       this.conflicts = [];
-      this.pendingQueue.clear();
+      this.clearPendingQueueIfUnchanged(pendingQueueRevision);
       this.lastStatus = 'SYNCED';
       this.lastDetail = `Utworzono i wypchnięto gałąź ${branch} do ${repository} (${finalSha.slice(0, 12)} · ${latencyMs}ms).`;
       this.pushLog(this.lastDetail);
@@ -1097,7 +1106,7 @@ export class BastillaGitHubAutoSync {
 
     if(!verified.matched) throw Error('Konflikt synchronizacji: lokalny i zdalny HEAD nie są zgodne.');
     this.lastSyncedAt = new Date().toISOString();
-    this.pendingQueue.clear();
+    this.clearPendingQueueIfUnchanged(pendingQueueRevision);
     this.lastStatus = 'SYNCED';
     this.lastDetail = tokenConfigured
       ? `Dwukierunkowa synchronizacja ${repository}:${branch} zakończona (${finalSha.slice(0, 12)} · pull=${pulledCommits}, push=${pushedCommits}, shaVerified=${verified.matched}, ${latencyMs}ms, bez --force).`
@@ -1131,7 +1140,7 @@ export class BastillaGitHubAutoSync {
   }
 
   private readonly refChanged = (stat: fs.Stats) => {
-    if (!stat.size || !this.timer || !this.enabled || this.inFlight) return;
+    if (!stat.size || !this.timer || !this.enabled) return;
     if (Date.now() < this.suppressWatchUntil) return;
     const run = async () => {
       if (this.inFlight) await this.inFlight;
@@ -1140,10 +1149,7 @@ export class BastillaGitHubAutoSync {
       const upstream = await this.runGit(['rev-parse', '--verify', `refs/remotes/origin/${branch}`]).catch(() => '');
       const local = await this.runGit(['rev-parse', '--verify', `refs/heads/${branch}`]).catch(() => '');
       if (upstream && local && upstream === local) return;
-      this.inFlight = this.executeTick(true).finally(() => {
-        this.inFlight = null;
-      });
-      await this.inFlight;
+      await this.runSyncLoop(true);
     };
     void run().catch(() => {});
   };
@@ -1205,12 +1211,13 @@ export class BastillaGitHubAutoSync {
     if (!this.enabled || !this.timer) return;
     if (Date.now() < this.suppressWatchUntil) return;
     this.pendingQueue.add(relPath);
+    this.pendingQueueRevision += 1;
     this.persistQueueAndHistory();
 
     if (this.fsDebounceTimer) clearTimeout(this.fsDebounceTimer);
     this.fsDebounceTimer = setTimeout(() => {
       this.fsDebounceTimer = null;
-      if (this.enabled && this.timer && !this.inFlight) {
+      if (this.enabled && this.timer) {
         void this.runNow();
       }
     }, this.debounceMs);
@@ -1219,7 +1226,7 @@ export class BastillaGitHubAutoSync {
     }
   }
 
-  /** Trigger a 5s-debounced sync after an AI operation or programmatic file change. */
+  /** Trigger a debounced sync after an AI operation or programmatic file change. */
   public notifyWorkspaceChange(label = 'ai-operation'): void {
     if (!this.enabled || !this.timer) return;
     this.scheduleDebouncedSync(label);
@@ -1357,6 +1364,7 @@ export class BastillaGitHubAutoSync {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    this.rerunRequested = false;
     clearInterval(this.timer);
     this.timer = null;
   }
@@ -1381,12 +1389,31 @@ export class BastillaGitHubAutoSync {
     return this.getStatus();
   }
 
-  public async runNow(): Promise<GitHubAutoSyncStatus> {
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.executeTick(false).finally(() => {
-      this.inFlight = null;
+  private runSyncLoop(committedOnly: boolean): Promise<GitHubAutoSyncStatus> {
+    if (this.inFlight) {
+      this.rerunRequested = true;
+      return this.inFlight;
+    }
+
+    const run = (async () => {
+      let status: GitHubAutoSyncStatus;
+      let nextCommittedOnly = committedOnly;
+      do {
+        this.rerunRequested = false;
+        status = await this.executeTick(nextCommittedOnly);
+        nextCommittedOnly = false;
+      } while (this.rerunRequested);
+      return status;
+    })();
+    const inFlight = run.finally(() => {
+      if (this.inFlight === inFlight) this.inFlight = null;
     });
-    return this.inFlight;
+    this.inFlight = inFlight;
+    return inFlight;
+  }
+
+  public runNow(): Promise<GitHubAutoSyncStatus> {
+    return this.runSyncLoop(false);
   }
 
   private async executeTick(committedOnly: boolean): Promise<GitHubAutoSyncStatus> {

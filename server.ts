@@ -592,6 +592,11 @@ async function bootstrap() {
   });
 
   // Bidirectional GitHub Auto-Sync Status, Manual Run & Config
+  app.get('/api/github/sync/live', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ autoSync: bastillaGitHubAutoSync.getStatus() });
+  });
+
   app.get('/api/github/sync/status', async (_req, res) => {
     try {
       const [autoSync, audit] = await Promise.all([

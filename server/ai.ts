@@ -157,12 +157,16 @@ const TOOL_NAME_REGEX =
 const TECHNICAL_ACTION_REGEX =
   /(?:wylistuj|listuj|odczytaj|pokaż pliki|pokaz pliki|pliki projektu|kod źródłowy|kod zrodlowy|testy jednostkowe|testy projektu|ars[\s-]?360|kobayashi|arsdns|asdns|parametry (?:środowiska|srodowiska|hosta|systemu|serwera)|procesy na hoście|procesy systemowe|usługi systemd|uslugi systemd|zapisz w pamięci|zapamiętaj w bazie|pamięć agenta|kolejk[aę] zadań|task_queue|migruj|migracj|przenie[sś]\b|\boracle\b|\boci\b|ampere\s*a1|stw[oó]rz\s+(?:statek|vm|maszyn|serwer)|utw[oó]rz\s+(?:statek|vm|maszyn|serwer)|nowy\s+statek|jako\s+vm\b|\bbastilla_\d+\b|automatyczn\S*\s+dzia[łl]ani|dowodzeni\S*\s+z\s+admin|przejmij\s+dowodz|połączeni[aeu]?\s+(?:ssh|mcp|vllm)|novnc|xfce|ebon[\s_-]?hawk|alex[\s_-]?1|debian 13|konektor\s*2809|outbound-preview|zsynchronizuj|synchronizuj|github|repozytorium|git\s+(?:push|pull|status|commit)|(?:serwer|status|wdroż|wdroz|zainstaluj|sprawdź|sprawdz)\s+(?:vllm|gpu)|(?:uruchom|wykonaj|odpal)\s+(?:polecenie|komend|test|diagnostyk|skrypt|narzędzi|narzedzi|vllm|ping)|(?:wyszukaj|poszukaj|znajd[źz]|przeszukaj|sprawd[źz])\s+(?:w\s+(?:internecie|sieci)|online)|(?:sprawdź|sprawdz|zweryfikuj|przeanalizuj|zbadaj)\s+(?:pliki|plik|kod|testy|środowisk|srodowisk|host|system|połączeni|polaczeni|ssh|mcp|vllm|ars|ram|cpu|gpu|dysk|usług|uslug|proces|pamię|pamie|serwer|baz[ęe]|sqlite))/i;
 
+const GENERAL_OPERATOR_COMMAND_REGEX =
+  /^(?:bastilla(?:\s+mitek)?\s*[,;:]?\s*)?(?:(?:prosz[eę]|please)\s+|(?:czy\s+)?możesz\s+|can you\s+|could you\s+|chc[eę],?\s+żebyś\s+)?(?:zbuduj|stwórz|utwórz|dodaj|zmień|popraw|napraw|ulepsz|rozbuduj|usuń|przenieś|wykonaj|przeprowadź|zrealizuj|zrób|przygotuj|uruchom|sprawdź|sprawdz|przetestuj|zainstaluj|skonfiguruj|wdroż|włącz|wyłącz|zsynchronizuj|synchronizuj|otwórz|pokaż|zaimplementuj|edytuj|modyfikuj|zaktualizuj|zapisz|wygeneruj|build|create|add|update|modify|fix|remove|delete|run|execute|perform|check|inspect|test|install|configure|deploy|enable|disable|sync|open|show|read|implement|edit|prepare|generate|analy[sz]e)[\p{L}]{0,8}\b/iu;
+
 export function shouldAttachSystemTools(message: string): boolean {
   const trimmed = String(message || '').trim();
   if (!trimmed) return false;
   if (
     TOOL_NAME_REGEX.test(trimmed) ||
     TECHNICAL_ACTION_REGEX.test(trimmed) ||
+    GENERAL_OPERATOR_COMMAND_REGEX.test(trimmed) ||
     /(?:generuj|wygeneruj|utwórz|stwórz|przygotuj).{0,80}(?:docx|xlsx|csv|raport html)|audyt.{0,30}cve/i.test(trimmed)
   ) {
     return true;

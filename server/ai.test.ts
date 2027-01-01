@@ -33,6 +33,9 @@ test('shouldAttachSystemTools distinguishes casual conversation from engineering
   assert.equal(shouldAttachSystemTools('Pogadajmy chwilę o muzyce i książkach sci-fi.'), false);
   assert.equal(shouldAttachSystemTools('Wytłumacz mi prosto, jak działa WebSocket.'), false);
   assert.equal(shouldAttachSystemTools('Dzięki, to brzmi świetnie!'), false);
+  assert.equal(shouldAttachSystemTools('Możesz poprawić obsługę błędów w tym projekcie?'), true);
+  assert.equal(shouldAttachSystemTools('Please update the project to handle this request.'), true);
+  assert.equal(shouldAttachSystemTools('Chcę, żebyś sprawdził ten problem i naprawił go.'), true);
 
   assert.equal(
     shouldAttachSystemTools('Bastilla Mitek: wylistuj pliki projektu i uruchom testy jednostkowe.'),

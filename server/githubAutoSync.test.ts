@@ -215,6 +215,70 @@ test('BastillaGitHubAutoSync aborts cleanly on merge conflicts, applies backoff 
   }
 });
 
+test('auto-sync commits only safe files from an untracked directory', async () => {
+  const fx = createTempRepoFixture();
+  try {
+    const nestedDir = path.join(fx.workspaceDir, 'nested');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedDir, 'safe.ts'), 'export const ready = true;\n', 'utf8');
+    fs.writeFileSync(path.join(nestedDir, 'certificate.key'), 'private-key-material\n', 'utf8');
+
+    const syncer = new BastillaGitHubAutoSync({
+      cwd: fx.workspaceDir,
+      remoteUrlOverride: fx.bareDir,
+      repositoryOverride: 'u6930438163-code/2809',
+      branchOverride: 'system-2810',
+      tokenOverride: 'test-token-value',
+      persistPreferences: false,
+      watchWorkspace: false,
+    });
+    const result = await syncer.runNow();
+
+    assert.equal(result.lastStatus, 'SYNCED', result.lastDetail || '');
+    assert.equal(runGit(fx.bareDir, ['show', 'system-2810:nested/safe.ts']), 'export const ready = true;');
+    assert.equal(
+      runGit(fx.bareDir, ['ls-tree', '-r', '--name-only', 'system-2810', 'nested/certificate.key']),
+      ''
+    );
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('overlapping sync requests and workspace notifications trigger a follow-up sync', async () => {
+  const fx = createTempRepoFixture();
+  const syncer = new BastillaGitHubAutoSync({
+    cwd: fx.workspaceDir,
+    remoteUrlOverride: fx.bareDir,
+    repositoryOverride: 'u6930438163-code/2809',
+    branchOverride: 'system-2810',
+    tokenOverride: 'test-token-value',
+    persistPreferences: false,
+    debounceMs: 250,
+    watchWorkspace: false,
+  });
+  try {
+    const firstRun = syncer.runNow();
+    const overlappingRun = syncer.runNow();
+    const [firstStatus, overlappingStatus] = await Promise.all([firstRun, overlappingRun]);
+    assert.equal(firstStatus.ticksCompleted, 2);
+    assert.equal(overlappingStatus.ticksCompleted, 2);
+
+    syncer.start(5_000);
+    syncer.notifyWorkspaceChange('workspace-change-during-sync');
+    const deadline = Date.now() + 10_000;
+    while (syncer.getStatus().ticksCompleted < 4 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const finalStatus = syncer.getStatus();
+    assert.ok(finalStatus.ticksCompleted >= 4);
+    assert.deepEqual(finalStatus.pendingChanges, []);
+  } finally {
+    syncer.stop();
+    fx.cleanup();
+  }
+});
+
 test('BastillaGitHubAutoSync recovers cleanly after container restart strips .git (no orphan divergence, preserves local edits & restores missing remote files)', async () => {
   const fx = createTempRepoFixture();
   try {
@@ -233,8 +297,8 @@ test('BastillaGitHubAutoSync recovers cleanly after container restart strips .gi
     const first = await initial.runNow();
     assert.equal(first.lastStatus, 'SYNCED');
     assert.equal(first.shaVerified, true);
-    assert.equal(first.debounceMs, 5000);
-    assert.equal(first.intervalMs, 15000);
+    assert.equal(first.debounceMs, 1000);
+    assert.equal(first.intervalMs, 5000);
 
     // Simulate AI Studio container restart: .git directory stripped, local file edited & new file added, remote_keep.txt missing
     fs.rmSync(path.join(fx.workspaceDir, '.git'), { recursive: true, force: true });
@@ -489,7 +553,7 @@ test('verifyContinuity protects bastilla_1 VM provisioning & MCP preflight marke
   }
 });
 
-test('BastillaGitHubAutoSync eliminates empty/no-op commits and enforces 15s polling with backoff', async () => {
+test('BastillaGitHubAutoSync eliminates empty/no-op commits and enforces 5s polling with backoff', async () => {
   const fx = createTempRepoFixture();
   try {
     fs.writeFileSync(path.join(fx.workspaceDir, 'alpha.txt'), 'hello\n', 'utf8');
@@ -504,7 +568,7 @@ test('BastillaGitHubAutoSync eliminates empty/no-op commits and enforces 15s pol
     });
     const first = await syncer.runNow();
     assert.equal(first.lastStatus, 'SYNCED');
-    assert.equal(first.intervalMs, 15000);
+    assert.equal(first.intervalMs, 5000);
 
     // Repeating runNow without actual file diffs creates zero new commits
     const second = await syncer.runNow();

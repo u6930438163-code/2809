@@ -341,6 +341,38 @@ export default function App() {
     }
   }, [authenticated, loadInitialState]);
 
+  useEffect(() => {
+    if (!authenticated) return;
+    let active = true;
+    let requesting = false;
+    let loggedFailure = false;
+    const refreshSyncStatus = async () => {
+      if (requesting) return;
+      requesting = true;
+      try {
+        const response = await apiFetch('/api/github/sync/live');
+        if (!response.ok) throw new Error(`GitHub sync status returned HTTP ${response.status}`);
+        const data = await response.json();
+        if (active && data?.autoSync) setGithubAutoSync(data.autoSync);
+        loggedFailure = false;
+      } catch (err) {
+        if (!loggedFailure) {
+          console.error('Could not refresh GitHub auto-sync status.', err);
+          loggedFailure = true;
+        }
+      } finally {
+        requesting = false;
+      }
+    };
+
+    void refreshSyncStatus();
+    const timer = window.setInterval(() => void refreshSyncStatus(), 2_500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authenticated]);
+
   const handleLogout = async () => {
     setConversationMode('main');
     continuing.current?.abort();
