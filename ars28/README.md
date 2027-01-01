@@ -96,3 +96,43 @@ input bounds, no shell execution, no provider calls, no changes to model weights
 The authenticated relay handles the exact prefix locally in its existing rate,
 retention, and retry lifecycle; natural language not matching the prefix is passed
 through normally. Unknown external evidence is never promoted to a factual claim.
+
+### ARS28 timeless and expandable sphere
+
+`ARS28 timeless {"events":["A","B","C","D"]}`: canonical unordered multiset,
+with a content hash and exact count of possible distinct histories. All 24
+permutations have the same point ID, preserving all values and their multiplicity
+but not chronology. This is a new information representation, not a physical
+point or an elimination of time from the running computer. Nested arrays stay
+ordered and user-provided data may contain time fields; only the outer event
+ordering/time coordinate is removed.
+
+`ARS28 explore { "space": {...}, "from":"A", "to":"D", "batch":256, "limit":4 }`:
+uses the existing validated graph and PASS evidence only. Exact reverse
+reachability prunes unreachable branches before exploration (Step-Zero
+elimination; the check itself is computation). Identity has zero transitions.
+Each call returns up to eight verified simple alternative paths and a compact
+DFS continuation cursor; pass the same graph, goal and returned cursor to the
+next call. Each batch is bounded to 4096 expansion steps. Negative results mean
+no route **within the supplied graph**, not in all possible worlds. The default
+open-sphere behavior is HOLD_EXPAND_SPHERE if no new route is found and this graph is exhausted; FOUND_WITHIN_GRAPH means a verified route was found. Set
+scopeComplete=true only when the graph is a complete declared search domain.
+To expand with newly verified input, submit the new graph without the cursor.
+This is the bounded practical analogue of Kobayashi Maru: search alternative
+admissible routes rather than invent one or bypass permissions. It guarantees
+neither infinite computing resources nor existence of a solution. A continuation
+is user-supplied state, not independent proof of exhaustive prior enumeration.
+Both functions are pure computations, not external command execution.
+
+CLI: `npm run ars28 -- timeless events.json` or `npm run ars28 -- explore route.json`.
+Both also use the existing explicit authenticated ARS28 chat parser.
+
+Reproduce the additional independent-oracle research: `node --import tsx ars28/atemporal-benchmark.ts`.
+On the tested build, 1000 seeded directed 12-node graphs produced 546 verified
+reachable and 454 unreachable outcomes with zero false positive/negative and
+zero budget holds; 24 graphs resumed in multiple batches. A 128-node chain with
+one expansion per call yielded its 127-edge path in 128 calls. An initially
+unreachable open graph returned HOLD_EXPAND_SPHERE and a newly supplied
+validated graph produced the expected route. These are bounded graph tests,
+not a proof of universal question answering, arbitrary command execution, or
+physical time manipulation.

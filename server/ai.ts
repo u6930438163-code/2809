@@ -872,6 +872,8 @@ export async function runAgentChatTurn(params: {
     : explicitArs28Question(ars28Question);
   if (ars28Result !== null) {
     const content = JSON.stringify(ars28Result);
+    const explicitKind = /^ars28\s+(verify|timeless|explore)(?:\s|$)/i.exec(ars28Question.trim())?.[1]?.toLowerCase();
+    const ars28Tool = parameterRequest ? 'ars28_parameters' : explicitKind ? 'ars28_' + explicitKind : 'ars28_plan';
     return {
       content,
       provider: 'Local ARS28 digital relation engine',
@@ -884,8 +886,8 @@ export async function runAgentChatTurn(params: {
       latencyMs: Date.now() - ars28Started,
       executionDetails: [
         {
-          tool: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
-          command: parameterRequest ? 'ars28_parameters' : /^ars28\s+verify(?:\s|$)/i.test(ars28Question.trim()) ? 'ars28_verify' : 'ars28_plan',
+          tool: ars28Tool,
+          command: ars28Tool,
           hostId: 'application-host',
           exitCode: ars28Result.ok ? 0 : 1,
           durationMs: Date.now() - ars28Started,

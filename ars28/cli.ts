@@ -1,11 +1,14 @@
+import {atemporalPoint,exploreSphere} from './atemporal';
 import {readFile,lstat} from 'node:fs/promises';
 import {apply,rollback,optimize,sphere,interpret,validateSpace} from './engine';
 const [action,filename]=process.argv.slice(2);
-if(!filename)throw Error('Usage: npm run ars28 -- inspect|apply|optimize|command|rollback input.json');
+if(!filename)throw Error('Usage: npm run ars28 -- inspect|apply|optimize|command|rollback|timeless|explore input.json');
 const stat=await lstat(filename);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>256*1024)throw Error('INPUT_LIMIT');
 const x=JSON.parse(await readFile(filename,'utf8'));
 let result:unknown;
 switch(action){
+ case 'timeless':result=atemporalPoint(x);break;
+ case 'explore':result=exploreSphere(x);break;
  case 'inspect':result=sphere(x);break;
  case 'apply':result=apply(x.space,x.operations);break;
  case 'optimize':result=optimize(x.space,x.goal,x.candidates);break;

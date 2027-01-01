@@ -1,0 +1,17 @@
+{
+ "space":{
+  "nodes":[
+   {"id":"A","position":[0,0,0],"state":"PASS"},
+   {"id":"B","position":[1,0,0],"state":"PASS"},
+   {"id":"C","position":[0,1,0],"state":"PASS"},
+   {"id":"D","position":[1,1,0],"state":"PASS"},
+   {"id":"X","position":[2,0,0],"state":"UNKNOWN"}
+  ],
+  "edges":[
+   {"from":"A","to":"B","cost":1},{"from":"B","to":"D","cost":2},
+   {"from":"A","to":"C","cost":2},{"from":"C","to":"D","cost":2},
+   {"from":"A","to":"X","cost":1},{"from":"X","to":"D","cost":1}
+  ]
+ },
+ "from":"A","to":"D","batch":256,"limit":4,"scopeComplete":false
+}

@@ -1,3 +1,4 @@
+import {explicitAtemporalQuestion} from './atemporal';
 import {mapSphere} from './closure';
 
 /** Deterministic bounded reference reasoning: no network, eval, model call,
@@ -79,7 +80,8 @@ export function verifyReasoning(raw:unknown){
  }catch{return {ok:false,code:'INVALID_OR_UNVERIFIED_REASONING_INPUT',externalActions:false};}
 }
 export function explicitVerifiedQuestion(question:string){
- const q=question.trim();if(!/^ars28\s+verify(?:\s|$)/i.test(q))return null;
+ const q=question.trim();const atemporal=explicitAtemporalQuestion(q);if(atemporal!==null)return atemporal;
+ if(!/^ars28\s+verify(?:\s|$)/i.test(q))return null;
  if(new TextEncoder().encode(q).length>32000)return {ok:false,code:'INPUT_LIMIT',externalActions:false};
  try{return verifyReasoning(JSON.parse(q.slice(q.indexOf('{'))));}catch{return {ok:false,code:'INVALID_JSON',externalActions:false};}
 }

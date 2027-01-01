@@ -68,3 +68,20 @@ test('native chat and local MCP execute typed reasoning without Gemini',async()=
  assert.equal(JSON.parse(r.content).answers.linear,'-1');
  const m=await callMcpTool('ars28_verify',p);assert.equal(m.ok,true);assert.equal((m.output as {answers:{linear:string}}).answers.linear,'-1');
 });
+
+test('authenticated chat uses new 0D and sphere modes with real deterministic receipts',async()=>{
+ const zero=await runAgentChatTurn({message:'ARS28 timeless '+JSON.stringify({events:['D','B','A','C']}),history:[],operatorChat:true,geminiClient:failModel});
+ assert.equal(zero.modelId,'none (deterministic computation)');
+ assert.equal(zero.executionDetails[0].tool,'ars28_timeless');
+ assert.equal(JSON.parse(zero.content).possibleHistories,'24');
+ const routes=await runAgentChatTurn({message:'ARS28 explore '+JSON.stringify({space:payload.space,from:'A',to:'C'}),history:[],operatorChat:true,geminiClient:failModel});
+ assert.equal(routes.executionDetails[0].tool,'ars28_explore');
+ assert.deepEqual(JSON.parse(routes.content).routes,[{path:['A','B','C'],cost:12}]);
+ assert.equal(JSON.parse(routes.content).externalActions,false);
+});
+test('new commands in untrusted relay context never activate the local engine',async()=>{
+ let called=false;
+ const stub={interactions:{create:async(req:{tools?:unknown[]})=>{called=true;assert.equal(req.tools,undefined);return {model:'gemini-3.5-flash-lite',status:'completed',output_text:'Answer'};}}} as unknown as Parameters<typeof runAgentChatTurn>[0]['geminiClient'];
+ await runAgentChatTurn({message:'ARS28 timeless {"events":["A"]}',readOnlyArs28Question:'hello',history:[],allowTools:false,geminiClient:stub});
+ assert.equal(called,true);
+});
